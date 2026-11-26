@@ -12,6 +12,10 @@ if [ "${LIGHTWEIGHT_FRAME_PIPELINE:-0}" = 1 ]; then
   CASE_NAME=frame_pipeline
 fi
 if [ "${LIGHTWEIGHT_CORE_WORKER:-0}" = 1 ]; then CASE_NAME=core_worker; fi
+if [ "${LIGHTWEIGHT_NAVIGATION:-0}" = 1 ]; then CASE_NAME=navigation; fi
+if [ "${LIGHTWEIGHT_PUBLIC_VIEWER:-0}" = 1 ]; then CASE_NAME=viewer; fi
+if [ -n "${LIGHTWEIGHT_FULL_REPLAY:-}" ]; then CASE_NAME=full_navigation; fi
+if [ -n "${LIGHTWEIGHT_FROZEN_NAVIGATION:-}" ]; then CASE_NAME=b2; fi
 OUTPUT_DIR=${LIGHTWEIGHT_OUTPUT_DIR:-${ROOT_DIR}/viewer_verify_output/lightweight_${CASE_NAME}_$(date +%Y%m%d_%H%M%S)}
 BROWSER_BIN=${WEB_SDK_BROWSER_BIN:?Set WEB_SDK_BROWSER_BIN to a Chromium-compatible executable}
 PORT=${LIGHTWEIGHT_TEST_PORT:-18768}
@@ -37,7 +41,7 @@ if (inputs) {
   for (const name of ['inputs.json', 'geometry.bin'])
     fs.copyFileSync(path.join(source, name), path.join(output, 'inputs', name))
 }
-if (caseName === 'frame_pipeline' || caseName === 'core_worker') {
+if (['frame_pipeline', 'core_worker', 'navigation', 'viewer', 'full_navigation'].includes(caseName)) {
   Object.assign(entries, {pipeline: 'sdk/js/runtime/frame_pipeline.js', renderHAL: 'adapters/webgl/render_hal.js',
     tasks: 'adapters/browser/task_runner.js', transport: 'adapters/browser/transport.js',
     browserImage: 'adapters/browser/image_decode.js', miniImage: 'adapters/miniprogram/image_decode.js'})
@@ -46,10 +50,10 @@ if (caseName === 'frame_pipeline' || caseName === 'core_worker') {
     255,216,255,192,0,17,8,0,1,0,1,3,1,17,0,2,17,0,3,17,0,
     255,218,0,12,3,1,0,2,0,3,0,0,63,0,1,2,3,255,217]))
 }
-if (caseName === 'core_worker') {
+if (['core_worker','navigation','viewer','full_navigation'].includes(caseName)) {
   Object.assign(entries, {core: 'adapters/wasm/lightweight/core_facade.js', workerCore: 'adapters/wasm/lightweight/core_worker_facade.js',
     batchWasm: 'adapters/wasm/lightweight/terra_abi.js', layoutAssets: 'sdk/js/terrain/layout_assets.js',
-    depth: 'sdk/js/camera/depth_encoding.js'})
+    depth: 'sdk/js/camera/depth_encoding.js', scene: 'sdk/js/terrain/terrain_scene.js'})
   const wasm = path.join(root, 'viewer_verify_output/lightweight_batch/build/terra_batch.wasm')
   fs.copyFileSync(wasm, path.join(output, 'terra_batch.wasm'))
   const fixture = path.join(root, 'testdata/miniprogram/navigation_terrain')
@@ -64,11 +68,86 @@ if (caseName === 'core_worker') {
     'const bytes = await (await fetch("terra_batch.wasm")).arrayBuffer();\n' +
     'return self.TerraWebSdk.wasm.instantiate(bytes, {radius: 6378000, heightScale: .015625});\n}});\n')
 }
-fs.writeFileSync(path.join(output, 'sdk.js'), browserBundle(root, entries))
+if (caseName === 'full_navigation') {
+  const {Records, digest} = require(path.join(root,'tests/benchmarks/headless_scheduling/records'))
+  const pack = new Records(root,output,{heightScale:.015625},{records:path.join(root,'testdata/miniprogram/lightweight_terrain/records.json')})
+  const missing = [], fixture = fs.readFileSync(path.join(root,'testdata/miniprogram/navigation_terrain/terrain-records.bin'))
+  for (const row of pack.records.values()) {
+    const name = 'records/'+row.key.join('_')+'.bin'
+    if (row.status===404) {missing.push('/'+name);continue}
+    const bytes = row.origin==='fixture'?fixture.subarray(row.offset,row.offset+row.bytes):fs.readFileSync(row.file)
+    if (digest(bytes)!==row.sha256) throw Error('Offline record digest mismatch')
+    fs.writeFileSync(path.join(output,name),bytes)
+  }
+  fs.writeFileSync(path.join(output,'missing.json'),JSON.stringify(missing))
+  fs.copyFileSync(process.env.LIGHTWEIGHT_FULL_REPLAY,path.join(output,'expected.json'))
+}
+if (caseName === 'viewer' || caseName === 'b2') {
+  const {verifyRelease} = require(path.join(root,'scripts/stage_lightweight_sdk'))
+  const release = path.join(root,'viewer_verify_output/lightweight_batch/verified-release')
+  const releaseManifest = verifyRelease(release)
+  const planarFixture = path.join(root,'testdata/miniprogram/golden')
+  for (const record of ['planar_root_record.bin','planar_root_detail_record.bin'])
+    fs.copyFileSync(path.join(planarFixture,record),path.join(output,record))
+  const read = name => fs.readFileSync(path.join(release,name),'utf8')
+  fs.copyFileSync(path.join(release,'web/terra_sdk.wasm'),path.join(output,'terra_batch.wasm'))
+  fs.writeFileSync(path.join(output,'candidate.json'),JSON.stringify({id:releaseManifest.id,abi:releaseManifest.abi,protocol:releaseManifest.protocol}))
+  const source = JSON.parse(fs.readFileSync(path.join(root,'testdata/miniprogram/lightweight_terrain/records.json'))).manifest
+  // This lifecycle case uses an explicitly root-only fixture. The separate
+  // frozen multi-LOD gate verifies complete 324/400/986-fragment selections.
+  source.levels = {minimum:0,maximum:0}
+  source.endpoints = {root:'/records/1_{i}_{j}_{k}.bin',detail:'/records/2_{i}_{j}_{k}.bin'}
+  fs.writeFileSync(path.join(output,'manifest.json'),JSON.stringify(source))
+  fs.copyFileSync(path.join(release,'web/terra_worker.js'),path.join(output,'public-worker.js'))
+  const miniCode = read('miniprogram/terra_modules.js'), miniEntry = read('miniprogram/adapters/miniprogram/lightweight_viewer.js')
+  const wx = '\n;(function(){const load=(function(module){'+miniCode+';return module.exports})({});'+
+    'window.TerraWebSdk.miniViewer=(function(require,module){'+miniEntry+
+    ';return module.exports})(()=>load,{});})()\n'
+  fs.writeFileSync(path.join(output,'sdk.js'),read('web/terra_browser_bundle.js')+wx)
+} else fs.writeFileSync(path.join(output, 'sdk.js'), browserBundle(root, entries))
+let fixtureScripts = ''
+if (caseName === 'b2') {
+  const crypto = require('crypto'), frozen = path.resolve(process.env.LIGHTWEIGHT_FROZEN_NAVIGATION)
+  const inputs = JSON.parse(fs.readFileSync(path.join(frozen,'inputs.json')))
+  for (const name of ['case.json','terrain.json','terrain.bin','terrain.js','acceptance.js','tile.png']) {
+    const bytes = fs.readFileSync(path.join(frozen,'site',name))
+    if (crypto.createHash('sha256').update(bytes).digest('hex')!==inputs.assets[name].sha256)
+      throw Error('Frozen B1 input digest mismatch: '+name)
+    fs.writeFileSync(path.join(output,name),bytes)
+  }
+  if (process.env.LIGHTWEIGHT_B2_ACQUIRE === '1') {
+    const file=path.join(output,'case.json'), test=JSON.parse(fs.readFileSync(file))
+    test.options.terrainUpstream='http://49.233.185.96'
+    fs.writeFileSync(file,JSON.stringify(test))
+  } else if (process.env.LIGHTWEIGHT_B2_RECORDS) {
+    const {Records,digest}=require(path.join(root,'tests/benchmarks/headless_scheduling/records'))
+    const pack=new Records(root,output,{heightScale:.015625},{records:process.env.LIGHTWEIGHT_B2_RECORDS})
+    const table=JSON.parse(fs.readFileSync(path.join(output,'terrain.json')))
+    const payload=[fs.readFileSync(path.join(output,'terrain.bin'))], keys=new Set(table.records.map(row=>row.key.join('/')))
+    const identity=table.sha256
+    for (const [key,row] of pack.records) if (!keys.has(key)) {
+      const data=row.status===404?Buffer.from('{"error":{"code":"patch_not_found"}}'):
+        fs.readFileSync(row.file).subarray(row.offset,row.offset+row.bytes)
+      if (row.status===200 && digest(data)!==row.sha256) throw Error('Supplemental record bytes differ: '+key)
+      table.records.push({key:row.key,status:row.status,offset:table.bytes,bytes:data.length,sha256:digest(data)})
+      payload.push(data);table.bytes+=data.length
+    }
+    table.count=table.records.length
+    const binary=Buffer.concat(payload)
+    table.sha256=digest(binary);table.originalSha256=identity
+    fs.writeFileSync(path.join(output,'terrain.bin'),binary);fs.writeFileSync(path.join(output,'terrain.json'),JSON.stringify(table))
+  }
+  fixtureScripts='<script src="terrain.js"></script><script src="acceptance.js"></script>'
+}
 fs.copyFileSync(path.join(root, 'tests/web_sdk/lightweight_' + caseName + '_test.js'), path.join(output, 'test.js'))
-fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><title>Lightweight surface evidence</title><pre id="report"></pre><script src="sdk.js"></script><script src="test.js"></script>')
+fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><title>Lightweight surface evidence</title><pre id="report"></pre><script src="sdk.js"></script>' + fixtureScripts + '<script src="test.js"></script>')
 JS
 
+DRIVER_ARGS=()
+if [ "${CASE_NAME}" = viewer ]; then
+  python3 -B "${ROOT_DIR}/tests/benchmarks/lightweight/mercator_fixture.py" "${OUTPUT_DIR}/site/reprojected"
+  DRIVER_ARGS=(--input-driver "${ROOT_DIR}/tests/web_sdk/lightweight_viewer_input.js")
+fi
 SERVER_PID=
 cleanup() {
   if [ -n "${SERVER_PID}" ]; then
@@ -82,7 +161,12 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-python3 -m http.server "${PORT}" --bind 127.0.0.1 --directory "${OUTPUT_DIR}/site" >"${OUTPUT_DIR}/server.log" 2>&1 &
+SERVER=(python3 -m http.server "${PORT}" --bind 127.0.0.1 --directory "${OUTPUT_DIR}/site")
+if [ "${CASE_NAME}" = full_navigation ]; then SERVER=(python3 -B "${ROOT_DIR}/tests/benchmarks/lightweight/fixture_server.py" "${PORT}" "${OUTPUT_DIR}/site"); fi
+if [ "${CASE_NAME}" = b2 ] && [ "${LIGHTWEIGHT_B2_ACQUIRE:-0}" = 1 ]; then
+  SERVER=(node "${ROOT_DIR}/tests/benchmarks/navigation/capture_server.js" "${OUTPUT_DIR}" "${PORT}")
+fi
+"${SERVER[@]}" >"${OUTPUT_DIR}/server.log" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 50); do
   kill -0 "${SERVER_PID}"
@@ -92,7 +176,7 @@ done
 set +e
 node "${ROOT_DIR}/scripts/run_chromium_evidence.js" --browser "${BROWSER_BIN}" \
   --profile "${OUTPUT_DIR}/profile" --url "http://127.0.0.1:${PORT}/" --local-fixture 1 \
-  --dom-output "${OUTPUT_DIR}/result.html" --log-output "${OUTPUT_DIR}/browser.log" --timeout "${LIGHTWEIGHT_TEST_TIMEOUT:-90}"
+  "${DRIVER_ARGS[@]}" --dom-output "${OUTPUT_DIR}/result.html" --log-output "${OUTPUT_DIR}/browser.log" --timeout "${LIGHTWEIGHT_TEST_TIMEOUT:-90}"
 RUNNER_STATUS=$?
 set -e
 cleanup

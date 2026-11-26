@@ -62,7 +62,7 @@ function browserRequest(options) {
       ? 'Browser request timed out' : 'Browser request was cancelled'), {name: reason})
     throw error
   }).finally(() => { settled = true; clearTimeout(timer) })
-  return {promise, abort: () => abort('AbortError')}
+  return {promise, supportsPhysicalAbort: true, abort: () => abort('AbortError')}
 }
 
 module.exports = {browserRequest}

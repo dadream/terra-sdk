@@ -642,6 +642,11 @@
 
   async function runScenario(name) {
     if (!state.viewer || state.scenarioController) return null
+    if (name === 'S6' && parameters.get('profile') !== 'mini') {
+      const url = new URL(window.location.href)
+      url.searchParams.set('profile','mini'); url.searchParams.set('scenario','S6'); window.location.assign(url.href)
+      return null
+    }
     stopManualFlight()
     const controller = new AbortController()
     state.scenarioController = controller
@@ -651,6 +656,29 @@
     elements.scenarioReport.disabled = true
     state.scenarioResult = null
     try {
+      if (window.TerraLightweightScenarios.names.includes(name)) {
+        const host = {signal: controller.signal, input: 'DOM wheel', frame: cb => requestAnimationFrame(cb), cancelFrame: id => cancelAnimationFrame(id),
+          now: () => performance.now(), fault: state.fault, firstSource: imageryProfile('blue-marble'),
+          wheel: delta => canvas.dispatchEvent(new WheelEvent('wheel', {deltaY:delta, clientX:canvas.clientWidth/2, clientY:canvas.clientHeight/2, cancelable:true})),
+          restoreContext: () => new Promise((resolve,reject) => {
+            const gl=canvas.getContext('webgl2') || canvas.getContext('webgl'), ext=gl && gl.getExtension('WEBGL_lose_context')
+            if (!ext) {reject(Error('Context loss extension unavailable'));return}
+            let restore
+            const done=error=>{clearTimeout(timer);clearTimeout(restore);canvas.removeEventListener('webglcontextlost',lost);
+              canvas.removeEventListener('webglcontextrestored',restored);controller.signal.removeEventListener('abort',cancel);error?reject(error):resolve()}
+            const restored=()=>done(), cancel=()=>done(Error('Navigation scenario cancelled'))
+            const lost=()=>{restore=setTimeout(()=>ext.restoreContext(),32)}
+            const timer=setTimeout(()=>done(Error('Context restore timed out')),5000)
+            canvas.addEventListener('webglcontextlost',lost); canvas.addEventListener('webglcontextrestored',restored)
+            controller.signal.addEventListener('abort',cancel);ext.loseContext()
+          })}
+        const reprojected=new URLSearchParams(location.search).get('reprojectedTiles')
+        if (reprojected) host.secondSource=sdk.viewer.createTmsImagerySource({id:'mercator-4326',url:reprojected,
+          texture:{level_zero_columns:4,level_zero_rows:2,crs:'EPSG:4326'}})
+        const report=await window.TerraLightweightScenarios.run(state.viewer,name,host)
+        state.scenarioResult=report;elements.scenarioReport.disabled=false
+        return report
+      }
       const configuration = name === 'oblique-reverse' ? await fetch('/demo/oblique-reverse.json',
         {signal: controller.signal, cache: 'no-store'}).then(response => {
           if (!response.ok) throw new Error('Scenario configuration unavailable')
@@ -722,6 +750,7 @@
       ? 'tianditu-img-c' : 'blue-marble'
     elements.imagery.value = requestedImagery
     const imagery = imageryProfile(requestedImagery)
+    state.fault = window.TerraLightweightScenarios.faultControl(browserRequest, setTimeout)
     const options = {
       mode,
       canvas,
@@ -734,11 +763,14 @@
       workerUrl: '/assets/terra_worker.js' +
         new URL(document.currentScript && document.currentScript.src ||
           document.querySelector('script[src*="app.js"]').src, window.location.href).search,
-      request: browserRequest,
+      request: state.fault.request,
       imagery,
       viewport: viewport(),
       interaction: { inertiaEnabled: true }
     }
+    const profile = parameters.get('profile')
+    if (['mini', 'mobile', 'desktop'].includes(profile)) options.profile = profile
+    if (profile === 'mini' || parameters.get('execution') === 'direct') options.workerUrl = null
     if (isGlobe) {
       options.initialTarget = {
         longitudeDegrees: 116.4074,
@@ -776,6 +808,7 @@
       runScenario,
       destroy
     }
+    if (parameters.get('scenario') === 'S6' && parameters.get('profile') === 'mini') await runScenario('S6')
   }
 
   main().catch(showError)

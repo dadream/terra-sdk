@@ -18,6 +18,10 @@ struct terrain_model::implementation {
   terrain_model_config config;
   terrain_storage storage;
   cylindrical_lod_controller lod;
+  std::array<lod_cut, 2U> planar_cuts;
+  const lod_cut* planar_cut = nullptr;
+  std::size_t planar_request = 0U;
+  std::uint64_t planar_revision = 0U;
   std::set<work_key> pending, waiting, failed, record_changes;
   // Failure state is admitted only for observed requests, so arbitrary input
   // cannot grow a detached error/retry table beyond the node capacity.
@@ -25,9 +29,18 @@ struct terrain_model::implementation {
   bool valid = false;
 
   explicit implementation(const terrain_model_config& value)
-      : config(value), storage(value.dimension, value.height_scale, value.storage) {
-    if (!storage.configured() || !std::isfinite(value.radius) || value.radius <= 0.0 ||
+      : config(value), storage(value.dimension, value.height_scale, value.storage, value.radius, value.bounds) {
+    if (!storage.configured() || !std::isfinite(value.radius) || value.radius < 0.0 ||
         !value.maximum_level || value.maximum_level > 40U) return;
+    if (value.radius == 0.0) {
+      if (value.planar_level > 2U) return;
+      for (std::size_t i = 0U; i < 2U; ++i) {
+        planar_cuts[i] = select_fixed_planar_lod(value.dimension, i ? value.planar_level : 0U,
+            value.maximum_level, value.storage.maximum_nodes);
+        if (!planar_cuts[i].complete) return;
+      }
+      observed.emplace(0U, core::planar_root().id()); valid = true; return;
+    }
     lod.configure(value.radius, value.dimension, value.maximum_level, value.storage.maximum_nodes);
     for (const auto& root : core::cylindrical_roots()) observed.emplace(0U, root.id());
     valid = true;
@@ -45,6 +58,7 @@ struct terrain_model::implementation {
   }
 
   void update_record(lod_record_kind kind, const lod_detail_key& key) {
+    if (!config.radius) return;
     const auto state = storage.ready(kind, key) ? lod_record_state::ready :
         kind == lod_record_kind::detail && failed.count(work(kind, key)) ? lod_record_state::blocked : lod_record_state::missing;
     // All keys/ranges come from this controller's validated request topology
@@ -55,7 +69,7 @@ struct terrain_model::implementation {
   void changed(const terrain_storage_change& change) {
     if (!change.key.level) update_record(lod_record_kind::root, change.key);
     update_record(lod_record_kind::detail, change.key);
-    for (std::uint32_t f = 0U; f < 2U; ++f)
+    if (config.radius) for (std::uint32_t f = 0U; f < 2U; ++f)
       if (!lod.set_height_range(change.ranges[f], (change.fragment_mask & (1U << f)) != 0U)) valid = false;
     // Only wake an actual waiting job. An eviction must not automatically
     // resurrect a parent's children after the host removed their demand.
@@ -75,6 +89,7 @@ terrain_progress terrain_model::advance(float threshold, const camera_snapshot& 
   if (!state.valid) return progress;
   // Complete each bounded input edit before advancing topology. Otherwise a
   // half-applied four-child refinement could appear as a coherent new cut.
+  if (!state.config.radius && state.pending_changes()) state.planar_cut = nullptr;
   while (state.valid) {
     if (state.pending_changes()) {
       if (progress.input_changes == budget.maximum_input_changes) break;
@@ -107,12 +122,22 @@ terrain_progress terrain_model::advance(float threshold, const camera_snapshot& 
   }
   progress.pending_height_operations = state.pending.size();
   progress.pending_input_changes = state.pending_changes();
-  if (state.valid && !progress.pending_input_changes) progress.lod = state.lod.advance(threshold, camera, budget.lod);
+  if (state.valid && !progress.pending_input_changes && !state.config.radius) {
+    state.planar_cut = &state.planar_cuts[budget.lod.maximum_change_count ? 1U : 0U];
+    progress.lod.valid = progress.lod.snapshot_ready = true; progress.lod.snapshot_revision = ++state.planar_revision;
+    progress.lod.patch_count = state.planar_cut->patches.size(); progress.lod.node_count = state.storage.stats().nodes;
+    progress.lod.requested_threshold = progress.lod.feasible_threshold = threshold; state.planar_request = 0U;
+  }
+  else if (state.valid && !progress.pending_input_changes) progress.lod = state.lod.advance(threshold, camera, budget.lod);
   else { progress.lod.valid = state.valid; progress.lod.budget_exhausted = state.valid; }
   return progress;
 }
 
 bool terrain_model::begin_requests(std::uint64_t revision) {
+  if (!implementation_->config.radius) {
+    implementation_->planar_request = 0U;
+    return implementation_->valid && implementation_->planar_cut && revision == implementation_->planar_revision;
+  }
   return implementation_->valid && implementation_->lod.begin_record_requests(revision);
 }
 
@@ -125,8 +150,18 @@ lod_record_batch terrain_model::read_requests(std::uint64_t revision, terrain_re
   // scratch allocation. Observation itself is constant-size per emitted row.
   do {
     lod_record_request request;
-    const auto batch = state.lod.read_record_requests(revision, &request,
+    lod_record_batch batch;
+    if (state.config.radius) batch = state.lod.read_record_requests(revision, &request,
         result.written < capacity ? 1U : 0U, maximum_work_count - result.work_count);
+    else {
+      if (!state.planar_cut || state.planar_revision != revision) return result;
+      batch.valid = true;
+      const auto& records = state.planar_cut->record_requests;
+      if (state.planar_request < records.size() && result.written < capacity && result.work_count < maximum_work_count) {
+        request = records[state.planar_request++]; batch.written = batch.work_count = 1U;
+      }
+      batch.converged = batch.finished = state.planar_request == records.size();
+    }
     if (!batch.valid) return lod_record_batch();
     result.valid = true; result.finished = batch.finished;
     result.consistent = batch.consistent; result.converged = batch.converged;
@@ -137,6 +172,10 @@ lod_record_batch terrain_model::read_requests(std::uint64_t revision, terrain_re
       const lod_detail_key key{request.patch.level, request.patch.id};
       if (row.observation == terrain_storage_status::ok) {
         state.observed.emplace(key.level, key.id);
+        if (request.kind == lod_record_kind::detail && key.level >= state.config.maximum_data_level &&
+            !state.storage.has_input(request.kind, key)) {
+          row.observation = state.storage.confirm_no_data(key, true);
+        }
         row.input_present = state.storage.has_input(request.kind, key);
         row.ready = state.storage.ready(request.kind, key);
         row.failed = state.failed.count(work(request.kind, key)) != 0U;
@@ -190,10 +229,16 @@ terrain_storage_status terrain_model::read_surfaces(std::uint64_t revision, std:
   if (!state.valid || (capacity && !output)) return terrain_storage_status::invalid_argument;
   lod_patch patch;
   std::size_t count = 0U;
-  if (!state.lod.read_active_patches(revision, first, &patch, 0U, count)) return terrain_storage_status::invalid_argument;
+  if (state.config.radius ? !state.lod.read_active_patches(revision, first, &patch, 0U, count) :
+      !state.planar_cut || state.planar_revision != revision || first > state.planar_cut->patches.size())
+    return terrain_storage_status::invalid_argument;
   while (written < capacity) {
-    if (!state.lod.read_active_patches(revision, first + written, &patch, 1U, count))
-      return terrain_storage_status::invalid_argument;
+    if (state.config.radius) {
+      if (!state.lod.read_active_patches(revision, first + written, &patch, 1U, count)) return terrain_storage_status::invalid_argument;
+    } else {
+      count = first + written < state.planar_cut->patches.size() ? 1U : 0U;
+      if (count) patch = state.planar_cut->patches[first + written];
+    }
     if (!count) break;
     terrain_height_view height;
     if (!state.storage.read_height({patch.level, patch.id}, height) ||

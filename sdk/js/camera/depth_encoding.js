@@ -1,4 +1,4 @@
-const {relativeProjectionView, rowMajorToWebGlMatrix} = require('../core/terra_globe_common')
+const {relativeProjectionView, rowMajorToWebGlMatrix} = require('../core/viewer_common')
 
 // Recover the clipping interval from the existing rigid perspective snapshot.
 // Keep the double matrix: Float32 rounds the far/near coefficient to one in

@@ -10,6 +10,9 @@ struct terrain_model_config {
   double radius = 6378137.0, height_scale = 1.0;
   std::uint32_t dimension = 64U;
   std::size_t maximum_level = 40U;
+  std::size_t maximum_data_level = 40U;
+  core::bounds2d bounds{{{-180.0, -90.0}}, {{180.0, 90.0}}};
+  std::uint32_t planar_level = 0U;
   terrain_storage_limits storage;
 };
 

@@ -12,6 +12,10 @@ mkdir -p "${ROOT_DIR}/viewer_verify_output/lightweight_core"
 RUN_DIR=$(mktemp -d "${ROOT_DIR}/viewer_verify_output/lightweight_core/run.XXXXXX")
 RUN_REL=${RUN_DIR#"${ROOT_DIR}/"}
 LOG_FILE="${RUN_DIR}/verify.log"
+# The reference release build can replace its Wasm file during verification.
+# Both parity checks must read the same complete revision.
+cp "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm" "${RUN_DIR}/reference.wasm"
+
 
 {
   docker run --rm -v "${ROOT_DIR}:/workspace" -v "${ROOT_DIR}/workspace_old:/wksp" -w /workspace \
@@ -31,19 +35,27 @@ LOG_FILE="${RUN_DIR}/verify.log"
       timeout 90s node viewer_verify_output/lightweight_batch/build/terra_batch_contract.js /root.bin /detail.bin > "'"${RUN_REL}"'/wasm.txt"
       cmp "'"${RUN_REL}"'/native.txt" "'"${RUN_REL}"'/wasm.txt"
       timeout 90s node tests/js/terra_batch_core_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm \
-        workspace_old/build/wasm/terra_sdk.wasm
+        "'"${RUN_REL}"'/reference.wasm"
       timeout 90s node tests/js/terrain_core_facade_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       timeout 90s node tests/js/terrain_core_memory_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
+      node tests/js/lightweight_surface_quality_test.js
+      node tests/js/ground_envelope_test.js
+      timeout 240s node tests/js/lightweight_release_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm "'"${RUN_REL}"'/sdk"
+      timeout 90s node tests/js/terrain_core_fatal_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       timeout 90s node tests/js/terrain_core_worker_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
-      timeout 90s node tests/benchmarks/lightweight/capture_surface.js workspace_old/build/wasm/terra_sdk.wasm "'"${RUN_REL}"'/reference"
+      timeout 90s node tests/benchmarks/lightweight/capture_surface.js "'"${RUN_REL}"'/reference.wasm" "'"${RUN_REL}"'/reference"
       TERRA_BATCH_HEIGHT_OPERATIONS=1 TERRA_BATCH_PRIORITY_UPDATES=128 \
         timeout 90s node tests/benchmarks/lightweight/capture_batch_surface.js \
         viewer_verify_output/lightweight_batch/build/terra_batch.wasm "'"${RUN_REL}"'/reference/inputs.json" \
         "'"${RUN_REL}"'/replay.json" testdata/miniprogram/lightweight_terrain/records.json
+      timeout 180s node tests/js/terrain_navigation_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm "'"${RUN_REL}"'/replay.json"
     '
 } 2>&1 | tee "${LOG_FILE}"
 if grep -n 'warning:' "${LOG_FILE}"; then
   echo 'Lightweight core compiler warning gate failed.' >&2
   exit 1
 fi
+release_link="${RUN_DIR}/verified-release"
+ln -s "${RUN_DIR}/sdk/current" "${release_link}"
+mv -Tf "${release_link}" "${ROOT_DIR}/viewer_verify_output/lightweight_batch/verified-release"
 printf 'Lightweight numeric core gate passed: %s\n' "${RUN_DIR}"

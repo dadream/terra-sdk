@@ -1,3 +1,5 @@
+const scenarios = require('../../utils/lightweight_scenarios')
+const {requestWithWx} = require('../../vendor/terra/adapters/miniprogram/wx_request')
 const runtimeConfig = require('../../config/runtime')
 const { TerraViewer } = require('../../vendor/terra/adapters/miniprogram/terra_viewer')
 const imageryProfiles = require('../../vendor/terra/sdk/js/imagery/terra_imagery_profiles')
@@ -30,6 +32,7 @@ function viewport(width, height) {
 Page({
   data: {
     status: 'Preparing globe',
+    hudOpen: false, scenarioNames: scenarios.names, scenarioIndex: 0,
     statusKind: 'running',
     metrics: '',
     reportReady: false,
@@ -56,6 +59,7 @@ Page({
   },
 
   onHide() {
+    if (this.scenario) this.scenario.abort()
     if (this.interaction) this.interaction.cancel()
     if (this.viewer) this.viewer.pause()
   },
@@ -66,6 +70,8 @@ Page({
 
   onUnload() {
     this.unloaded = true
+    if (this.scenario) this.scenario.abort()
+    if (this.offState) this.offState()
     this.startToken = (this.startToken || 0) + 1
     if (this.interaction) {
       this.interaction.destroy()
@@ -78,10 +84,6 @@ Page({
     if (this.viewer) {
       this.viewer.destroy()
       this.viewer = null
-      this.runtime = null
-    } else if (this.runtime) {
-      this.runtime.destroy()
-      this.runtime = null
     }
   },
 
@@ -131,17 +133,19 @@ Page({
         runtimeConfig.textureId,
         wx.getStorageSync('terra.imageryServiceOrigin') ||
           runtimeConfig.imageryServiceOrigin)
+      this.canvas = canvas; this.source = imagery
+      this.scenarioSize = {x:width/2,y:height/2}
+      this.fault = scenarios.faultControl(request || requestWithWx, setTimeout)
       const viewer = await TerraViewer.create({
         mode: 'globe',
         canvas,
         serviceOrigin,
-        request,
+        request: this.fault.request,
         manifestPath: runtimeConfig.terrainManifestPath,
         textureId: runtimeConfig.textureId,
         initialTarget: runtimeConfig.initialTarget,
         imagery,
         viewport: viewport(width, height),
-        onState: (state) => this.updateState(state),
         onDiagnostic: (kind) => {
           if (!this.unloaded && token === this.startToken) {
             this.setData({
@@ -155,16 +159,16 @@ Page({
         viewer.destroy()
         return
       }
-      const runtime = viewer.runtime
       this.viewer = viewer
-      this.runtime = runtime
+      this.setData({status: 'Globe', controlsDisabled: false})
+      this.watchHud()
       this.interaction = new TerraMiniProgramInteractionAdapter(
         viewer.interaction, {
         canvas,
         mode: this.data.gestureMode,
         onEvent: (type) => {
           if (type === 'camerachange' && !this.unloaded) {
-            this.latestView = runtime.getView()
+            this.latestView = viewer.camera.getView()
           }
         }
         })
@@ -185,19 +189,61 @@ Page({
       return
     }
     this.resizeHandler = (event) => {
-      if (!this.runtime) {
+      if (!this.viewer) {
         return
       }
       try {
         if (this.interaction) {
           this.interaction.cancel()
         }
-        this.runtime.resize(viewport(event.size.windowWidth, event.size.windowHeight))
+        this.viewer.resize(viewport(event.size.windowWidth, event.size.windowHeight))
       } catch (error) {
         this.fail(error)
       }
     }
     wx.onWindowResize(this.resizeHandler)
+  },
+
+  watchHud() {
+    if (this.offState) { this.offState(); this.offState = null }
+    if (!this.viewer || !this.data.hudOpen) { this.clearStateTimer(); return }
+    const update = () => { if (this.viewer && this.data.hudOpen) this.updateState(this.viewer.getStatus()) }
+    this.offState = this.viewer.on('statechange', update); update()
+  },
+
+  toggleHud() { this.setData({hudOpen: !this.data.hudOpen}, () => this.watchHud()) },
+  selectScenario(event) { this.setData({scenarioIndex: Number(event.detail.value)}) },
+  async runScenario() {
+    if (this.scenario) {this.scenario.abort();return}
+    if (!this.viewer) return
+    const controller = this.scenario = scenarios.controller(), canvas = this.canvas
+    const url = wx.getStorageSync('terra.reprojectedTiles')
+    const secondSource = url && imageryProfiles.createTmsImagerySource({id:'mercator-4326',url,
+      texture:{level_zero_columns:4,level_zero_rows:2,crs:'EPSG:4326'}})
+    const host = {signal:controller.signal, firstSource:this.source, secondSource, fault:this.fault,
+      now: () => wx.getPerformance().now(), frame: cb => canvas.requestAnimationFrame(cb),
+      cancelFrame:id=>canvas.cancelAnimationFrame(id), center:()=>this.scenarioSize,
+      restoreContext: async () => {
+        const gl = canvas.getContext('webgl'), ext = gl && gl.getExtension('WEBGL_lose_context')
+        if (!ext || typeof canvas.addEventListener !== 'function') throw Error('Context restore event is unavailable on this canvas')
+        await new Promise((resolve,reject) => {
+          let restore
+          const done = error => {clearTimeout(deadline);clearTimeout(restore);canvas.removeEventListener('webglcontextlost',lost);
+            canvas.removeEventListener('webglcontextrestored',restored);controller.signal.removeEventListener('abort',cancel);error?reject(error):resolve()}
+          const restored=()=>done(), cancel=()=>done(Error('Navigation scenario cancelled'))
+          const lost=()=>{restore=setTimeout(()=>ext.restoreContext(),32)}
+          const deadline=setTimeout(()=>done(Error('Context restore deadline exceeded')),5000)
+          controller.signal.addEventListener('abort',cancel);canvas.addEventListener('webglcontextlost',lost)
+          canvas.addEventListener('webglcontextrestored',restored);ext.loseContext()
+        })
+      }}
+    try {
+      this.latestReport = await scenarios.run(this.viewer,scenarios.names[this.data.scenarioIndex],host)
+      if (!this.unloaded) this.setData({status:this.latestReport.scenario+' completed',reportReady:true})
+    } catch (error) {
+      this.latestReport=error.report
+      if (!this.unloaded) this.setData({status:error.message,reportReady:!!error.report})
+    } finally {this.scenario=null}
   },
 
   updateState(state) {
@@ -338,50 +384,51 @@ Page({
   },
 
   focusBeijing() {
-    if (this.runtime) {
-      this.runtime.focusInitialTarget()
+    if (this.viewer) {
+      this.viewer.camera.setView({schema: 'terra.view-state.v2', mode: 'globe',
+        target: {...runtimeConfig.initialTarget, heightMeters: 0}, rangeMeters: 2870100, headingDegrees: 0, tiltDegrees: 0})
     }
   },
 
   zoomIn() {
-    if (this.runtime) {
-      this.runtime.zoom(0.82)
+    if (this.viewer) {
+      this.viewer.camera.zoomBy(0.82)
     }
   },
 
   zoomOut() {
-    if (this.runtime) {
-      this.runtime.zoom(1.22)
+    if (this.viewer) {
+      this.viewer.camera.zoomBy(1.22)
     }
   },
 
   tilt45() {
-    if (this.runtime) {
-      this.runtime.tilt45()
+    if (this.viewer) {
+      this.viewer.camera.setTilt(45)
     }
   },
 
   topDown() {
-    if (this.runtime) {
-      this.runtime.topDown()
+    if (this.viewer) {
+      this.viewer.camera.topDown()
     }
   },
 
   northUp() {
-    if (this.runtime) {
-      this.runtime.northUp()
+    if (this.viewer) {
+      this.viewer.camera.northUp()
     }
   },
 
   resetCamera() {
-    if (this.runtime) {
-      this.runtime.reset()
+    if (this.viewer) {
+      this.viewer.camera.reset()
     }
   },
 
   retryFailed() {
-    if (this.runtime) {
-      this.runtime.retryFailed()
+    if (this.viewer) {
+      this.viewer.retryFailed()
     }
   },
 

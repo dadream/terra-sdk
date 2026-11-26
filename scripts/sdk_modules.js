@@ -114,4 +114,4 @@ function stageModules(root, output, platform = 'all') {
   return files
 }
 
-module.exports = { browserExports, workerExports, miniprogramEntries, moduleGraph, browserBundle, workerBundle, stageModules }
+module.exports = {requirePattern, browserExports, workerExports, miniprogramEntries, moduleGraph, browserBundle, workerBundle, stageModules }

@@ -55,10 +55,6 @@ Page({
     if (this.viewer) {
       this.viewer.destroy()
       this.viewer = null
-      this.runtime = null
-    } else if (this.runtime) {
-      this.runtime.destroy()
-      this.runtime = null
     }
   },
 
@@ -124,9 +120,7 @@ Page({
         viewer.destroy()
         return
       }
-      const runtime = viewer.runtime
       this.viewer = viewer
-      this.runtime = runtime
       this.interaction = new TerraMiniProgramInteractionAdapter(
         viewer.interaction, {
         canvas,
@@ -146,9 +140,9 @@ Page({
       return
     }
     this.resizeHandler = (event) => {
-      if (this.runtime) {
+      if (this.viewer) {
         if (this.interaction) this.interaction.cancel()
-        this.runtime.resize(viewport(
+        this.viewer.resize(viewport(
           event.size.windowWidth, event.size.windowHeight))
       }
     }
@@ -219,35 +213,35 @@ Page({
   },
 
   birdView() {
-    if (this.runtime) this.runtime.birdView()
+    if (this.viewer) this.viewer.camera.topDown()
   },
 
   tilt45() {
-    if (this.runtime) this.runtime.tilt45()
+    if (this.viewer) this.viewer.camera.setTilt(45)
   },
 
   zoomIn() {
-    if (this.runtime) this.runtime.zoom(0.82)
+    if (this.viewer) this.viewer.camera.zoomBy(0.82)
   },
 
   zoomOut() {
-    if (this.runtime) this.runtime.zoom(1.22)
+    if (this.viewer) this.viewer.camera.zoomBy(1.22)
   },
 
   showTexture() {
-    if (this.runtime) this.runtime.setRenderMode('texture')
+    if (this.viewer) this.viewer.debug.setRendering({mode: 'texture'})
   },
 
   showHeight() {
-    if (this.runtime) this.runtime.setRenderMode('height')
+    if (this.viewer) this.viewer.debug.setRendering({mode: 'height'})
   },
 
   resetCamera() {
-    if (this.runtime) this.runtime.reset()
+    if (this.viewer) this.viewer.camera.reset()
   },
 
   retryFailed() {
-    if (this.runtime) this.runtime.retryFailed()
+    if (this.viewer) this.viewer.retryFailed()
   },
 
   copyReport() {

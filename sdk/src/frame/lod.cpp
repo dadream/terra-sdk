@@ -296,6 +296,9 @@ struct selection_context {
   std::size_t node_count;
   std::vector<level_map> levels;
   const std::vector<lod_detail_key>& unavailable_details;
+  double imagery_span = 0.0;
+  float terrain_threshold = 0.0F;
+  std::size_t maximum_imagery_anchor_depth = 0U;
 
   selection_context(double radius, std::uint32_t patch_dimension_value,
                     const camera_snapshot& camera_value,
@@ -338,6 +341,17 @@ lod_patch priority(std::size_t level, const node& value,
       continue;
     }
     const vector3 direction = normalized(subtract(bounds.center, context.camera.position));
+    if (context.imagery_span > 0.0 && level / 2U < context.maximum_imagery_anchor_depth) {
+      double extent = 0.0;
+      for (std::size_t axis = 0U; axis < 3U; ++axis) {
+        const double alignment = dot(direction, bounds.axes[axis]);
+        extent += 2.0 * bounds.half_side[axis] * std::sqrt(std::max(0.0, 1.0 - alignment * alignment));
+      }
+      // Only visible, spatially oversized fragments compete for a split.
+      // The ordinary dependency and complete-cut budgets still admit it.
+      result.priority = std::max(result.priority, static_cast<float>(
+          context.terrain_threshold * extent / (distance * context.imagery_span)));
+    }
     result.priority = std::max(result.priority, static_cast<float>(
         std::sqrt(projected_area(bounds, direction)) /
         (static_cast<double>(context.patch_dimension) * distance)));
@@ -734,6 +748,8 @@ struct cylindrical_lod_controller::implementation {
   std::uint64_t height_revision = 0U;
   camera_snapshot evaluated_camera;
   float evaluated_threshold = 0.0F;
+  double evaluated_imagery_span = 0.0;
+  std::size_t evaluated_imagery_depth = 0U;
   bool view_initialized = false;
   bool scanning_priorities = false;
   std::size_t scan_level = 0U;
@@ -1803,13 +1819,18 @@ struct cylindrical_lod_controller::implementation {
       coarsening_requests.clear();
       reclaim_cursor_valid = false;
     }
-    if (!same_view(threshold, camera)) {
+    if (!same_view(threshold, camera) || evaluated_imagery_span != budget.imagery_anchor_span ||
+        evaluated_imagery_depth != budget.maximum_imagery_anchor_depth) {
+      evaluated_imagery_span = budget.imagery_anchor_span;
+      evaluated_imagery_depth = budget.maximum_imagery_anchor_depth;
       start_priority_scan(threshold, camera);
     }
     static const std::vector<lod_detail_key> no_unavailable;
     selection_context view(radius, patch_dimension, evaluated_camera,
                            maximum_level, maximum_node_count,
                            resources ? resources->unavailable_details : no_unavailable);
+    view.imagery_span = evaluated_imagery_span; view.terrain_threshold = threshold;
+    view.maximum_imagery_anchor_depth = evaluated_imagery_depth;
     std::size_t changes = 0U;
     const auto report = [&](bool ready, bool exhausted) {
       progress.valid = true;

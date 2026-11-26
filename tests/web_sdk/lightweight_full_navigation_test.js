@@ -1,0 +1,71 @@
+'use strict'
+
+void (async () => {
+  const api = window.TerraWebSdk, cases = [], report = {status: 'running', cases, cleanup: false}
+  const assert = (condition, message) => { if (!condition) throw Error(message) }
+  const camera = {width: 1280, height: 720, verticalFov: Math.PI/6, longitude: 116.5623, latitude: 40.74863,
+    range: 9567, targetHeight: 0, tilt: -76.3*Math.PI/180, yaw: 68.27680000002681*Math.PI/180}
+  const fixture = {id: 'fixed-root-image',kind:'global-geodetic',minimum_level:0,maximum_level:0,matrix_level_offset:0,
+    tile_size:256,level_zero_columns:2,level_zero_rows:1,origin:'top-left',bounds:[[-180,-90],[180,90]]}
+  const canvas = document.createElement('canvas')
+  canvas.width=camera.width; canvas.height=camera.height; document.body.appendChild(canvas)
+  let scene, core, tasks, hal, decoder
+  try {
+    const reference = (await (await fetch('expected.json')).json()).direct
+    const gl = canvas.getContext('webgl2',{depth:true,antialias:false,alpha:false,preserveDrawingBuffer:true})
+    assert(gl,'WebGL2 unavailable')
+    tasks=api.tasks.createBrowserTaskRunner(canvas)
+    hal=new api.renderHAL.WebGLRenderHAL(gl,{nowMs:()=>performance.now()})
+    const bytes=await (await fetch('terra_batch.wasm')).arrayBuffer()
+    core=new api.core.TerrainCoreFacade({tasks,core:await api.batchWasm.instantiate(bytes,{radius:6378000,heightScale:.015625,
+      maximumNodes:65536,recordBytes:16*1048576,heightBytes:64*1048576,maximumMemoryBytes:96*1048576})})
+    decoder=api.browserImage.createBrowserImageDecoder(window,{maximumConcurrent:1})
+    const errors=[], transports=api.transport.createBrowserTransport(window), observed=new Set(), cuts=[]
+    scene=new api.scene.TerrainScene({tasks,core,renderHAL:hal,imageDecoder:decoder,transport:transports,shaded:true,
+      maximumCpuBytes:144*1048576,maximumInputBytes:16*1048576,maximumGpuBytes:128*1048576,maximumGeometryBytes:20*1048576,maximumTileBytes:32768,
+      manifest:{datasetId:'globe',transform:'cylindrical',radius:6378000,patchDimension:64},imagery:fixture,
+      recordUrl:row=>'/records/'+[row.kind,...row.id].join('_')+'.bin',tileUrl:()=>'/tile.jpg',
+      onState:state=>{if(state.error)errors.push([state.phase,state.error.message])},
+      onFrame:()=>{
+        const capture=scene.pipeline.displayedCut.spec.groundCapture
+        if(observed.has(capture.revision))return
+        observed.add(capture.revision)
+        const draws=capture.draws, keys=draws.map(d=>[d.level,...d.id,d.fragment].join('/')).sort().join('\n')
+        cuts.push({count:draws.length,visible:draws.filter(d=>d.visible).length,keys})
+      }})
+    scene.setView(camera,reference.cuts[2].threshold,{meshBytes:16*1048576,heightOperations:1,priorityUpdates:128})
+    assert(await scene.whenIdle()==='settled','Full navigation failed: '+JSON.stringify(errors))
+    for(const expected of reference.cuts) {
+      const row=cuts.find(c=>c.count===expected.closedSurfaceCount)
+      assert(row && row.visible===expected.visibleSurfaces,'Missing presented cut '+expected.closedSurfaceCount+' among '+cuts.map(c=>c.count))
+      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(row.keys))
+      const membership=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('')
+      assert(membership===expected.membershipSha256,'Different cut membership')
+      cases.push({count:row.count,visible:row.visible,membership})
+    }
+    const pixels=new Uint8Array(camera.width*camera.height*4)
+    gl.readPixels(0,0,camera.width,camera.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels)
+    let colored=0
+    for(let i=0;i<pixels.length;i+=4) if(pixels[i]>40 || pixels[i+1]>40) ++colored
+    const projected=scene.pipeline.displayedCut.spec
+    assert(projected.viewRestricted && projected.draws.length===reference.cuts[2].visibleSurfaces &&
+      scene.pipeline.stats().gpuGeometryBytes<=20*1048576,'Visible-cut geometry exceeded its quota or dropped a visible member')
+    scene.preview({...camera,yaw:camera.yaw+Math.PI})
+    assert(scene.render(performance.now()) && scene.pipeline.displayedCut===scene.pipeline.rootCut &&
+      scene.submitted===16,'A changed camera drew a projection prepared for the old direction')
+    gl.readPixels(0,0,camera.width,camera.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels)
+    let fallbackPixels=0
+    for(let i=0;i<pixels.length;i+=4) if(pixels[i]>40 || pixels[i+1]>40) ++fallbackPixels
+    assert(fallbackPixels>camera.width*camera.height*.4,'Complete root coverage disappeared on camera reversal')
+    assert(!errors.length && gl.getError()===gl.NO_ERROR && colored>camera.width*camera.height*.4,'Full cut rendering failed: '+JSON.stringify(errors))
+    Object.assign(report,{status:'passed',coloredPixels:colored,fallbackPixels,visibleGpuDraws:projected.draws.length,geometryReference:reference.baselineWasmSha256,
+      imagery:'fixed 256-pixel root texture',resources:scene.pipeline.stats(),atomic:tasks.stats()})
+  } catch(error){report.status='failed';report.error=error.stack||String(error)}
+  finally {
+    try {if(scene) await scene.destroy(); else for(const owner of [decoder,hal,core,tasks])if(owner)await owner.destroy()
+      report.cleanup=!scene || scene.pipeline.stats().cpuBytes===0 && scene.pipeline.stats().gpuBytes===0
+    } catch(error){report.status='failed';report.cleanupError=String(error)}
+    canvas.remove();document.getElementById('report').textContent=JSON.stringify(report)
+    document.documentElement.dataset.terraStatus=report.status;document.title='terra-lightweight-'+report.status
+  }
+})()

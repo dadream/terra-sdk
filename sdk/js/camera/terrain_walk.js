@@ -1,4 +1,4 @@
-const {finiteNumber, invariant} = require('../core/terra_globe_common')
+const {finiteNumber, invariant} = require('../core/viewer_common')
 const eye = require('./eye_view')
 const cancelled = () => Object.assign(new Error('Terrain walk cancelled'), {code: 'camera_walk_cancelled'})
 

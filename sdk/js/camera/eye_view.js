@@ -1,4 +1,4 @@
-const {finiteNumber, invariant, clamp} = require('../core/terra_globe_common')
+const {finiteNumber, invariant, clamp} = require('../core/viewer_common')
 const {wrapDegrees, interpolateCoordinate} = require('./terra_camera_motion')
 const RAD = Math.PI / 180
 const SCHEMA = 'terra.eye-view.v1'

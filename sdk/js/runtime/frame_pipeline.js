@@ -26,7 +26,7 @@ class FramePipeline {
     maximumCpuBytes = 64 * 1024 * 1024,
     maximumEntries = 4096, maximumDemands = 8192, maximumSources = 16,
     imageDecoder = null, maximumConcurrentDecodes = 2, maximumImageEntries = 256,
-    renderHAL = null, maximumGpuBytes, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut,
+    renderHAL = null, maximumGpuBytes, maximumGeometryBytes, maximumTextureBytes, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut,
     core = null, maximumCoreJobs, maximumCpuAssets}) {
     for (const method of ['runBackground', 'destroy'])
       if (!tasks || typeof tasks[method] !== 'function') throw Error('Pipeline requires TaskRunner ' + method)
@@ -62,19 +62,20 @@ class FramePipeline {
     this.drained = new Promise((resolve, reject) => { this.resolveDrained = resolve; this.rejectDrained = reject })
     this.initializeCore({core, maximumCoreJobs})
     this.initializeCpuAssets({maximumCpuAssets})
-    this.initializeSurfaces({renderHAL, maximumGpuBytes, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut})
+    this.initializeSurfaces({renderHAL, maximumGpuBytes, maximumGeometryBytes, maximumTextureBytes, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut})
     this.observeBytes()
   }
   nextSerial() {
     if (this.serial === Number.MAX_SAFE_INTEGER) throw Error('Pipeline identity space exhausted')
     return ++this.serial
   }
-  createSource(identity) {
+  createSource(identity, transport = this.transport) {
     if (this.destroyed) throw Error('Pipeline is destroyed')
     label(identity, 1024, 'source identity')
+    if (!transport || typeof transport.fetch !== 'function') throw Error('Invalid source transport')
     if (this.sources.size === this.maximumSources) throw capacityError('Source count is full')
     const token = Object.freeze({id: this.nextSerial(), identity})
-    this.sources.set(token, {active: true, entries: new Map(), images: new Map(), assets: new Map()})
+    this.sources.set(token, {active: true, transport, entries: new Map(), images: new Map(), assets: new Map()})
     return token
   }
   prepareInput({source, key, url, maxBytes, timeoutMs, headers, priority = 0}) {
@@ -197,8 +198,8 @@ class FramePipeline {
     return this.physicalBytes + this.residentBytes + this.decoderBaseBytes +
       this.continuationBytes + this.imageWorkBytes + this.imageResidentBytes + this.surfaceWorkBytes + this.coreContinuationBytes + this.cpuWorkBytes
   }
-  inputCapacity() { return Math.min(this.maximumInputBytes, this.maximumCpuBytes - this.coreArenaBytes - this.cpuResidentBytes) }
-  cpuBytes() { return this.coreArenaBytes + this.cpuResidentBytes + this.inputBytes() }
+  inputCapacity() { return Math.min(this.maximumInputBytes, this.maximumCpuBytes - this.coreArenaBytes - this.cpuResidentBytes - this.surfaceMetricBytes) }
+  cpuBytes() { return this.coreArenaBytes + this.cpuResidentBytes + this.surfaceMetricBytes + this.inputBytes() }
   observeBytes() {
     this.metrics.peakInputBytes = Math.max(this.metrics.peakInputBytes, this.inputBytes())
     this.metrics.peakCpuBytes = Math.max(this.metrics.peakCpuBytes || 0, this.cpuBytes())
@@ -260,7 +261,7 @@ class FramePipeline {
     this.metrics.peakPhysicalInFlight = Math.max(this.metrics.peakPhysicalInFlight, this.physicalInFlight)
     this.observeBytes()
     let task, contractError = null
-    try { task = this.transport.fetch(entry.url, {...entry.options, priority: entry.priority}) }
+    try { task = entry.owner.transport.fetch(entry.url, {...entry.options, priority: entry.priority}) }
     catch (error) { this.settle(entry, error); return }
     if (!task || !task.promise || typeof task.promise.then !== 'function') {
       this.settle(entry, Error('TransportHAL did not return a physical promise')); return

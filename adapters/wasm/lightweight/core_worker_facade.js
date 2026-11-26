@@ -1,9 +1,11 @@
 'use strict'
 
 const {abortError} = require('../../../sdk/js/transport/hal_response')
+const {geometryMetric} = require('../../../sdk/js/terrain/imagery_error')
+const {shadedVertices} = require('../../../sdk/js/terrain/surface_normals')
 const {remapPositionSteps} = require('../../../sdk/js/terrain/quadrant_mesh')
 const {WORKER_PROTOCOL, MAXIMUM_BATCH, limit, capacity, exchangeRequest, geometryQuote,
-  sharedSelection, fromWireError} = require('./core_contract')
+  sharedSelection, uvQuote, fromWireError} = require('./core_contract')
 
 // Worker counterpart of TerrainCoreFacade. FramePipeline funds all copies
 // before invoking a job. No promise settles merely because cancel was sent.
@@ -17,6 +19,7 @@ class TerrainCoreWorkerFacade {
     this.maximumGeometryJobs = limit(maximumGeometryJobs, 65536, 'geometry job capacity')
     this.maximumDraws = limit(maximumDraws, 131072, 'capture draw capacity')
     this.stopTimeoutMs = limit(stopTimeoutMs, 300000, 'worker stop deadline')
+    this.captureListeners = new Set()
     this.jobs = new Map(); this.queue = []; this.captures = new Map(); this.leases = new WeakMap()
     this.serial = 0; this.controlJobs = 0; this.geometryJobs = 0; this.pump = null
     this.initialized = false; this.destroyed = false; this.closed = false; this.failure = null
@@ -45,6 +48,7 @@ class TerrainCoreWorkerFacade {
     } else throw Error('Worker has no supported event interface')
   }
   available() {
+    if (this.failure) throw this.failure
     if (this.destroyed) throw Error('Core facade is destroyed')
     if (!this.initialized) throw Error('Numeric worker is not ready')
   }
@@ -52,13 +56,13 @@ class TerrainCoreWorkerFacade {
     try { this.worker.postMessage(message, transfers); return true }
     catch (error) { this.fail(error); return false }
   }
-  job(method, packet, {held = null, layout = null} = {}) {
+  job(method, packet, {held = null, layout = null, shading = null} = {}) {
     this.available()
-    const control = method !== 'sample'
+    const control = method === 'exchange' || method === 'shared'
     if (control ? this.controlJobs >= this.maximumControlJobs : this.geometryJobs >= this.maximumGeometryJobs)
       throw capacity('Numeric worker job capacity is full')
     if (this.serial === Number.MAX_SAFE_INTEGER) throw Error('Numeric worker identity exhausted')
-    const entry = {id: ++this.serial, method, packet, held, layout, control, state: 'queued', task: null,
+    const entry = {id: ++this.serial, method, packet, held, layout, shading, control, state: 'queued', task: null,
       cancelled: false, wireCapture: null}
     const promise = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject })
     this.jobs.set(entry.id, entry); this.queue.push(entry)
@@ -127,12 +131,25 @@ class TerrainCoreWorkerFacade {
     limit(maximumBytes, Math.floor(Number.MAX_SAFE_INTEGER / 2), 'record credit'); return maximumBytes * 2
   }
   exchange(request) { this.available(); return this.job('exchange', {request: exchangeRequest(request, this.dimension)}) }
-  geometryQuote(layout) { this.available(); return geometryQuote(this.dimension, layout, true) }
-  prepareGeometry(lease, slot, layout) {
-    const state = this.leaseState(lease); this.geometryQuote(layout)
+  geometryQuote(layout, shading = null) { this.available(); return geometryQuote(this.dimension, layout, true, shading) }
+  uvQuote() { this.available(); return uvQuote(this.dimension, true) }
+  queryHeight(lease, longitude, latitude) {
+    const state = this.leaseState(lease), held = lease.retain()
+    try { return this.job('ground', {capture: state.id, longitude, latitude}, {held}) }
+    catch (error) { held.release(); throw error }
+  }
+  sampleUV(lease, slot) {
+    const state = this.leaseState(lease)
     if (!state.slots.has(slot)) throw Error('Capture does not contain the requested surface')
     const held = lease.retain()
-    try { return this.job('sample', {capture: state.id, slot}, {held, layout}) }
+    try { return this.job('uv', {capture: state.id, slot}, {held}) }
+    catch (error) { held.release(); throw error }
+  }
+  prepareGeometry(lease, slot, layout, shading = null) {
+    const state = this.leaseState(lease); this.geometryQuote(layout, shading)
+    if (!state.slots.has(slot)) throw Error('Capture does not contain the requested surface')
+    const held = lease.retain()
+    try { return this.job('sample', {capture: state.id, slot}, {held, layout, shading}) }
     catch (error) { held.release(); throw error }
   }
   sharedQuote(patterns) {
@@ -149,6 +166,10 @@ class TerrainCoreWorkerFacade {
   }
   receive(message) {
     if (!message || typeof message.type !== 'string') throw Error('Invalid numeric worker reply')
+    if (message.type === 'captureReleased') {
+      if (!this.destroyed) for (const listener of this.captureListeners) listener()
+      return
+    }
     if (message.type === 'ready') {
       if (this.initialized || message.protocol !== WORKER_PROTOCOL) throw Error('Unsupported numeric worker protocol')
       this.dimension = limit(message.dimension, 256, 'terrain dimension')
@@ -173,14 +194,18 @@ class TerrainCoreWorkerFacade {
       if (!entry || entry.state !== 'remote') throw Error('Unowned numeric worker result')
       if (entry.method === 'exchange' && row.value && row.value.capture) entry.wireCapture = row.value.capture.id
       if (row.error || entry.cancelled) { this.finish(entry, row.error ? fromWireError(row.error) : abortError()); continue }
-      if (entry.method === 'sample') {
+      if (entry.method === 'sample' || entry.method === 'uv') {
+        const components = entry.method === 'uv' ? 2 : 3
         if (!row.value || !(row.value.data instanceof Float32Array) ||
-            row.value.data.length !== (this.dimension + 1) * (this.dimension + 2) / 2 * 3)
+            row.value.data.length !== (this.dimension + 1) * (this.dimension + 2) / 2 * components)
           throw Error('Invalid sampled terrain transfer')
+        if (entry.method === 'uv') { this.finish(entry, null, row.value); continue }
         const facade = this
         this.local(entry, (function* () {
-          const data = yield* remapPositionSteps(entry.layout, row.value.data)
-          ++facade.metrics.geometryPrepared; return {data}
+          const data = entry.shading ? yield* shadedVertices(entry.layout, row.value.data, facade.dimension,
+            entry.shading.origin, entry.shading.globe) : yield* remapPositionSteps(entry.layout, row.value.data)
+          const metric = entry.shading ? yield* geometryMetric(entry.layout, data) : null
+          ++facade.metrics.geometryPrepared; return {data, metric}
         })())
       } else if (entry.method === 'exchange' && row.value.capture) this.local(entry, this.captureResult(entry, row.value))
       else this.finish(entry, null, row.value)
@@ -204,6 +229,10 @@ class TerrainCoreWorkerFacade {
     const state = {id: captured.id, revision: captured.revision, draws: Object.freeze(draws), slots, references: 0, closed: false}
     this.captures.set(state.id, state); entry.wireCapture = null
     return {...value, capture: this.makeLease(state)}
+  }
+  onCaptureRelease(listener) {
+    this.captureListeners.add(listener)
+    return () => this.captureListeners.delete(listener)
   }
   makeLease(state) {
     if (this.destroyed || state.closed) throw Error('Captured terrain is unavailable')
@@ -300,7 +329,8 @@ class TerrainCoreWorkerFacade {
     if (!this.destroyed || this.closed || !this.remoteStopped || !this.terminated || this.jobs.size || this.pump) return
     this.closed = true
     if (this.unsubscribe) { this.unsubscribe(); this.unsubscribe = null }
-    if (this.failure) this.rejectDrained(this.failure); else this.resolveDrained()
+    if (this.failure && this.failure.code !== 'core_fatal') this.rejectDrained(this.failure)
+    else this.resolveDrained()
   }
   memoryBudget() {
     if (!this.initialized) throw Error('Numeric worker is not ready')

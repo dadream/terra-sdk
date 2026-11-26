@@ -141,31 +141,17 @@ async function main() {
   let destroyed = false
   let interactionDestroyed = false
   page.unloaded = false
-  page.runtime = {
-    zoom(scale) {
-      commands.push(['zoom', scale])
+  page.viewer = {
+    camera: {
+      zoomBy(scale) { commands.push(['zoom', scale]) },
+      setTilt(angle) { assert.strictEqual(angle,45);commands.push(['tilt45']) },
+      setView(view) {
+        assert.deepStrictEqual(view.target,{longitudeDegrees:116.4074,latitudeDegrees:39.9042,heightMeters:0})
+        assert.strictEqual(view.rangeMeters,2870100); commands.push(['focus'])
+      },
+      topDown() {commands.push(['top'])}, northUp() {commands.push(['north'])}, reset() {commands.push(['reset'])}
     },
-    tilt45() {
-      commands.push(['tilt45'])
-    },
-    focusInitialTarget() {
-      commands.push(['focus'])
-    },
-    topDown() {
-      commands.push(['top'])
-    },
-    northUp() {
-      commands.push(['north'])
-    },
-    reset() {
-      commands.push(['reset'])
-    },
-    retryFailed() {
-      commands.push(['retry'])
-    },
-    destroy() {
-      destroyed = true
-    }
+    retryFailed() {commands.push(['retry'])}, destroy() {destroyed=true}
   }
   page.interaction = {
     begin(event) { forwarded.push(['begin', event]) },
@@ -204,7 +190,7 @@ async function main() {
 
   const callsBeforeUnload = page.setDataCalls
   page.onUnload()
-  assert.strictEqual(page.runtime, null)
+  assert.strictEqual(page.viewer, null)
   assert.strictEqual(destroyed, true)
   assert.strictEqual(interactionDestroyed, true)
   page.updateState(state())

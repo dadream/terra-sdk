@@ -16,20 +16,45 @@ function sharedTables(pipeline, source) {
   }})
 }
 
-function planLayout(pipeline, source, shared, pattern) {
-  if (!Number.isInteger(pattern) || pattern < 0 || pattern > 7) throw Error('Invalid terrain UV pattern')
-  return pipeline.requestCpuAsset({source, key: 'terrain/plan/' + pattern,
-    footprint: planningQuote(shared.value.buffers['p' + pattern]), dependencies: [shared],
-    *prepare([lease]) {
+function layoutKey(draw) {
+  if (draw.uvPattern === 0xffffffff) return 'explicit/' + [draw.level, ...draw.id, draw.fragment, ...draw.anchor].join('/')
+  if (!Number.isInteger(draw.uvPattern) || draw.uvPattern < 0 || draw.uvPattern > 7) throw Error('Invalid terrain UV pattern')
+  return String(draw.uvPattern)
+}
+
+function explicitUV(pipeline, source, capture, draw) {
+  if (draw.uvPattern !== 0xffffffff) throw Error('Shared terrain UV does not need sampling')
+  const held = capture.retain()
+  try {
+    const handle = pipeline.requestCpuAsset({source, key: 'terrain/uv/' + layoutKey(draw), footprint: pipeline.core.uvQuote(),
+      prepare() {
+        const job = pipeline.core.sampleUV(held, draw.slot)
+        return {cancel: job.cancel, promise: job.promise.then(({data}) => ({buffers: {uv: data}}))}
+      }})
+    handle.promise.then(() => held.release(), () => held.release())
+    return handle
+  } catch (error) { held.release(); throw error }
+}
+
+function planLayout(pipeline, source, shared, pattern, sampled = null) {
+  const explicit = pattern === 0xffffffff
+  if (explicit ? !sampled || !sampled.key.startsWith('terrain/uv/explicit/') :
+      !Number.isInteger(pattern) || pattern < 0 || pattern > 7 || sampled) throw Error('Invalid terrain UV pattern')
+  const name = explicit ? sampled.key.slice('terrain/uv/'.length) : String(pattern)
+  return pipeline.requestCpuAsset({source, key: 'terrain/plan/' + name,
+    footprint: planningQuote(explicit ? sampled.value.buffers.uv : shared.value.buffers['p' + pattern]),
+    dependencies: explicit ? [shared, sampled] : [shared],
+    *prepare([lease, uvLease]) {
       const buffers = lease.value.buffers
-      return {buffers: {}, metadata: yield* planQuadrantLayoutSteps(buffers['p' + pattern], buffers.p4294967295)}
+      return {buffers: {}, metadata: yield* planQuadrantLayoutSteps(uvLease ? uvLease.value.buffers.uv : buffers['p' + pattern], buffers.p4294967295)}
     }})
 }
 
 function buildLayout(pipeline, source, planned, pattern) {
-  if (!Number.isInteger(pattern) || pattern < 0 || pattern > 7) throw Error('Invalid terrain UV pattern')
-  if (planned.key !== 'terrain/plan/' + pattern) throw Error('Terrain layout pattern differs from its plan')
-  return pipeline.requestCpuAsset({source, key: 'terrain/layout/' + pattern,
+  if (pattern === 0xffffffff ? !planned.key.startsWith('terrain/plan/explicit/') :
+      !Number.isInteger(pattern) || pattern < 0 || pattern > 7 || planned.key !== 'terrain/plan/' + pattern)
+    throw Error('Terrain layout pattern differs from its plan')
+  return pipeline.requestCpuAsset({source, key: 'terrain/layout/' + planned.key.slice('terrain/plan/'.length),
     footprint: planned.value.metadata, dependencies: [planned],
     *prepare([lease]) {
       const {triangles, splitTriangles, ...buffers} = yield* buildQuadrantLayoutSteps(lease.value.metadata)
@@ -37,4 +62,4 @@ function buildLayout(pipeline, source, planned, pattern) {
     }})
 }
 
-module.exports = {sharedTables, planLayout, buildLayout}
+module.exports = {sharedTables, explicitUV, layoutKey, planLayout, buildLayout}

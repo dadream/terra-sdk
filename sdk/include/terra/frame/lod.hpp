@@ -102,6 +102,10 @@ struct lod_update_budget {
   std::size_t maximum_split_count = 0U;
   // Recover publication capacity without adding another refinement dependency.
   bool coarsening_only = false;
+  // Optional angular span covered by the two image cells across an anchor.
+  // Zero leaves the fixed-terrain-SSE reference path unchanged.
+  double imagery_anchor_span = 0.0;
+  std::size_t maximum_imagery_anchor_depth = 0U;
 };
 
 struct lod_progress {

@@ -1,4 +1,4 @@
-const {clamp, finiteNumber, invariant} = require('../core/terra_globe_common')
+const {clamp, finiteNumber, invariant} = require('../core/viewer_common')
 
 const DEGREES_TO_RADIANS = Math.PI / 180
 const RADIANS_TO_DEGREES = 180 / Math.PI

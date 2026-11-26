@@ -1,4 +1,6 @@
 #include "terra.h"
+#include <terra/frame/height_session.hpp>
+#include <terra/frame/height_query.hpp>
 
 #include <terra/frame/mesh.hpp>
 #include <terra/frame/surface_mesh.hpp>
@@ -24,6 +26,9 @@ terrain_model_config model_config(const terra_config& source) {
   terrain_model_config value;
   value.radius = source.radius; value.height_scale = source.height_scale; value.dimension = source.dimension;
   value.maximum_level = source.maximum_level;
+  value.maximum_data_level = source.data_level_count ? source.data_level_count - 1U : 40U;
+  if (!source.radius) value.bounds = {{{source.minimum_u, source.minimum_v}}, {{source.maximum_u, source.maximum_v}}};
+  value.planar_level = source.planar_level;
   value.storage.maximum_nodes = source.maximum_nodes;
   value.storage.maximum_record_bytes = source.record_bytes; value.storage.maximum_height_bytes = source.height_bytes;
   return value;
@@ -42,8 +47,11 @@ struct captured_cut {
 
 struct terra_context {
   terra_config config;
+  terra::core::bounds2d bounds;
   terrain_model model;
   camera_snapshot camera;
+  std::unique_ptr<height_session> query;
+  uint32_t query_id = 0U;
   bool camera_ready = false;
   lod_progress latest;
   std::array<std::unique_ptr<captured_cut>, capture_limit> cuts;
@@ -53,7 +61,8 @@ struct terra_context {
   std::array<float, 3U * maximum_surface_sample_vertices> positions;
   std::array<float, 2U * maximum_surface_sample_vertices> sample_uv;
 
-  explicit terra_context(const terra_config& value) : config(value), model(model_config(value)) {}
+  explicit terra_context(const terra_config& value) : config(value), bounds(value.radius ? globe_bounds :
+      terra::core::bounds2d({{value.minimum_u, value.minimum_v}}, {{value.maximum_u, value.maximum_v}})), model(model_config(value)) {}
   captured_cut* find(uint32_t handle) const {
     for (const auto& cut : cuts) if (cut && cut->handle == handle) return cut.get();
     return nullptr;
@@ -66,12 +75,15 @@ const uint32_t* terra_layout(void) {
   static const uint32_t sizes[] = {sizeof(terra_config), sizeof(terra_camera), sizeof(terra_camera_snapshot),
       sizeof(terra_budget), sizeof(terra_progress), sizeof(terra_request), sizeof(terra_record), sizeof(terra_batch),
       sizeof(terra_cut_progress), sizeof(terra_draw), sizeof(terra_buffers), sizeof(terra_shared_buffer),
-      sizeof(terra_eviction), sizeof(terra_stats)};
+      sizeof(terra_eviction), sizeof(terra_stats), sizeof(terra_ground_sample), sizeof(terra_height_state)};
   return sizes;
 }
 terra_context* terra_create(const terra_config* config) {
   if (!config || config->struct_size != sizeof(terra_config) || config->api_version != TERRA_BATCH_ABI_VERSION ||
-      config->reserved || config->dimension > 256U || config->maximum_nodes > 65536U ||
+      config->reserved || config->data_level_count > 41U || config->dimension > 256U || config->maximum_nodes > 65536U ||
+      (!config->radius && (config->planar_level > 2U || !valid_number(config->minimum_u) || !valid_number(config->minimum_v) ||
+          !valid_number(config->maximum_u) || !valid_number(config->maximum_v) ||
+          config->maximum_u <= config->minimum_u || config->maximum_v <= config->minimum_v)) ||
       !valid_number(config->radius) || config->radius > std::numeric_limits<float>::max()) return nullptr;
   auto context = std::unique_ptr<terra_context>(new terra_context(*config));
   if (!context->model.configured()) return nullptr;
@@ -93,6 +105,13 @@ uint32_t terra_set_camera(terra_context* context, const terra_camera* input) {
       !valid_number(input->range) || !valid_number(input->tilt) || !valid_number(input->yaw) || !valid_number(input->target_height) ||
       !valid_number(input->vertical_fov) || input->vertical_fov <= 0.0 || input->vertical_fov >= 3.14 ||
       (input->model == 0U ? input->range <= 0.0 : input->range != 0.0)) return TERRA_INVALID;
+  if (!context->config.radius) {
+    planar_camera camera(context->bounds, int(input->width), int(input->height), float(input->vertical_fov));
+    if (input->model || !camera.is_valid() || !camera.set_target(input->longitude, input->latitude) ||
+        !camera.set_target_height(input->target_height)) return TERRA_INVALID;
+    camera.set_distance(input->range); camera.set_tilt_radians(input->tilt); camera.rotate_yaw_radians(input->yaw);
+    context->camera = camera.snapshot(); context->camera_ready = true; return TERRA_OK;
+  }
   globe_camera camera(float(context->config.radius), int(input->width), int(input->height), float(input->vertical_fov));
   if (!camera.is_valid()) return TERRA_INVALID;
   if (input->model == 0U) {
@@ -115,7 +134,8 @@ uint32_t terra_get_camera_snapshot(const terra_context* context, terra_camera_sn
 uint32_t terra_step(terra_context* context, const terra_budget* input, terra_progress* output) {
   if (!context || !input || !output || !context->camera_ready || input->reserved || input->coarsening_only > 1U ||
       input->height_operations > 8U || input->input_changes > 512U || input->priority_updates > 4096U ||
-      input->topology_changes > 128U || input->request_frontier > 256U ||
+      input->topology_changes > 128U || input->request_frontier > 256U || input->padding ||
+      input->maximum_imagery_anchor_depth > 27U || !valid_number(input->imagery_anchor_span) || input->imagery_anchor_span < 0.0 ||
       !valid_number(input->threshold) || input->threshold <= 0.0 || input->threshold > std::numeric_limits<float>::max() ||
       !valid_number(input->maximum_milliseconds) || input->maximum_milliseconds < 0.0) return TERRA_INVALID;
   terrain_step_budget budget;
@@ -124,6 +144,8 @@ uint32_t terra_step(terra_context* context, const terra_budget* input, terra_pro
   budget.lod.maximum_request_frontier_count = input->request_frontier; budget.lod.maximum_node_count = input->maximum_nodes;
   budget.lod.maximum_visible_mesh_bytes = input->mesh_bytes; budget.lod.maximum_split_count = input->maximum_splits;
   budget.lod.coarsening_only = input->coarsening_only != 0U; budget.lod.maximum_elapsed_milliseconds = input->maximum_milliseconds;
+  budget.lod.maximum_imagery_anchor_depth = input->maximum_imagery_anchor_depth;
+  budget.lod.imagery_anchor_span = input->imagery_anchor_span;
   const auto result = context->model.advance(float(input->threshold), context->camera, budget);
   context->latest = result.lod;
   *output = terra_progress();
@@ -156,6 +178,66 @@ uint32_t terra_get_pending_requests(terra_context* context, uint32_t low, uint32
   *batch = {uint32_t(result.written), uint32_t(result.work_count), TERRA_BATCH_VALID |
       (result.finished ? uint32_t(TERRA_BATCH_FINISHED) : 0U) | (result.consistent ? uint32_t(TERRA_BATCH_CONSISTENT) : 0U) |
       (result.converged ? uint32_t(TERRA_BATCH_CONVERGED) : 0U), 0U};
+  return TERRA_OK;
+}
+
+uint32_t terra_height_begin(terra_context* context, uint32_t id, double u, double v, double spacing,
+                            uint32_t maximum_level, uint32_t maximum_bytes) {
+  if (!context || !id || context->query || !maximum_bytes || maximum_bytes > 32U * 1024U * 1024U ||
+      maximum_level >= 40U || !valid_number(u) || !valid_number(v) || !valid_number(spacing) || spacing <= 0.0)
+    return TERRA_INVALID;
+  height_demand_request request;
+  request.cylindrical = context->config.radius > 0.0; request.bounds = context->bounds;
+  request.radius = context->config.radius; request.patch_dimension = context->config.dimension;
+  request.u = u; request.v = v; request.sample_spacing_metres = spacing;
+  request.maximum_level = context->config.data_level_count ?
+      std::min(maximum_level, context->config.data_level_count - 1U) : maximum_level;
+  std::unique_ptr<height_session> session(new height_session());
+  if (session->begin(request, context->config.height_scale, maximum_bytes) == height_session_state::failed)
+    return TERRA_INVALID;
+  context->query = std::move(session); context->query_id = id;
+  return TERRA_OK;
+}
+uint32_t terra_height_step(terra_context* context, uint32_t id, const terra_record* row,
+                           terra_height_state* output, terra_request* requests, uint32_t capacity) {
+  if (!context || !context->query || context->query_id != id || !output || !requests ||
+      capacity < height_session::maximum_requests || capacity > batch_limit) return TERRA_INVALID;
+  auto& session = *context->query;
+  if (row) {
+    if ((row->kind != 1U && row->kind != 2U) || row->level >= 40U || row->flags) return TERRA_INVALID;
+    const height_session_request requested{row->level, {{row->i, row->j, row->k}}, row->kind == 1U};
+    const auto state = session.input_state(requested);
+    if (state == height_input_state::unknown) return TERRA_INVALID;
+    if (state == height_input_state::pending) {
+      if (row->status == TERRA_RECORD_OK) {
+        const uint32_t dimension = context->config.dimension + (requested.root ? 1U : 0U);
+        if (!row->data || !row->bytes || row->bytes > dimension * dimension * 16U + 4096U) return TERRA_INVALID;
+        if (!session.can_decode(requested)) return TERRA_CAPACITY;
+        terra::codec::height_patch decoded;
+        if (terra::codec::decode_cbdam_height_record_patch(row->data, row->bytes, dimension, decoded) !=
+            terra::codec::decode_status::ok) return TERRA_BAD_RECORD;
+        if (!session.submit(requested, std::move(decoded))) return TERRA_CAPACITY;
+      } else if ((row->status != TERRA_RECORD_FAILED && (requested.root || row->status != TERRA_RECORD_NO_DATA)) ||
+                 row->bytes || row->data || !session.unavailable(requested, row->status == TERRA_RECORD_FAILED))
+        return TERRA_INVALID;
+    }
+  }
+  session.step(1U);
+  const auto& sample = session.sample();
+  const auto& pending = session.requests();
+  if (pending.size() > capacity) return TERRA_INVALID;
+  *output = {uint32_t(session.state()), sample.reasons, sample.available ? 1U : 0U, sample.level,
+      sample.data_level, uint32_t(session.peak_bytes()), uint32_t(pending.size()), 0U,
+      sample.height_metres, sample.sample_spacing_metres};
+  for (std::size_t i = 0; i < pending.size(); ++i) {
+    const auto& request = pending[i];
+    requests[i] = {request.root ? 1U : 2U, request.level, request.id[0], request.id[1], request.id[2], 0.0f, 0U, 0U};
+  }
+  return TERRA_OK;
+}
+uint32_t terra_height_end(terra_context* context, uint32_t id) {
+  if (!context || !id || (context->query && context->query_id != id)) return TERRA_INVALID;
+  context->query.reset(); context->query_id = 0U;
   return TERRA_OK;
 }
 
@@ -220,17 +302,18 @@ uint32_t terra_read_draws(const terra_context* context, uint32_t handle, uint32_
     row.i = patch.id[0]; row.j = patch.id[1]; row.k = patch.id[2]; row.fragment = f;
     if (!patch.has_fragment(f)) continue;
     patch_surface_mesh description;
-    if (describe_patch_surface(patch, uint8_t(f), context->config.dimension, true, context->config.radius,
-        globe_bounds, description) != surface_mesh_status::ok) return TERRA_INVALID;
+    if (describe_patch_surface(patch, uint8_t(f), context->config.dimension, context->config.radius > 0.0, context->config.radius,
+        context->bounds, description) != surface_mesh_status::ok) return TERRA_INVALID;
     row.flags = 1U | (patch.visible ? 2U : 0U);
     texture_grid_pattern pattern;
-    row.uv_pattern = describe_cylindrical_texture_pattern(patch, uint8_t(f), context->config.dimension, pattern)
+    row.uv_pattern = context->config.radius && describe_cylindrical_texture_pattern(patch, uint8_t(f), context->config.dimension, pattern)
         ? pattern.orientation : std::numeric_limits<uint32_t>::max();
     row.anchor_level = description.texture_node.level; row.anchor_row = description.texture_node.row;
     row.anchor_column = description.texture_node.column;
     row.data_level = surface.height.data_levels[f]; row.height_revision = surface.height.revisions[f];
     std::copy(description.origin.begin(), description.origin.end(), row.origin);
     row.minimum_height = surface.height.minimum[f]; row.maximum_height = surface.height.maximum[f];
+    row.sample_spacing_metres = surface.height.data_spacing[f];
   }
   *batch = {uint32_t(count), uint32_t(count), TERRA_BATCH_VALID | TERRA_BATCH_CONSISTENT |
       (first + count == cut->count * 2U ? uint32_t(TERRA_BATCH_FINISHED) : 0U), 0U};
@@ -245,13 +328,37 @@ uint32_t terra_sample_surface(terra_context* context, uint32_t handle, uint32_t 
   const auto& surface = cut->surfaces[slot / 2U]; const uint8_t f = uint8_t(slot % 2U);
   if (!surface.patch.has_fragment(f)) return TERRA_INVALID;
   if (sample_patch_positions(surface.patch, f, surface.height.samples->value().fragments[f], context->config.height_scale,
-      true, context->config.radius, globe_bounds, first, count, context->positions.data()) != surface_mesh_status::ok) return TERRA_INVALID;
+      context->config.radius > 0.0, context->config.radius, context->bounds, first, count, context->positions.data()) != surface_mesh_status::ok) return TERRA_INVALID;
   texture_grid_pattern pattern;
-  const bool shared = describe_cylindrical_texture_pattern(surface.patch, f, context->config.dimension, pattern);
-  if (!shared && sample_patch_texture_coordinates(surface.patch, f, context->config.dimension, true, globe_bounds,
+  const bool shared = context->config.radius && describe_cylindrical_texture_pattern(surface.patch, f, context->config.dimension, pattern);
+  if (!shared && sample_patch_texture_coordinates(surface.patch, f, context->config.dimension, context->config.radius > 0.0, context->bounds,
       first, count, context->sample_uv.data()) != surface_mesh_status::ok) return TERRA_INVALID;
   *output = {context->positions.data(), shared ? nullptr : context->sample_uv.data(),
       3U * count * uint32_t(sizeof(float)), shared ? 0U : 2U * count * uint32_t(sizeof(float)), first, count};
+  return TERRA_OK;
+}
+
+uint32_t terra_query_height(const terra_context* context, uint32_t handle, uint32_t first, uint32_t maximum,
+    double longitude, double latitude, terra_ground_sample* output) {
+  if (!context || !output || !maximum || maximum > 128U || !std::isfinite(longitude) || !std::isfinite(latitude) ||
+      longitude < context->bounds.minimum[0] || longitude > context->bounds.maximum[0] ||
+      latitude < context->bounds.minimum[1] || latitude > context->bounds.maximum[1]) return TERRA_INVALID;
+  const auto* cut = context->find(handle);
+  if (!cut || !cut->complete() || first > cut->count * 2U) return TERRA_INVALID;
+  const auto point = height_query_grid(longitude, latitude, context->config.radius > 0.0, context->bounds);
+  const auto end = std::min(cut->count * 2U, std::size_t(first) + maximum);
+  *output = terra_ground_sample();
+  for (std::size_t slot = first; slot < end; ++slot) {
+    const auto& surface = cut->surfaces[slot / 2U];
+    const auto fragment = slot % 2U;
+    double height = 0.0;
+    if (!surface.patch.has_fragment(fragment) || !surface.height.samples ||
+        !sample_height_fragment(surface.height.diamond, fragment, surface.height.samples->value().fragments[fragment], point, height)) continue;
+    output->found = 1U; output->slot = uint32_t(slot); output->height_metres = height * context->config.height_scale;
+    break;
+  }
+  output->next_slot = uint32_t(end);
+  output->finished = output->found || end == cut->count * 2U;
   return TERRA_OK;
 }
 
@@ -299,5 +406,6 @@ void* terra_alloc(uint32_t bytes) { return bytes ? std::malloc(bytes) : nullptr;
 void terra_free(void* pointer) { std::free(pointer); }
 }  // extern C
 
-static_assert(sizeof(terra_config) == 48U && sizeof(terra_camera) == 72U && sizeof(terra_budget) == 56U, "batch input layout changed");
-static_assert(sizeof(terra_progress) == 64U && sizeof(terra_request) == 32U && sizeof(terra_draw) == 96U, "batch output layout changed");
+static_assert(sizeof(terra_config) == 88U && sizeof(terra_camera) == 72U && sizeof(terra_budget) == 72U, "batch input layout changed");
+static_assert(sizeof(terra_progress) == 64U && sizeof(terra_request) == 32U && sizeof(terra_draw) == 104U &&
+              sizeof(terra_ground_sample) == 24U, "batch output layout changed");

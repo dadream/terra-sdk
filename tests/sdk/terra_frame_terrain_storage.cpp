@@ -108,6 +108,10 @@ int main(int argc, char** argv) {
   reconstruct(absent, lod_record_kind::root, first_key);
   require(absent.confirm_no_data(first_key) == status::ok, "confirmed local absence rejected");
   reconstruct(absent, lod_record_kind::detail, first_key);
+  terrain_height_view coarse, procedural;
+  require(absent.read_height(first_key, coarse) && absent.read_height(child_key, procedural) &&
+      coarse.data_spacing[0U] > 0.0 && procedural.data_spacing[first_side] == coarse.data_spacing[0U] &&
+      old_child.data_spacing[first_side] < procedural.data_spacing[first_side], "procedural subdivision invented source resolution");
   require(!absent.has_input(lod_record_kind::detail, child_key), "local absence silently flattened unknown descendants");
   require(absent.confirm_no_data(first_key, true) == status::ok && !absent.has_input(lod_record_kind::detail, child_key),
       "one terminating parent erased the other parent's unknown data");

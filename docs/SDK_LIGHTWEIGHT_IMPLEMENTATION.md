@@ -29,9 +29,9 @@
 | 阶段 | 交付 | 完成证据 | 当前状态 |
 |---|---|---|---|
 | Phase 0 | B0 原交付/清洁重建指纹、B1 wheel/HUD 修复、固定路线/数据/质量、Wasm 体积分解 | 可复现报告、版本指纹、B0/B1 对照、实际 symbol/section 字节 | 基线与 B1 已验证、提交并本地部署 |
-| Phase 1 | 真实 WebGL1/2 单 Pass 覆盖、双闭合切面原子交接、多原因 Pin、预算进展与迟到复用原型 | 深层/非模板 UV/MSAA/深度像素、同画质 CPU/GPU、低预算交接、失败/取消/context loss/销毁 | 真实切面功能与组件成本已验证；生产集成门禁仍待完成 |
-| Phase 2 | 增量 LOD 与约 20 个批量 ABI、四 HAL、单一 FramePipeline、安全近地摘要、原子暂存 | Native/Direct/Worker 契约，Layer 0/1/2，编译零警告，baseline/release/Web 全门禁，移除被替换生产实现 | 隔离 Core/Worker、输入/图像/完整切面与受管 CPU/GPU 准入已接通；持续 LOD、安全查询及生产替换仍待完成 |
-| Phase 3 | 公共 API Web/H5/小程序 Demo，S1–S6、分档标定、法线/大气/星空/3857 | 浏览器全场景、实际 WX/Android/iOS 遥测、文档/版本/产物一致、提交与本地服务有界验收 | 未开始 |
+| Phase 1 | WebGL1/2 单 Pass 覆盖、双切面原子交接与有界驻留 | 校准像素、非模板 UV、低预算切换、恢复与销毁 | 功能通过。20 MiB 几何池下完成北京斜视三档回放和反向覆盖验证 |
+| Phase 2 | 增量 LOD、批量 ABI、四 HAL、FramePipeline、高程查询与原子暂存 | Native/Wasm 契约、公开入口、基础与发布回归、B2 同画质飞行 | ABI 52 候选包已生成。固定 SSE 的 B2 尚未通过，默认入口使用 ABI 49 |
+| Phase 3 | 公共 API 的 Web/H5/小程序 Demo、S1–S6 和平台标定 | 发布包、真实 WebGL、微信开发者工具、Android/iOS 设备 | Demo、场景代码和离线 3857 转换已交付。设备端画质、收敛、帧时及内存待验收 |
 
 Layer 1 的虚拟时钟只证明顺序与资源不变量。Input-to-Submit 不冒充实际上屏延迟。逐像素覆盖和边界检查不被 SSIM 替代；质量不足、硬件能力不足及未测试必须单独记录，不能计为通过。
 
@@ -284,3 +284,44 @@ Worker job 的 Promise 表示该项工作已经停止使用借用输入或准备
 本阶段完整 `verify_baseline.sh` 与 `verify_sdk_release.sh` 均通过，日志为 `lightweight_cpu_assets_baseline_20261126.log`、`lightweight_cpu_assets_release_20261126.log`，编译零警告。`lightweight_cpu_assets_inputs_20261126.json` 的 20 个代码/测试指纹在门禁前后完全一致。Web 汇总为 `lightweight_cpu_assets_web_sdk_20261126/summary.json: passed=true`，图像、完整切面及实时 Core/Worker 三项各四组通过。最终实时根场景的 CPU/GPU 峰值与上述定向测试一致，原子步骤最大为 1.6–3.3 ms，仍含超出 2.5 ms 的记录；之前单独运行的 6.5 ms 结果保留，不以更小的一次结果替代。所有测试浏览器、profile、临时服务及专用 Xvfb 已退出，宿主与 Docker 控制面复核无残留。
 
 `lightweight_cpu_assets_production_graphs_20261126.json` 确认 Browser/Worker/Mini Program 仍为 156/68/142 个模块，本阶段没有修改生产可达模块，生产 ABI 49 尚未切换。阶段提交、本地服务重建及有限静态核验记录于 `viewer_verify_output/workstation_web/deployment/cpu-assets-20261126.json`。后续继续实现实例失败隔离、持续 LOD 与自动恢复；本节不作为整体重构完成声明。
+
+## Phase 2–3 公开入口候选版本（2026-11-26）
+
+隔离工作树的 Browser Direct、Browser Worker 和小程序 Direct 已使用同一套相机、数值切面和资源管线。私有数值 ABI 为 52，Worker 协议为 3。相机输入合并过期细化，完整切面就绪后发布。根切面能够先显示，旧切面的最后一个消费者释放资源后会唤醒等待中的相机请求。换源、上下文恢复、暂停和销毁共用同一套资源释放规则。
+
+公开 `queryTerrain` 可以脱离当前画面重建指定位置的 CBDAM 高程。输出包含实测数据层级、采样间距、容量或源数据限制，垂直误差保持未知。近地安全上界使用与数据集 ID、内容版本和地理范围一致的生产方声明。缺少声明时，自动下降保留已接受的近地高度并报告等待状态。离线 EPSG:3857 转换生成北向行序的 EPSG:4326 瓦片，测试校验纬度、接缝和极区填充值。
+
+候选包由 `scripts/stage_lightweight_sdk.js` 原子暂存，浏览器 JS、Worker、两端 Wasm、小程序 Demo 和类型声明归入同一份 SHA-256 清单。入口和包体门禁使用实际发布文件。微信宿主测试在 Chromium 中运行真实 Wasm、WebGL 和已打包小程序代码，模拟 `wx.request`、画布时钟及图片接口。原生微信、iOS 和 Android 的表现需要另行实测。
+
+本次实现保留 ABI 49 的默认产品入口，独立核验候选运行时。程序发布决策使用 B1 北京斜视飞行的相机、视口、两项像素误差及真实地形回放。根场景的输入延迟、程序化测试纹理和离线几何一致性分别记录。
+
+### 发布包与功能验收
+
+- ABI 52 有 23 个 `terra_*` 导出。Wasm 为 115,810 B，小程序运行所需的 minified JS 为 242,101 B，两项合计 357,911 B，比 350 KiB 上限低 489 B。含类型声明和包元数据的小程序 SDK 目录为 381,442 B。Browser、Worker 和小程序包的共同指纹为 `99732e8fa05a81c67e5913f5376fc2324d1b206dc70335aa76c4278784f142dd`。[构建与打包记录](../viewer_verify_output/lightweight_core/run.JOgbfA/verify.log)
+- 真实 WebGL1/2 中，发布包的 Browser Direct、Browser Worker、微信模拟宿主共六组球面用例通过。浏览器收到 60 次可信滚轮事件和 1 次指针按下。平面 1k 场景提交 4 个片段。六组根场景后台原子步骤最大值为 3.4–5.9 ms，均超过 2.5 ms 预算。SDK 已实现的暂停、换源、上下文重建、查询和销毁均在用例中执行。[入口回放](../viewer_verify_output/candidate-gates.VwkX8R/web/lightweight_viewer/report.json)
+- 北京几何回放的三档闭合切面依次为 324、400、986 个片段，可见片段为 63、94、434 个，成员哈希与冻结值一致。缩紧到 20 MiB 几何池后，GPU 可以只驻留当前视角所需片段，Wasm 保留完整切面。反向时在同一帧提交完整根切面，读回 840,873 个着色像素。此项使用 256 像素根纹理。[可见切面与反向回退](../viewer_verify_output/candidate-gates.VwkX8R/web/lightweight_full_navigation/report.json)
+- 工作站执行 `bash scripts/verify_baseline.sh`、`SDK_RELEASE_SKIP_BUILD=1 bash scripts/verify_sdk_release.sh` 和 `bash scripts/verify_lightweight_core.sh` 均通过。基础门禁已实际重编原生组件，编译日志无 `warning:`。六类浏览器专项合计 25 组，测试进程和夹具服务均已退出。候选产品站点的 Browser、Worker、Wasm 三项逐字节摘要与发布包对应。[基础门禁](../viewer_verify_output/candidate-gates.VwkX8R/baseline.log) · [发布门禁](../viewer_verify_output/candidate-gates.VwkX8R/release.log) · [Web 汇总](../viewer_verify_output/candidate-gates.VwkX8R/web/summary.json) · [候选站点清单](../viewer_verify_output/candidate-product.57CL2T/site/assets/release.json)
+
+### B2 同画质复测与替换判断
+
+北京路线固定视口为 1280 × 757、DPR 为 1、地形和影像 SSE 均为 1.25 px。沿用 B1 的 8 秒飞行，所有影像键均返回同一张 256 像素的本地图片。候选版本还请求了原有 4,874 条地形记录以外的 8 个键。限时采集对既有数据上游共发出 10 次请求，收到 5,174 B，最终活动请求和套接字均为零。合并后的 4,882 条记录按摘要校验，两次离线运行均没有缺失键。上游不提供原子数据集版本，复现使用已冻结的响应字节。[采集与清理](../viewer_verify_output/candidate-b2.pcZIZo/suite/capture.json) · [增量记录](../viewer_verify_output/candidate-b2.pcZIZo/suite/records.json)
+
+**现阶段继续开发候选 SDK，暂缓替换默认运行时。** 两次 B2 离线测试均失败。第二次在其他构建和浏览器门禁退出后单独运行，Direct 和 Worker 的相机都到达终点，100 ms 间隔的覆盖采样均为零次空白。两者均未在停止后 1.5 秒内同时达到地形与影像画质。[首次复测](../viewer_verify_output/candidate-b2.BOeAqd/suite/report.json) · [独立复测](../viewer_verify_output/candidate-b2.UMt2eP/suite/report.json)
+
+| 路径 | 独立复测结果 |
+|---|---|
+| Direct | 初始视角在 30 秒窗口结束时仍在等待 GPU 完成。转向后 9.66 秒报告地形存储容量不足，原生高程池峰值 62,896,608 B，配置为 60 MiB。 |
+| Worker | 初始视角的几何误差达到目标，影像报告预算限制。转向后 1.82 秒报告目标视角的可见几何和常驻根几何需要 55,156,456 B，超过 48 MiB 配额 4,824,808 B。 |
+| 输入与调度 | 完整发布回归中，61 个可信输入样本的 Input-to-Submit P95 为 36.8 ms。随后使用 B1 的固定 60 Hz 注入器单独复测，984 ms 内注入 60 次滚轮，浏览器收到全部滚轮及 1 次指针按下。输入到应用 P95 为 29.0 ms，输入到绘制提交 P95 为 30.0 ms，提交本身 P95 为 1.6 ms。输入到提交目标为 16.7 ms。B2 独立复测的后台原子步骤最大值为 Direct 11.8 ms、Worker 3.6 ms，预算为 2.5 ms。[独立输入测试](../viewer_verify_output/candidate-viewer.5AfBSM/suite/report.json) |
+
+B1 对照组的 Direct 和 Worker 在飞行后分别用 23.067 秒、19.782 秒达到控制组的画质条件。B2 两组都停在较粗的覆盖层，其帧时和显存不能换算为相同画质的加速比。B2 的影像误差来自保守的投影上界，空间对齐另由校准瓦片检查。
+
+后续首先要把根切面、视角可见几何、新旧高程和暂存空间一起纳入细化准入，并按投影到屏幕的贡献分配影像额度。复测仍使用同一批地形、同一相机和两个 1.25 px 目标。其次要缩短输入到提交和后台原子步骤，测量固定画质及各档默认策略。微信开发者工具、微信真机与 Android/iOS 手机 H5 还需在 S1–S6 上实测画质、内存和帧时。这些验收通过后再切换 Web 与小程序的默认包，清理旧入口。
+
+在可用硬件 WebGL 的工作站上，指定 `WEB_SDK_BROWSER_BIN` 后可离线复现 B2。该命令使用当前通过数值门禁的候选发布包，结果写入已挂载的数据盘。
+
+```bash
+LIGHTWEIGHT_FROZEN_NAVIGATION="$PWD/viewer_verify_output/baseline/20261126-b1-navigation-oblique" \
+LIGHTWEIGHT_B2_RECORDS="$PWD/viewer_verify_output/candidate-b2.pcZIZo/suite/records.json" \
+LIGHTWEIGHT_TEST_TIMEOUT=200 bash scripts/verify_lightweight_surface.sh
+```

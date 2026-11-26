@@ -2,7 +2,7 @@
   <view class="globe__status globe__status--{{statusKind}}"
     style="height: {{statusHeight}}px; padding-top: {{statusPaddingTop}}px;">
     <text class="globe__status-line">{{status}}</text>
-    <text class="globe__metrics">{{metrics}}</text>
+    <text wx:if="{{hudOpen}}" class="globe__metrics">{{metrics}}</text>
   </view>
   <canvas class="globe__canvas" type="webgl" id="globe"
     disable-scroll="true" catchtouchstart="onTouchStart"
@@ -10,7 +10,12 @@
     catchtouchcancel="onTouchCancel"></canvas>
   <view class="globe__footer">
     <text class="globe__attribution">{{imageryAttribution}}</text>
+    <view wx:if="{{hudOpen}}" class="globe__modebar">
+      <picker range="{{scenarioNames}}" value="{{scenarioIndex}}" bindchange="selectScenario"><text>{{scenarioNames[scenarioIndex]}}</text></picker>
+      <button class="globe__mode" bindtap="runScenario">运行 / 停止</button>
+    </view>
     <view class="globe__modebar">
+      <button class="globe__mode" bindtap="toggleHud">HUD</button>
       <button class="globe__mode {{gestureMode === 'move' ? 'globe__mode--active' : ''}}"
         aria-label="Move surface mode" bindtap="selectMove"
         disabled="{{controlsDisabled}}">Move</button>

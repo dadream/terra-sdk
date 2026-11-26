@@ -1,8 +1,10 @@
 'use strict'
 
 const {abortError} = require('../../../sdk/js/transport/hal_response')
+const {geometryMetric} = require('../../../sdk/js/terrain/imagery_error')
+const {shadedVertices} = require('../../../sdk/js/terrain/surface_normals')
 const {remapPositionSteps} = require('../../../sdk/js/terrain/quadrant_mesh')
-const {limit, capacity, exchangeRequest, geometryQuote, sharedSelection} = require('./core_contract')
+const {limit, capacity, exchangeRequest, geometryQuote, sharedSelection, uvQuote} = require('./core_contract')
 
 // Exclusive numeric-core executor shared by the Direct and Worker adapters.
 // FramePipeline supplies input/geometry workspace before dispatch. This layer
@@ -14,10 +16,12 @@ class TerrainCoreFacade {
     this.maximumControlJobs = limit(maximumControlJobs, 256, 'control queue capacity')
     this.maximumGeometryJobs = limit(maximumGeometryJobs, 65536, 'geometry job capacity')
     this.maximumDraws = limit(maximumDraws, 131072, 'capture draw capacity')
+    this.captureListeners = new Set()
     this.jobs = new Map(); this.controls = []; this.activeControl = null; this.geometryJobs = 0
     this.captures = new Map(); this.leases = new WeakMap(); this.serial = 0; this.latest = null
     this.requestRevision = 0; this.requestStarted = false; this.requestFinished = false
     this.destroyed = false; this.closed = false; this.failure = null; this.lastCoreStats = core.stats()
+    this.nativeFailure = null
     this.metrics = {exchanges: 0, capturesCreated: 0, geometryPrepared: 0, peakJobs: 0, peakCaptures: 0}
     this.drained = new Promise((resolve, reject) => { this.resolveDrained = resolve; this.rejectDrained = reject })
   }
@@ -26,7 +30,9 @@ class TerrainCoreFacade {
     return ++this.serial
   }
   job(factory, {control = false, cleanup = null, abandon = null} = {}) {
+    if (this.nativeFailure) throw this.nativeFailure
     if (this.destroyed) throw Error('Core facade is destroyed')
+    if (this.core.failure) throw this.core.failure
     if (control ? this.controls.length + Number(!!this.activeControl) >= this.maximumControlJobs : this.geometryJobs >= this.maximumGeometryJobs)
       throw capacity('Numeric core job capacity is full')
     const entry = {id: this.nextSerial(), factory, cleanup, abandon, control, cancelled: false, task: null}
@@ -64,10 +70,17 @@ class TerrainCoreFacade {
       if (entry.cleanup) entry.cleanup(error, value)
     } catch (failure) { this.failure = failure; error = error || failure }
     entry.factory = entry.cleanup = entry.abandon = entry.task = null
+    if (this.core && this.core.failure) {
+      this.nativeFailure = this.core.failure
+      this.lastCoreStats = this.core.stats()
+      error = this.nativeFailure
+    }
     if (entry.control) { if (this.activeControl === entry) this.activeControl = null }
     else --this.geometryJobs
     if (error) entry.reject(error); else entry.resolve(value)
-    this.startControl(); this.finishDestroy()
+    if (this.nativeFailure && !this.destroyed) this.destroy().catch(() => {})
+    else this.startControl()
+    this.finishDestroy()
   }
   exchange(request) {
     const frozen = exchangeRequest(request, this.dimension)
@@ -77,9 +90,27 @@ class TerrainCoreFacade {
       produced.capture = null
     }})
   }
-  exchangeQuote(request) { exchangeRequest(request, this.dimension); return {workspaceBytes: 0} }
+  exchangeQuote(request) {
+    if (this.nativeFailure) throw this.nativeFailure
+    if (this.destroyed) throw Error('Core facade is destroyed')
+    if (this.core && this.core.failure) throw this.core.failure
+    exchangeRequest(request, this.dimension); return {workspaceBytes: 0}
+  }
   recordWorkspaceBytes(maximumBytes) { limit(maximumBytes, Number.MAX_SAFE_INTEGER, 'record credit'); return 0 }
   *exchangeSteps(request, produced) {
+    if (request.height) {
+      const query = {...request.height}
+      let state = this.core.heightWork(query, request.records)
+      // Planning steps traverse a single CBDAM node. Each reconstruction or
+      // decode still yields to the scheduler; I/O only resumes on a real input.
+      for (let count = 1; state && state.state < 3 && count < 64; ++count) {
+        yield
+        query.action = 'step'
+        state = this.core.heightWork(query, [])
+      }
+      return {height: state, statuses: []}
+    }
+    const evicted = request.evictions.length ? this.core.evict(request.evictions) : []
     const statuses = request.records.length ? this.core.submitRecords(request.records) : []
     if (request.camera) this.core.setCamera(request.camera)
     if (request.advance !== false) {
@@ -89,7 +120,7 @@ class TerrainCoreFacade {
     if (!this.latest) throw Error('The core has not produced a state')
     ++this.metrics.exchanges; yield
     const requests = []; let batch = null
-    if (this.latest.snapshotReady && !this.requestFinished) for (let i = 0; i < request.requestBatches; ++i) {
+    if (request.discover && this.latest.snapshotReady && !this.requestFinished) for (let i = 0; i < request.requestBatches; ++i) {
       batch = this.core.readRequests(this.requestRevision, !this.requestStarted, 128, 256)
       this.requestStarted = true; this.requestFinished = batch.finished
       requests.push(...batch.requests); yield
@@ -101,7 +132,7 @@ class TerrainCoreFacade {
       else capture = yield* this.captureSteps(this.latest.revision, produced)
     }
     this.lastCoreStats = this.core.stats()
-    return {state: {...this.latest}, camera: this.core.cameraSnapshot(), statuses, requests,
+    return {state: {...this.latest}, camera: this.core.cameraSnapshot(), statuses, evicted, requests,
       requestBatch: batch, requestsFinished: this.requestFinished, capture, captureLimited, stats: {...this.lastCoreStats}}
   }
   *captureSteps(revision, produced) {
@@ -132,6 +163,10 @@ class TerrainCoreFacade {
       if (!transferred) { this.core.releaseCut(handle); this.captures.delete(handle) }
     }
   }
+  onCaptureRelease(listener) {
+    this.captureListeners.add(listener)
+    return () => this.captureListeners.delete(listener)
+  }
   makeLease(state) {
     if (this.destroyed || state.closed) throw Error('Captured terrain is unavailable')
     ++state.references
@@ -146,42 +181,69 @@ class TerrainCoreFacade {
     this.leases.set(lease, owned); return lease
   }
   leaseState(lease) {
+    if (this.nativeFailure) throw this.nativeFailure
     const owned = this.leases.get(lease)
     if (this.destroyed || !owned || !owned.active || owned.state.closed) throw Error('Released or foreign capture lease')
     return owned.state
   }
   closeCapture(state) {
-    this.core.releaseCut(state.handle); state.closed = true; state.references = 0; this.captures.delete(state.handle)
+    try { this.core.releaseCut(state.handle) }
+    finally { state.closed = true; state.references = 0; this.captures.delete(state.handle) }
+    if (!this.destroyed) for (const listener of this.captureListeners) listener()
   }
-  geometryQuote(layout) {
-    return geometryQuote(this.dimension, layout)
+  geometryQuote(layout, shading = null) {
+    return geometryQuote(this.dimension, layout, false, shading)
   }
-  *samplePositionSteps(state, slot) {
+  *sampleSteps(state, slot, field) {
     const vertices = (this.dimension + 1) * (this.dimension + 2) / 2
-    const positions = new Float32Array(vertices * 3)
+    const components = field === 'uv' ? 2 : 3, data = new Float32Array(vertices * components)
     for (let first = 0; first < vertices; first += 256) {
-      const part = this.core.sampleSurface(state.handle, slot, first, Math.min(256, vertices - first))
-      positions.set(part.positions, first * 3); yield
+      const count = Math.min(256, vertices - first)
+      const part = this.core.sampleSurface(state.handle, slot, first, count, field)[field]
+      if (!part || part.length !== count * components) throw Error('Missing captured terrain ' + field)
+      data.set(part, first * components); yield
     }
-    return positions
+    return data
   }
-  samplePositions(lease, slot) {
+  uvQuote() { return uvQuote(this.dimension) }
+  sampleUV(lease, slot) { return this.sample(lease, slot, 'uv') }
+  queryHeight(lease, longitude, latitude) {
+    const state = this.leaseState(lease)
+    if (!Number.isFinite(longitude) || !Number.isFinite(latitude))
+      throw Error('Invalid terrain coordinate')
+    const held = lease.retain(), facade = this
+    try {
+      return this.job(function* () {
+        let first = 0
+        for (;;) {
+          const sample = facade.core.groundSample(state.handle, first, longitude, latitude)
+          if (sample.found) return {slot: sample.slot, heightMeters: sample.heightMeters}
+          if (sample.finished) return null
+          first = sample.next; yield
+        }
+      }, {cleanup: () => held.release()})
+    } catch (error) { held.release(); throw error }
+  }
+  samplePositions(lease, slot) { return this.sample(lease, slot, 'positions') }
+  sample(lease, slot, field) {
     const state = this.leaseState(lease)
     if (!state.slots.has(slot)) throw Error('Capture does not contain the requested surface')
     const held = lease.retain(), facade = this
-    try { return this.job(function* () { return {data: yield* facade.samplePositionSteps(state, slot)} },
+    try { return this.job(function* () { return {data: yield* facade.sampleSteps(state, slot, field)} },
       {cleanup: () => held.release()}) }
     catch (error) { held.release(); throw error }
   }
-  prepareGeometry(lease, slot, layout) {
-    const state = this.leaseState(lease); this.geometryQuote(layout)
+  prepareGeometry(lease, slot, layout, shading = null) {
+    const state = this.leaseState(lease); this.geometryQuote(layout, shading)
     if (!state.slots.has(slot)) throw Error('Capture does not contain the requested surface')
     const held = lease.retain(), facade = this
     try {
       return this.job(function* () {
-        const positions = yield* facade.samplePositionSteps(state, slot)
-        const data = yield* remapPositionSteps(layout, positions)
-        ++facade.metrics.geometryPrepared; return {data}
+        const positions = yield* facade.sampleSteps(state, slot, 'positions')
+        const data = shading ? yield* shadedVertices(layout, positions, facade.dimension, shading.origin, shading.globe) :
+          yield* remapPositionSteps(layout, positions)
+        const metric = shading ? yield* geometryMetric(layout, data) : null
+        ++facade.metrics.geometryPrepared; return {data, metric}
       }, {cleanup: () => held.release()})
     } catch (error) { held.release(); throw error }
   }
@@ -219,8 +281,20 @@ class TerrainCoreFacade {
   finishDestroy() {
     if (!this.destroyed || this.closed || this.jobs.size) return
     try {
-      for (const state of this.captures.values()) this.closeCapture(state)
-      this.lastCoreStats = this.core.stats(); this.core.destroy(); this.core = null
+      for (const state of this.captures.values()) {
+        try { this.closeCapture(state) } catch (error) { if (!this.core.failure) throw error }
+      }
+      try { this.lastCoreStats = this.core.stats() }
+      finally {
+        try { this.core.destroy() }
+        finally {
+          if (this.core.failure) {
+            this.nativeFailure = this.core.failure
+            this.lastCoreStats = this.core.stats()
+          }
+          if (this.core.destroyed) this.core = null
+        }
+      }
     } catch (error) { this.failure = this.failure || error }
     this.closed = true
     if (this.failure) this.rejectDrained(this.failure); else this.resolveDrained()

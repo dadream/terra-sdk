@@ -82,14 +82,13 @@ async function main() {
   let destroyed = false
   let interactionDestroyed = false
   page.unloaded = false
-  page.runtime = {
-    birdView() { commands.push(['bird']) },
-    zoom(value) { commands.push(['zoom', value]) },
-    tilt45() { commands.push(['tilt45']) },
-    setRenderMode(value) { commands.push(['mode', value]) },
-    reset() { commands.push(['reset']) },
-    retryFailed() { commands.push(['retry']) },
-    destroy() { destroyed = true }
+  page.viewer = {
+    camera: {
+      topDown() {commands.push(['bird'])}, zoomBy(scale) {commands.push(['zoom',scale])},
+      setTilt(angle) {assert.strictEqual(angle,45);commands.push(['tilt45'])}, reset() {commands.push(['reset'])}
+    },
+    debug: {setRendering(options) {commands.push(['mode',options.mode])}},
+    retryFailed() {commands.push(['retry'])}, destroy() {destroyed=true}
   }
   page.interaction = {
     begin(event) { forwarded.push(['begin', event]) },
@@ -127,7 +126,7 @@ async function main() {
   assert.strictEqual(page.data.retryVisible, true)
 
   page.onUnload()
-  assert.strictEqual(page.runtime, null)
+  assert.strictEqual(page.viewer, null)
   assert.strictEqual(destroyed, true)
   assert.strictEqual(interactionDestroyed, true)
   console.log('Mini Program planar page tests passed.')

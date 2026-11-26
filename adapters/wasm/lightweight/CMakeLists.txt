@@ -8,7 +8,7 @@ add_executable(terra_batch terra.cpp)
 set(_sources
     core/coordinate_transform core/grid core/wmts core/payload_budget core/digest
     imagery/model codec/cbdam_height codec/cbdam_hierarchy
-    frame/camera frame/input_identity frame/lod frame/mesh frame/surface_mesh
+    frame/camera frame/input_identity frame/lod frame/mesh frame/surface_mesh frame/height_query frame/height_demand frame/height_session
     frame/record_storage frame/height_storage frame/terrain_storage frame/terrain_model)
 foreach(_source IN LISTS _sources)
     target_sources(terra_batch PRIVATE "${TERRA_SDK_SOURCE_ROOT}/sdk/src/${_source}.cpp")
@@ -29,7 +29,7 @@ target_link_options(terra_batch PRIVATE -Oz -flto --no-entry
     "-sSTANDALONE_WASM=1" "-sFILESYSTEM=0" "-sALLOW_MEMORY_GROWTH=1" "-sABORTING_MALLOC=0" "-sIMPORTED_MEMORY=1"
     "-sINITIAL_MEMORY=16777216" "-sMAXIMUM_MEMORY=268435456" "-sERROR_ON_UNDEFINED_SYMBOLS=1"
     "--js-library=${TERRA_SDK_SOURCE_ROOT}/adapters/wasm/clock.js"
-    "-sEXPORTED_FUNCTIONS=_terra_abi_version,_terra_layout,_terra_create,_terra_destroy,_terra_set_camera,_terra_get_camera_snapshot,_terra_step,_terra_get_pending_requests,_terra_submit_records,_terra_begin_cut,_terra_capture_cut,_terra_read_draws,_terra_sample_surface,_terra_get_shared_buffer,_terra_release_cut,_terra_evict,_terra_get_stats,_terra_alloc,_terra_free")
+    "-sEXPORTED_FUNCTIONS=_terra_abi_version,_terra_layout,_terra_create,_terra_destroy,_terra_set_camera,_terra_get_camera_snapshot,_terra_step,_terra_get_pending_requests,_terra_submit_records,_terra_begin_cut,_terra_capture_cut,_terra_read_draws,_terra_sample_surface,_terra_query_height,_terra_height_begin,_terra_height_step,_terra_height_end,_terra_get_shared_buffer,_terra_release_cut,_terra_evict,_terra_get_stats,_terra_alloc,_terra_free")
 set_target_properties(terra_batch PROPERTIES CXX_EXTENSIONS OFF SUFFIX ".wasm")
 
 # The identical Native ABI contract also executes on Wasm32. Its filesystem,

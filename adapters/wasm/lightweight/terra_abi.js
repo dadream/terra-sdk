@@ -2,10 +2,10 @@
 
 // Migration client for the isolated batch target. Production staging still
 // selects one ABI atomically; this module is not a fallback to the old runtime.
-const {createTerraImports} = require('../terra_wasm')
-const VERSION = 51
+const {createTerraImports} = require('../terra_imports')
+const VERSION = 52
 const MINIMUM_MEMORY_BYTES = 16 * 1024 * 1024, MAXIMUM_MEMORY_BYTES = 256 * 1024 * 1024
-const SIZES = [48, 72, 176, 56, 64, 32, 36, 16, 24, 96, 24, 8, 24, 40]
+const SIZES = [88, 72, 176, 72, 64, 32, 36, 16, 24, 104, 24, 8, 24, 40, 24, 48]
 const STATUS = Object.freeze({ok: 0, waiting: 1, capacity: 2, invalid: 3, badRecord: 4})
 
 function requireValue(condition, message) { if (!condition) throw new Error(message) }
@@ -17,7 +17,12 @@ function revisionWords(value) {
 
 class TerrainBatchCore {
   constructor(instance, config, allocation) {
-    this.exports = instance.exports
+    this.nativeExports = instance.exports; this.destroyed = false; this.failure = null; this.lastStats = null
+    this.nativeDiscarded = false; this.imports = allocation && allocation.imports
+    // A thrown Wasm call may have skipped C++ cleanup and left partial state.
+    // Guard even the low-level alloc/free entry points exposed to contract tests.
+    this.exports = Object.freeze(Object.fromEntries(Object.entries(instance.exports).filter(([, value]) => typeof value === 'function')
+      .map(([name]) => [name, (...args) => this.invoke(name, args)])))
     requireValue(typeof this.exports.terra_abi_version === 'function' && this.exports.terra_abi_version() === VERSION,
       'Unsupported terrain batch ABI')
     requireValue(allocation && allocation.memory && allocation.memory.buffer, 'Terrain core requires bounded imported memory')
@@ -37,19 +42,39 @@ class TerrainBatchCore {
     try {
       this.u32(pointer, [SIZES[0], VERSION, this.dimension, config.maximumLevel === undefined ? 40 : config.maximumLevel,
         option(config, 'maximumNodes', 4096), option(config, 'recordBytes', 4 * 1024 * 1024),
-        option(config, 'heightBytes', 16 * 1024 * 1024), 0])
-      this.f64(pointer + 32, [config.radius, config.heightScale])
+        option(config, 'heightBytes', 16 * 1024 * 1024), config.maximumDataLevel === undefined ? 0 : 1 + config.maximumDataLevel])
+      const bounds = option(config, 'bounds', [-180, -90, 180, 90])
+      requireValue(Array.isArray(bounds) && bounds.length === 4, 'Invalid terrain bounds')
+      this.f64(pointer + 32, [config.radius, config.heightScale, ...bounds])
+      this.u32(pointer + 80, [option(config, 'planarLevel', 1), 0])
       this.context = this.exports.terra_create(pointer); this.refresh()
       requireValue(this.context, 'Invalid terrain configuration or exhausted capacity')
       this.scratch = this.exports.terra_alloc(this.scratchBytes); this.refresh()
       requireValue(this.scratch, 'Cannot allocate bounded terrain transfer workspace')
     } catch (error) {
-      if (this.context) this.exports.terra_destroy(this.context)
+      if (this.context && !this.failure) this.exports.terra_destroy(this.context)
       throw error
-    } finally { this.exports.terra_free(pointer); this.refresh() }
+    } finally {
+      if (!this.failure) { this.exports.terra_free(pointer); this.refresh() }
+    }
+    this.stats()
+  }
+  available() {
+    if (this.failure) throw this.failure
+    requireValue(!this.destroyed, 'Terrain core is destroyed')
+  }
+  invoke(name, args) {
+    this.available()
+    try { return this.nativeExports[name](...args) }
+    catch (error) {
+      const bytes = this.memory ? this.memory.buffer.byteLength : 0
+      this.failure = Object.assign(Error('Terrain numeric instance failed during ' + name + ': ' + String(error.message || error)),
+        {code: 'core_fatal', retryable: false, operation: name, wasmMemoryBytes: bytes})
+      throw this.failure
+    }
   }
   refresh() { this.view = new DataView(this.memory.buffer) }
-  workspace() { requireValue(!this.destroyed, 'Terrain core is destroyed'); this.refresh(); return this.scratch }
+  workspace() { this.available(); this.refresh(); return this.scratch }
   u32(pointer, values) {
     requireValue(values.every(value => Number.isInteger(value) && value >= -2147483648 && value <= 4294967295), 'Invalid integer batch input')
     values.forEach((value, i) => this.view.setUint32(pointer + 4 * i, value, true))
@@ -83,12 +108,14 @@ class TerrainBatchCore {
       range: values[19], nearPlane: values[20], farPlane: values[21]}
   }
   step(threshold, budget = {}) {
-    const p = this.workspace(), out = p + 64
+    const p = this.workspace(), out = p + 128
     const value = (key, fallback) => budget[key] === undefined ? fallback : budget[key]
     this.u32(p, [value('heightOperations', 2), value('inputChanges', 32), value('priorityUpdates', 256),
       value('topologyChanges', 32), value('requestFrontier', 32), value('maximumNodes', 0),
       value('meshBytes', 0), value('maximumSplits', 0), budget.coarseningOnly ? 1 : 0, 0])
     this.f64(p + 40, [threshold, value('maximumMilliseconds', 0)])
+    this.u32(p + 56, [value('maximumImageryAnchorDepth', 0), 0])
+    this.f64(p + 64, [value('imageryAnchorSpan', 0)])
     this.ok('terra_step', p, out)
     const flags = this.get32(out + 8)
     return {revision: this.get64(out), valid: !!(flags & 1), snapshotReady: !!(flags & 2),
@@ -131,6 +158,33 @@ class TerrainBatchCore {
     this.ok('terra_submit_records', p, records.length, p + 128)
     return Array.from(new Uint32Array(this.memory.buffer, p + 128, records.length))
   }
+  heightWork(query, records) {
+    const p = this.workspace(), out = p + 64, rows = p + 128
+    if (query.action === 'end') { this.ok('terra_height_end', query.id); return null }
+    if (query.action === 'begin') this.ok('terra_height_begin', query.id, query.u, query.v,
+      query.sampleSpacingMeters, query.maximumLevel, query.maximumBytes)
+    const row = records[0]
+    if (row) {
+      const data = row.data, ptr = p + 4096
+      this.u32(p, [row.kind, row.level, ...row.id, row.status || 0, 0, data ? data.byteLength : 0, data ? ptr : 0])
+      if (data) new Uint8Array(this.memory.buffer, ptr, data.byteLength).set(data)
+    }
+    const status = this.call('terra_height_step', query.id, row ? p : 0, out, rows, 8)
+    if (status !== STATUS.ok) throw Object.assign(Error('Height reconstruction failed (' + status + ')'),
+      {code: status === STATUS.capacity ? 'terrain_query_capacity' : 'terrain_query_failed'})
+    const count = this.get32(out + 24), requests = []
+    requireValue(count <= 8, 'Height query frontier exceeds admission')
+    for (let i = 0; i < count; ++i) {
+      const slot = rows + i * SIZES[5]
+      requests.push({kind: this.get32(slot), level: this.get32(slot + 4),
+        id: [8, 12, 16].map(off => this.view.getInt32(slot + off, true))})
+    }
+    const available = !!this.get32(out + 8)
+    return {state: this.get32(out), reasons: this.get32(out + 4), available,
+      level: available ? this.get32(out + 12) : null, dataLevel: available ? this.get32(out + 16) : null,
+      peakBytes: this.get32(out + 20), heightMeters: available ? this.view.getFloat64(out + 32, true) : null,
+      sampleSpacingMeters: available ? this.view.getFloat64(out + 40, true) : null, requests}
+  }
   cutProgress(pointer, status) {
     return {status, revision: this.get64(pointer), handle: this.get32(pointer + 8),
       capturedPatches: this.get32(pointer + 12), patchCount: this.get32(pointer + 16), complete: !!(this.get32(pointer + 20) & 1)}
@@ -155,15 +209,16 @@ class TerrainBatchCore {
         valid: !!(flags & 1), visible: !!(flags & 2), uvPattern: this.get32(at + 28),
         anchor: [32, 36, 40].map(offset => this.view.getInt32(at + offset, true)), dataLevel: this.get32(at + 44),
         heightRevision: this.get64(at + 48), origin: [56, 64, 72].map(offset => this.view.getFloat64(at + offset, true)),
-        minimum: this.view.getFloat64(at + 80, true), maximum: this.view.getFloat64(at + 88, true)})
+        minimum: this.view.getFloat64(at + 80, true), maximum: this.view.getFloat64(at + 88, true),
+        sampleSpacingMeters: this.view.getFloat64(at + 96, true)})
     }
     return {...batch, draws}
   }
-  sampleSurface(handle, slot, first, count) {
+  sampleSurface(handle, slot, first, count, field) {
     const p = this.workspace(); this.ok('terra_sample_surface', handle, slot, first, count, p)
-    const positions = new Float32Array(this.memory.buffer, this.get32(p), this.get32(p + 8) / 4).slice()
+    const positions = field === 'uv' ? null : new Float32Array(this.memory.buffer, this.get32(p), this.get32(p + 8) / 4).slice()
     const uvBytes = this.get32(p + 12)
-    const uv = uvBytes ? new Float32Array(this.memory.buffer, this.get32(p + 4), uvBytes / 4).slice() : null
+    const uv = uvBytes && field !== 'positions' ? new Float32Array(this.memory.buffer, this.get32(p + 4), uvBytes / 4).slice() : null
     return {positions, uv, first: this.get32(p + 16), count: this.get32(p + 20)}
   }
   sharedBuffer(pattern) {
@@ -171,7 +226,16 @@ class TerrainBatchCore {
     const index = (pattern >>> 0) === 0xffffffff, Type = index ? Uint16Array : Float32Array
     return new Type(this.memory.buffer, this.get32(p), this.get32(p + 4) / Type.BYTES_PER_ELEMENT).slice()
   }
-  releaseCut(handle) { this.ok('terra_release_cut', handle) }
+  groundSample(handle, first, longitude, latitude) {
+    const p = this.workspace(); this.ok('terra_query_height', handle, first, 32, longitude, latitude, p)
+    return {next: this.get32(p), slot: this.get32(p + 4), found: !!this.get32(p + 8),
+      finished: !!this.get32(p + 12), heightMeters: this.view.getFloat64(p + 16, true)}
+  }
+  releaseCut(handle) {
+    // After a fatal call only the host reference retires. Native allocations
+    // remain within the charged arena until the entire instance is discarded.
+    if (!this.failure) this.ok('terra_release_cut', handle)
+  }
   evict(entries) {
     requireValue(entries.length <= 128, 'Eviction batch exceeds work credit')
     const p = this.workspace()
@@ -183,19 +247,27 @@ class TerrainBatchCore {
     return Array.from(new Uint32Array(this.memory.buffer, p + 4096, entries.length))
   }
   stats() {
+    if (this.failure) return {...this.lastStats, transferWorkspaceBytes: this.scratchBytes,
+      wasmMaximumBytes: this.maximumMemoryBytes, wasmMemoryBytes: this.failure.wasmMemoryBytes,
+      fatal: true, nativeStateValid: false, nativeDiscarded: this.nativeDiscarded}
     const p = this.workspace(); this.ok('terra_get_stats', p)
     const names = ['nodes', 'recordBytes', 'heightBytes', 'workBytes', 'recordPeak', 'heightPeak',
       'captureMetadataBytes', 'sharedBytes', 'sampleWorkspaceBytes', 'captures']
     const result = {transferWorkspaceBytes: this.scratchBytes, wasmMemoryBytes: this.memory.buffer.byteLength,
       wasmMaximumBytes: this.maximumMemoryBytes}
     names.forEach((name, i) => { result[name] = this.get32(p + 4 * i) })
-    return result
+    this.lastStats = {...result}; return result
   }
   destroy() {
     if (this.destroyed) return
-    this.exports.terra_destroy(this.context); this.exports.terra_free(this.scratch)
-    this.context = 0; this.scratch = 0; this.destroyed = true
-    this.refresh()
+    try {
+      if (!this.failure) { this.exports.terra_destroy(this.context); this.exports.terra_free(this.scratch) }
+    } finally {
+      // A trap during destruction also makes further native cleanup unsafe.
+      if (this.imports) { this.imports.bindMemory(null); this.imports.env.memory = null }
+      this.imports = this.nativeExports = this.memory = this.view = null
+      this.context = this.scratch = 0; this.destroyed = this.nativeDiscarded = true
+    }
   }
 }
 
@@ -215,10 +287,13 @@ async function instantiate(bytes, config, {webAssembly = WebAssembly} = {}) {
   allocation.memory = new webAssembly.Memory({initial: allocation.initialMemoryBytes / 65536, maximum: allocation.maximumMemoryBytes / 65536})
   const imports = createTerraImports()
   imports.env.memory = allocation.memory; imports.bindMemory(allocation.memory)
-  const loaded = await webAssembly.instantiate(bytes, imports)
-  const instance = loaded.instance || loaded
-  if (instance.exports._initialize) instance.exports._initialize()
-  return new TerrainBatchCore(instance, config, allocation)
+  allocation.imports = imports
+  try {
+    const loaded = await webAssembly.instantiate(bytes, imports)
+    const instance = loaded.instance || loaded
+    if (instance.exports._initialize) instance.exports._initialize()
+    return new TerrainBatchCore(instance, config, allocation)
+  } catch (error) { imports.bindMemory(null); imports.env.memory = null; throw error }
 }
 
 module.exports = {TerrainBatchCore, instantiate, memoryConfiguration, VERSION, STATUS}

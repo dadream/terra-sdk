@@ -1,0 +1,61 @@
+'use strict'
+
+const assert = require('assert'), fs = require('fs'), path = require('path')
+const {performance} = require('perf_hooks')
+const {TerrainNavigation} = require('../../sdk/js/terrain/terrain_navigation')
+const {instantiate} = require('../../adapters/wasm/lightweight/terra_abi')
+const {TerrainCoreFacade} = require('../../adapters/wasm/lightweight/core_facade')
+const {FramePipeline} = require('../../sdk/js/runtime/frame_pipeline')
+const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
+const {Records, digest} = require('../benchmarks/headless_scheduling/records')
+
+async function main() {
+  const root = path.resolve(__dirname, '../..'), [wasmPath, referencePath] = process.argv.slice(2)
+  const reference = JSON.parse(fs.readFileSync(referencePath)).direct, binary = fs.readFileSync(wasmPath)
+  const tasks = new TaskRunner({nowMs: () => performance.now(), setTimer: fn => setImmediate(fn), clearTimer: clearImmediate,
+    scheduleFrame() { throw Error('Headless navigation scheduled a display frame') }, cancelFrame() {}})
+  const data = new Records(root, path.dirname(referencePath), {datasetId: 'globe', patchDimension: 64, radiusMeters: 6378000, heightScale: .015625},
+    {records: path.join(root, 'testdata/miniprogram/lightweight_terrain/records.json')})
+  const core = new TerrainCoreFacade({tasks, core: await instantiate(binary, {radius: 6378000, heightScale: .015625,
+    maximumNodes: 65536, heightBytes: 64 * 1048576, recordBytes: 16 * 1048576, maximumMemoryBytes: 96 * 1048576})})
+  const transport = {fetch(url) {
+    const key = url.slice(1).split('/').map(Number)
+    return {supportsPhysicalAbort: false, abort() {}, promise: data.serve({type: 'request', kind: key[0], key}, null).then(() => {
+      const row = data.records.get(key.join('/'))
+      const bytes = row.status === 404 ? Buffer.from('{"error":{"code":"patch_not_found"}}') :
+        fs.readFileSync(row.file).subarray(row.offset, row.offset + row.bytes)
+      return {status: row.status, headers: {}, data: bytes}
+    })}
+  }}
+  const pipeline = new FramePipeline({tasks, core, transport, maximumCpuBytes: 100 * 1048576})
+  const source = pipeline.createSource('offline'), published = [], phases = []
+  const navigation = new TerrainNavigation({source, pipeline, recordUrl: row => '/' + [row.kind, ...row.id].join('/'),
+    onState: status => phases.push(status),
+    async publish(capture, isRoot) {
+      const ids = capture.draws.map(draw => [draw.level, ...draw.id, draw.fragment].join('/')).sort()
+      published.push({isRoot, count: ids.length, hash: digest(Buffer.from(ids.join('\n')))})
+    }})
+  try {
+    const camera = {width: 1280, height: 720, longitude: 116.5623, latitude: 40.74863,
+      range: 9567, tilt: -76.3 * Math.PI / 180, yaw: 68.27680000002681 * Math.PI / 180}
+    navigation.setView({...camera, longitude: -77}, .1)
+    navigation.setView(camera, reference.cuts[2].threshold, {meshBytes: 16 * 1048576, heightOperations: 1, priorityUpdates: 128})
+    assert.strictEqual(await navigation.whenIdle(), 'settled', JSON.stringify(phases.map(p => [p.phase, p.error && p.error.message])))
+    assert(published[0].isRoot && published[0].count === 16)
+    assert.deepStrictEqual(published.slice(1).map(row => [row.count, row.hash]),
+      reference.cuts.map(row => [row.closedSurfaceCount, row.membershipSha256]))
+    const baseline = navigation.metrics.exchanges
+    await new Promise(resolve => setImmediate(resolve))
+    assert.strictEqual(navigation.metrics.exchanges, baseline, 'Idle scene is still advancing')
+    const sample = await core.queryHeight(navigation.display, camera.longitude, camera.latitude).promise
+    const draw = navigation.display.draws.find(row => row.slot === sample.slot)
+    assert(draw && draw.minimum <= sample.heightMeters && sample.heightMeters <= draw.maximum && draw.sampleSpacingMeters > 0)
+    assert.strictEqual(data.network.requests, 0)
+  } finally {
+    await navigation.destroy(); await pipeline.destroy(); await data.close()
+    assert.strictEqual(pipeline.stats().cpuBytes, 0)
+    assert.strictEqual(core.stats().jobs + core.stats().captures + tasks.stats().pendingTasks, 0)
+  }
+}
+const deadline=setTimeout(()=>{throw Error('Navigation did not drain')},170000)
+main().then(() => console.log('terrain_navigation verified')).catch(error => { console.error(error); process.exitCode = 1 }).finally(()=>clearTimeout(deadline))

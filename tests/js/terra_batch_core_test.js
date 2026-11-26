@@ -53,12 +53,16 @@ async function main() {
       'Permanent root coverage was evicted')
     core.releaseCut(complete.handle)
     assert.strictEqual(core.stats().captures, 0)
-  } finally { core.destroy() }
-  const prefix = new Uint8Array(core.memory.buffer, 0, 256).slice()
-  assert.throws(() => core.setCamera({width: 1, height: 1}), /destroyed/)
-  assert.throws(() => core.step(.1), /destroyed/)
-  assert.throws(() => core.submitRecords([]), /destroyed/)
-  assert.deepStrictEqual(new Uint8Array(core.memory.buffer, 0, 256), prefix, 'Use after destroy wrote to freed workspace')
+  } finally {
+    const memory = core.memory
+    core.destroy()
+    assert.strictEqual(core.memory, null)
+    const prefix = new Uint8Array(memory.buffer, 0, 256).slice()
+    assert.throws(() => core.setCamera({width: 1, height: 1}), /destroyed/)
+    assert.throws(() => core.step(.1), /destroyed/)
+    assert.throws(() => core.submitRecords([]), /destroyed/)
+    assert.deepStrictEqual(new Uint8Array(memory.buffer, 0, 256), prefix, 'Use after destroy wrote to freed workspace')
+  }
   core.destroy()
   console.log('Terrain batch ABI lifecycle and memory-view contract passed')
 }

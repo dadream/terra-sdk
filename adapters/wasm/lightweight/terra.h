@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define TERRA_BATCH_ABI_VERSION 51U
+#define TERRA_BATCH_ABI_VERSION 52U
 typedef struct terra_context terra_context;
 enum { TERRA_OK = 0U, TERRA_WAITING = 1U, TERRA_CAPACITY = 2U, TERRA_INVALID = 3U, TERRA_BAD_RECORD = 4U };
 enum { TERRA_RECORD_OK = 0U, TERRA_RECORD_NO_DATA = 1U, TERRA_RECORD_FAILED = 2U, TERRA_RECORD_RETRY = 3U };
@@ -18,8 +18,10 @@ enum { TERRA_BATCH_VALID = 1U, TERRA_BATCH_FINISHED = 2U, TERRA_BATCH_CONSISTENT
 
 typedef struct terra_config {
   uint32_t struct_size, api_version, dimension, maximum_level;
-  uint32_t maximum_nodes, record_bytes, height_bytes, reserved;
+  uint32_t maximum_nodes, record_bytes, height_bytes, data_level_count; /* 0 unknown, otherwise declared last DEM level + 1 */
   double radius, height_scale;
+  double minimum_u, minimum_v, maximum_u, maximum_v;
+  uint32_t planar_level, reserved;
 } terra_config;
 
 typedef struct terra_camera {
@@ -34,6 +36,8 @@ typedef struct terra_budget {
   uint32_t request_frontier, maximum_nodes, mesh_bytes, maximum_splits;
   uint32_t coarsening_only, reserved;
   double threshold, maximum_milliseconds;
+  uint32_t maximum_imagery_anchor_depth, padding;
+  double imagery_anchor_span;
 } terra_budget;
 
 typedef struct terra_progress {
@@ -72,8 +76,23 @@ typedef struct terra_draw {
   int32_t anchor_level, anchor_row, anchor_column;
   uint32_t data_level;
   uint64_t height_revision;
-  double origin[3], minimum_height, maximum_height;
+  double origin[3], minimum_height, maximum_height, sample_spacing_metres;
 } terra_draw;
+typedef struct terra_ground_sample {
+  uint32_t next_slot, slot, found, finished;
+  double height_metres;
+} terra_ground_sample;
+
+typedef struct terra_height_state {
+  uint32_t state, reasons, available, level, data_level, peak_bytes, count, reserved;
+  double height_metres, spacing_metres;
+} terra_height_state;
+
+uint32_t terra_height_begin(terra_context*, uint32_t id, double u, double v, double spacing,
+                            uint32_t maximum_level, uint32_t maximum_bytes);
+uint32_t terra_height_step(terra_context*, uint32_t id, const terra_record* record,
+                           terra_height_state*, terra_request* requests, uint32_t capacity);
+uint32_t terra_height_end(terra_context*, uint32_t id);
 
 typedef struct terra_buffers {
   const void* positions;
@@ -109,6 +128,9 @@ uint32_t terra_read_draws(const terra_context* context, uint32_t handle, uint32_
    Each operation samples <=1024 vertices into a single reusable workspace. */
 uint32_t terra_sample_surface(terra_context* context, uint32_t handle, uint32_t slot,
     uint32_t first_vertex, uint32_t vertex_count, terra_buffers* output);
+/* Scan a bounded portion of one immutable cut in geometric slot order. */
+uint32_t terra_query_height(const terra_context* context, uint32_t handle, uint32_t first_slot,
+    uint32_t maximum_slots, double longitude, double latitude, terra_ground_sample* output);
 /* pattern 0..7: shared Float32 UV; UINT32_MAX: Uint16 strip indices. */
 uint32_t terra_get_shared_buffer(const terra_context* context, uint32_t pattern, terra_shared_buffer* output);
 uint32_t terra_release_cut(terra_context* context, uint32_t handle);

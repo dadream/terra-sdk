@@ -1,5 +1,7 @@
 'use strict'
+const {rgbaBytes} = require('../../sdk/js/imagery/texture_bytes')
 
+const {ViewerEnvironment, sunDirection} = require('./viewer_environment')
 const {createSurfaceProgram} = require('./lightweight_surface')
 
 function fault(code, message) { return Object.assign(Error(message), {code}) }
@@ -22,7 +24,7 @@ class WebGLRenderHAL {
     this.maximumBatch = positive(maximumBatch, 128, 'upload batch limit')
     this.maximumPolls = positive(maximumPolls, 128, 'completion poll limit')
     this.maximumCompletions = positive(maximumCompletions, 4096, 'completion limit')
-    this.resources = new Map(); this.completions = new Set(); this.listeners = new Set()
+    this.preparedDraws = new WeakSet(); this.resources = new Map(); this.completions = new Set(); this.listeners = new Set()
     this.programs = new Map(); this.epoch = 1; this.serial = 0; this.lost = false; this.destroyed = false
     this.metrics = {uploads: 0, uploadFailures: 0, drawCalls: 0, completionPolls: 0,
       blockingFinishes: 0, maximumFinishMs: 0, peakResources: 0, peakCompletions: 0, validationQueries: 0}
@@ -37,6 +39,7 @@ class WebGLRenderHAL {
   configure() {
     const gl = this.gl
     this.webgl2 = typeof gl.fenceSync === 'function'
+    this.fragmentDepth = this.webgl2 || !!gl.getExtension('EXT_frag_depth')
     this.maximumTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE)
     this.timer = !this.webgl2 && gl.getExtension('EXT_disjoint_timer_query')
     this.timerTarget = this.timer && this.timer.getQueryEXT(this.timer.TIMESTAMP_EXT, this.timer.QUERY_COUNTER_BITS_EXT) > 0 ? 'timestamp' :
@@ -55,7 +58,7 @@ class WebGLRenderHAL {
     this.lost = true; ++this.epoch
     // WebGL invalidates the old context's objects; never delete those handles
     // through a restored context or infer that one delete proved GPU drainage.
-    this.resources.clear(); this.programs.clear()
+    this.resources.clear(); this.preparedDraws = new WeakSet(); this.programs.clear(); this.environmentPass = null
     for (const completion of this.completions) completion.resolve({epoch: completion.epoch, reason: 'context-lost'})
     this.completions.clear()
     for (const listener of this.listeners) listener({lost: true, epoch: this.epoch})
@@ -73,9 +76,9 @@ class WebGLRenderHAL {
           item.target === 'index' && (!(item.data instanceof Uint16Array) || bytes % 2)) throw Error('Invalid buffer upload')
     } else {
       positive(item.width, this.maximumTextureSize, 'texture width'); positive(item.height, this.maximumTextureSize, 'texture height')
-      if (bytes !== item.width * item.height * 4) throw Error('RGBA8 texture quote differs from its shape')
+      if (item.mipmaps && !this.webgl2 || bytes !== rgbaBytes(item.width, item.height, item.mipmaps)) throw Error('RGBA8 texture quote differs from its shape')
       if (item.pixels) {
-        if (!ArrayBuffer.isView(item.pixels) || item.pixels.BYTES_PER_ELEMENT !== 1 || item.pixels.byteLength !== bytes)
+        if (!ArrayBuffer.isView(item.pixels) || item.pixels.BYTES_PER_ELEMENT !== 1 || item.pixels.byteLength !== item.width * item.height * 4)
           throw Error('Invalid RGBA8 pixels')
       } else if (!item.image || item.image.width !== item.width || item.image.height !== item.height || !item.image.native)
         throw Error('Invalid uploadable image lease')
@@ -113,7 +116,8 @@ class WebGLRenderHAL {
           gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
           if (item.pixels) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, item.width, item.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, item.pixels)
           else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, item.image.native)
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+          if (item.mipmaps) gl.generateMipmap(gl.TEXTURE_2D)
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, item.mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
@@ -236,37 +240,55 @@ class WebGLRenderHAL {
     this.usable(); positive(width, 32768, 'viewport width'); positive(height, 32768, 'viewport height')
     this.gl.viewport(0, 0, width, height)
   }
-  drawBatch({projection, draws, clearColor = [0.02, 0.04, 0.07, 1], logDepth = 0, cull = 'none'}) {
+  prepareDraw(draw) {
+    this.validateDraw(draw)
+    this.preparedDraws.add(draw)
+  }
+  validateDraw(draw) {
+    const positions = this.resource(draw.positions, 'buffer'), uv = this.resource(draw.uv, 'buffer')
+    const cell = this.resource(draw.cell, 'buffer'), indices = this.resource(draw.indices, 'buffer')
+    const cellBytes = draw.cellType === 'uint8' ? 2 : 8
+    if (draw.cellType !== undefined && !['uint8', 'float32'].includes(draw.cellType) ||
+        [positions, uv, cell].some(row => row.target !== 'vertex') || indices.target !== 'index' ||
+        !Number.isInteger(draw.count) || draw.count < 1 || draw.count % 3 || draw.count * 2 > indices.bytes ||
+        !Number.isInteger(draw.vertexCount) || draw.vertexCount < 1 || positions.bytes < draw.vertexCount * (draw.shaded ? 16 : 12) ||
+        uv.bytes < draw.vertexCount * 8 || cell.bytes < draw.vertexCount * cellBytes) throw Error('Invalid draw buffer extents')
+    finite(draw.origin, 3, 'relative origin')
+    if (!Array.isArray(draw.bindings) || draw.bindings.length !== 4 ||
+        draw.previous && (!Array.isArray(draw.previous) || draw.previous.length !== 4)) throw Error('Four imagery bindings required')
+    if (draw.mix !== undefined && (!Number.isFinite(draw.mix) || draw.mix < 0 || draw.mix > 1)) throw Error('Invalid fade')
+    for (const binding of draw.bindings.concat(draw.previous || [])) { this.resource(binding.texture, 'texture'); finite(binding.rect, 4, 'ancestor rectangle') }
+  }
+  drawBatch(frame) {
+    const {projection, draws, clearColor = [0.02, 0.04, 0.07, 1], logDepth = 0, cull = 'none'} = frame
     this.usable(); finite(projection, 16, 'projection'); finite(clearColor, 4, 'clear color')
     if (!Array.isArray(draws) || draws.length > 65536 || !Number.isFinite(logDepth) || logDepth < 0 ||
         !['none', 'cw', 'ccw'].includes(cull)) throw Error('Invalid draw batch')
-    // Validate the whole visible submission before clearing the old image.
-    for (const draw of draws) {
-      const positions = this.resource(draw.positions, 'buffer'), uv = this.resource(draw.uv, 'buffer')
-      const cell = this.resource(draw.cell, 'buffer'), indices = this.resource(draw.indices, 'buffer')
-      const cellBytes = draw.cellType === 'uint8' ? 2 : 8
-      if (draw.cellType !== undefined && !['uint8', 'float32'].includes(draw.cellType) ||
-          [positions, uv, cell].some(row => row.target !== 'vertex') || indices.target !== 'index' ||
-          !Number.isInteger(draw.count) || draw.count < 1 || draw.count % 3 || draw.count * 2 > indices.bytes ||
-          !Number.isInteger(draw.vertexCount) || draw.vertexCount < 1 || positions.bytes < draw.vertexCount * 12 ||
-          uv.bytes < draw.vertexCount * 8 || cell.bytes < draw.vertexCount * cellBytes) throw Error('Invalid draw buffer extents')
-      finite(draw.origin, 3, 'relative origin')
-      if (!Array.isArray(draw.bindings) || draw.bindings.length !== 4 ||
-          draw.previous && (!Array.isArray(draw.previous) || draw.previous.length !== 4)) throw Error('Four imagery bindings required')
-      if (draw.mix !== undefined && (!Number.isFinite(draw.mix) || draw.mix < 0 || draw.mix > 1)) throw Error('Invalid fade')
-      for (const binding of draw.bindings.concat(draw.previous || [])) { this.resource(binding.texture, 'texture'); finite(binding.rect, 4, 'ancestor rectangle') }
-    }
-    const gl = this.gl, key = logDepth > 0
+    for (const draw of draws) if (!this.preparedDraws.has(draw)) this.validateDraw(draw)
+    const gl = this.gl, shaded = draws.length && !!draws[0].shaded, key = (logDepth > 0 ? 1 : 0) + (shaded ? 2 : 0)
     let program = this.programs.get(key)
-    if (!program) { program = createSurfaceProgram(gl, {quadrantAttribute: true, logDepth: key}); this.programs.set(key, program) }
-    gl.useProgram(program.program); gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    if (!program) { program = createSurfaceProgram(gl, {quadrantAttribute: true, logDepth: logDepth > 0, shaded}); this.programs.set(key, program) }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.disable(gl.BLEND)
     if (cull === 'none') gl.disable(gl.CULL_FACE)
     else { gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(cull === 'cw' ? gl.CW : gl.CCW) }
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true)
     gl.clearColor(...clearColor); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+    if (frame.environment || frame.overlays) {
+      if (!this.environmentPass) this.environmentPass = new ViewerEnvironment(gl)
+      this.environmentPass.background(frame)
+      if (cull !== 'none') gl.enable(gl.CULL_FACE)
+    }
+    gl.useProgram(program.program)
     gl.uniformMatrix4fv(program.uniforms.projection, false, projection)
-    if (key) gl.uniform1f(program.uniforms.log_depth, logDepth)
+    if (shaded) {
+      const e = frame.environment
+      gl.uniform1f(program.uniforms.radius, frame.radius || 0); gl.uniform1f(program.uniforms.mode, frame.debug && frame.debug.mode === 'height' ? 1 : 0)
+      gl.uniform1f(program.uniforms.light, e && e.enabled && e.sunEnabled ? 1 : 0)
+      gl.uniform3fv(program.uniforms.sun, e ? sunDirection(e) : [0,0,1])
+      gl.uniform1f(program.uniforms.fog, e && e.enabled && e.fogEnabled ? .00002 * e.fogDensityMultiplier : 0)
+    }
+    if (logDepth > 0) gl.uniform1f(program.uniforms.log_depth, logDepth)
     for (let index = 0; index < 4; ++index) {
       gl.uniform1i(program.uniforms['texture' + index], index); gl.uniform1i(program.uniforms['old' + index], index + 4)
     }
@@ -275,7 +297,12 @@ class WebGLRenderHAL {
       for (const [name, handle, size] of [['position', draw.positions, 3], ['uv', draw.uv, 2], ['cell', draw.cell, 2]]) {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.resources.get(handle).native)
         gl.enableVertexAttribArray(program.attributes[name])
-        gl.vertexAttribPointer(program.attributes[name], size, name === 'cell' && draw.cellType === 'uint8' ? gl.UNSIGNED_BYTE : gl.FLOAT, false, 0, 0)
+        gl.vertexAttribPointer(program.attributes[name], size, name === 'cell' && draw.cellType === 'uint8' ? gl.UNSIGNED_BYTE : gl.FLOAT, false, name === 'position' && shaded ? 16 : 0, 0)
+      }
+      if (shaded) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.resources.get(draw.positions).native)
+        gl.enableVertexAttribArray(program.attributes.normal); gl.vertexAttribPointer(program.attributes.normal, 4, gl.BYTE, true, 16, 12)
+        gl.uniform3fv(program.uniforms.world, draw.worldOrigin)
       }
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.resources.get(draw.indices).native)
       gl.uniform3fv(program.uniforms.origin, draw.origin); gl.uniform1f(program.uniforms.mix, draw.mix === undefined ? 1 : draw.mix)
@@ -288,6 +315,7 @@ class WebGLRenderHAL {
       gl.uniform4fv(program.uniforms['rect[0]'], rects); gl.uniform4fv(program.uniforms['old_rect[0]'], previousRects)
       gl.drawElements(gl.TRIANGLES, draw.count, gl.UNSIGNED_SHORT, 0); ++this.metrics.drawCalls
     }
+    if (this.environmentPass) this.environmentPass.overlays(frame)
     if (gl.isContextLost()) { this.contextLost(); return false }
     return true
   }
@@ -295,7 +323,8 @@ class WebGLRenderHAL {
     if (this.resources.size || this.completions.size) throw fault('gpu_owned', 'RenderHAL still owns resources or completions')
     if (this.destroyed) return
     if (!this.lost) for (const program of this.programs.values()) program.destroy()
-    this.programs.clear(); this.destroyed = true; this.listeners.clear()
+    if (this.environmentPass && !this.lost) this.environmentPass.destroy()
+    this.environmentPass = null; this.programs.clear(); this.destroyed = true; this.listeners.clear()
     const canvas = this.gl.canvas
     if (canvas && typeof canvas.removeEventListener === 'function') {
       canvas.removeEventListener('webglcontextlost', this.onLost); canvas.removeEventListener('webglcontextrestored', this.onRestored)

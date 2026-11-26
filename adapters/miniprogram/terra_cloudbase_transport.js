@@ -1,4 +1,4 @@
-const common = require('../../sdk/js/core/terra_globe_common')
+const common = require('../../sdk/js/core/viewer_common')
 const {responseLimit, binaryResponseBytes} = require('../../sdk/js/transport/response_limits')
 
 function requestPath(url) {
@@ -47,7 +47,7 @@ function createCloudbaseRequest(options) {
       throw new Error(error && (error.errMsg || error.message) || 'CloudBase terrain request failed')
     }).finally(() => { settled = true })
     return {
-      promise,
+      supportsPhysicalAbort: false, promise,
       abort() {
         if (!settled) {
           // callContainer exposes no abort handle here. Keep its producer and

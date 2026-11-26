@@ -36,6 +36,7 @@ function createSurfaceProgram(gl, options = {}) {
 ${attribute} vec3 a_position;
 ${attribute} vec2 a_uv;
 ${options.quadrantAttribute ? attribute+' vec2 a_cell;\n'+vertexOut+' mediump vec2 v_cell;' : ''}
+${options.shaded ? attribute+' vec4 a_normal;\n'+vertexOut+' mediump vec3 v_normal;\n'+vertexOut+' highp float v_height;\nuniform vec3 u_world;uniform float u_radius;' : ''}
 uniform mat4 u_projection;
 uniform vec3 u_origin;
 ${centroid}${vertexOut} highp vec2 v_uv;
@@ -43,6 +44,7 @@ ${vertexOut} highp vec2 v_footprint;
 ${vertexOut} highp float v_eye_depth;
 void main() {
   gl_Position = u_projection * vec4(a_position + u_origin, 1.0);
+  ${options.shaded ? 'v_normal = a_normal.xyz; vec3 world = u_world + a_position; v_height = u_radius > 0.0 ? length(world) - u_radius : world.z;' : ''}
   v_uv = a_uv;
   ${options.quadrantAttribute ? 'v_cell = a_cell;' : ''}
   v_footprint = a_uv;
@@ -67,6 +69,7 @@ ${webgl2 ? 'out vec4 pixel;' : ''}
 ${textures}
 uniform vec4 u_rect[4], u_old_rect[4];
 uniform float u_mix;
+${options.shaded ? fragmentIn+' mediump vec3 v_normal;\n'+fragmentIn+' highp float v_height;\nuniform vec3 u_sun; uniform float u_mode, u_fog, u_light;' : ''}
 ${options.logDepth ? 'uniform float u_log_depth;' : ''}
 void main() {
   ${webgl2 ? 'vec2 dx = dFdx(v_footprint) * 2.0, dy = dFdy(v_footprint) * 2.0;' : ''}
@@ -76,6 +79,9 @@ void main() {
   } else {
     if (${options.quadrantAttribute ? 'v_cell' : 'v_uv'}.x < 0.5) ${branch(2)} else ${branch(3)}
   }
+  ${options.shaded ? `if (u_mode > 0.5) {float h=clamp((v_height+100.)/4000.,0.,1.);color.rgb=mix(vec3(.10,.32,.17),vec3(.93,.88,.76),h);}
+  color.rgb *= mix(1.,.37+.63*max(dot(normalize(v_normal),u_sun),0.),u_light);
+  color.rgb=mix(color.rgb,vec3(.58,.68,.79),1.-exp(-u_fog*max(0.,v_eye_depth)));` : ''}
   ${webgl2 ? 'pixel' : 'gl_FragColor'} = color;
   ${options.logDepth ? `${webgl2 ? 'gl_FragDepth' : 'gl_FragDepthEXT'} = clamp(log2(1.0 + v_eye_depth) * u_log_depth, 0.0, 1.0);` : ''}
 }`
@@ -93,12 +99,12 @@ void main() {
     shaders.forEach(shader => gl.attachShader(program, shader)); gl.linkProgram(program)
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program))
     const uniforms = {}
-    for (const name of ['projection', 'origin', 'mix', 'log_depth', 'rect[0]', 'old_rect[0]',
+    for (const name of ['projection', 'origin', 'mix', 'log_depth', 'world', 'radius', 'sun', 'mode', 'fog', 'light', 'rect[0]', 'old_rect[0]',
       ...Array.from({length: 4}, (_, i) => 'texture' + i), ...Array.from({length: 4}, (_, i) => 'old' + i)])
       uniforms[name] = gl.getUniformLocation(program, 'u_' + name)
     return {program, webgl2, uniforms,
       attributes: {position: gl.getAttribLocation(program, 'a_position'), uv: gl.getAttribLocation(program, 'a_uv'),
-        cell: gl.getAttribLocation(program, 'a_cell')},
+        cell: gl.getAttribLocation(program, 'a_cell'), normal: gl.getAttribLocation(program, 'a_normal')},
       // Physical textures use CLAMP_TO_EDGE, LINEAR in WebGL1 (no mipmaps).
       // Do not inset an ancestor's spatial subrectangle by half a texel.
       destroy() { if (program) gl.deleteProgram(program); program = null }}

@@ -27,20 +27,39 @@ int main(int argc, char** argv) {
   require(argc == 3, "expected batch fixture records");
   const auto roots = read(argv[1]), details = read(argv[2]);
   terra_config config{sizeof(terra_config), TERRA_BATCH_ABI_VERSION, 64U, 4U, 4096U,
-      4U * 1024U * 1024U, 16U * 1024U * 1024U, 0U, 6378000.0, 0.015625};
+      4U * 1024U * 1024U, 16U * 1024U * 1024U, 0U, 6378000.0, 0.015625, -180.0, -90.0, 180.0, 90.0, 0U, 0U};
   --config.api_version;
   require(!terra_create(&config), "mismatched ABI was accepted");
   ++config.api_version;
   std::unique_ptr<terra_context, decltype(&terra_destroy)> context(terra_create(&config), terra_destroy);
   require(bool(context), "batch context creation failed");
   const auto ctx = context.get();
+  // A point query works before any camera, cut or selected-height cache exists.
+  require(terra_height_begin(ctx, 7U, 9.0, 47.0, 1.0, 0U, 2097152U) == TERRA_OK, "independent height startup failed");
+  terra_height_state height{};
+  std::array<terra_request, 8U> frontier{};
+  terra_record query_record{};
+  bool have_input = false;
+  for (uint32_t step = 0U; step < 10000U && height.state < 4U; ++step) {
+    require(terra_height_step(ctx, 7U, have_input ? &query_record : nullptr, &height,
+        frontier.data(), frontier.size()) == TERRA_OK, "independent height step failed");
+    have_input = height.count != 0U;
+    if (have_input) {
+      const auto& r = frontier[0];
+      const auto& bytes = r.kind == 1U ? roots : details;
+      query_record = {r.kind, r.level, r.i, r.j, r.k, TERRA_RECORD_OK, 0U, uint32_t(bytes.size()), bytes.data()};
+    }
+  }
+  require(height.state == 5U && height.available && height.spacing_metres > 1.0 &&
+      std::isfinite(height.height_metres) && height.peak_bytes <= 2097152U, "coarse height masqueraded as exact");
+  require(terra_height_end(ctx, 8U) == TERRA_INVALID && terra_height_end(ctx, 7U) == TERRA_OK, "stale height release accepted");
   terra_camera camera{1280U, 720U, 0U, 0U, 116.5623, 40.74863, 9567.0,
       -76.3 * std::acos(-1.0) / 180.0, 0.0, 0.0, std::acos(-1.0) / 6.0};
   require(terra_set_camera(ctx, &camera) == TERRA_OK, "batch camera failed");
   terra_camera_snapshot snapshot;
   require(terra_get_camera_snapshot(ctx, &snapshot) == TERRA_OK && snapshot.range == camera.range,
       "batch camera snapshot changed orbit range");
-  terra_budget budget{1U, 2U, 16U, 2U, 32U, 0U, 0U, 0U, 0U, 0U, 0.002, 0.0};
+  terra_budget budget{1U, 2U, 16U, 2U, 32U, 0U, 0U, 0U, 0U, 0U, 0.002, 0.0, 0U, 0U, 0.0};
   terra_progress progress;
   bool settled = false;
   for (std::size_t step = 0U; step < 10000U; ++step) {
@@ -89,6 +108,7 @@ int main(int argc, char** argv) {
       for (auto v : {row.level, uint32_t(row.i), uint32_t(row.j), uint32_t(row.k), row.fragment, row.flags, row.uv_pattern})
         digest.uint32_le(v);
       if (!(row.flags & 1U)) continue;
+      require(row.sample_spacing_metres > 0.0 && std::isfinite(row.sample_spacing_metres), "missing captured source spacing");
       const uint32_t vertices = (config.dimension + 1U) * (config.dimension + 2U) / 2U;
       for (uint32_t first = 0U; first < vertices; first += 256U) {
         terra_buffers buffers;
@@ -99,6 +119,15 @@ int main(int argc, char** argv) {
       }
     }
   } while (!(parity_batch.flags & TERRA_BATCH_FINISHED));
+  terra_ground_sample ground{};
+  do {
+    const auto first = ground.next_slot;
+    require(terra_query_height(ctx, cut.handle, first, 3U, 0.0, 0.0, &ground) == TERRA_OK &&
+        ground.next_slot > first && ground.next_slot <= first + 3U, "unbounded ground lookup");
+  } while (!ground.finished);
+  require(ground.found && std::isfinite(ground.height_metres), "complete cut did not cover ground coordinate");
+  require(terra_query_height(ctx, cut.handle, 0U, 0U, 0.0, 0.0, &ground) == TERRA_INVALID &&
+      terra_query_height(ctx, cut.handle, 0U, 4U, 0.0, 91.0, &ground) == TERRA_INVALID, "invalid query accepted");
   for (uint32_t pattern = 0U; pattern < 8U; ++pattern) {
     terra_shared_buffer shared;
     require(terra_get_shared_buffer(ctx, pattern, &shared) == TERRA_OK, "cannot read parity UV layout");

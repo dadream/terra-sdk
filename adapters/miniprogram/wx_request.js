@@ -25,7 +25,7 @@ function requestWithWx(options) {
       }
     })
   })
-  return {promise, abort() {
+  return {supportsPhysicalAbort: true, promise, abort() {
     if (!settled && !cancelled) {
       cancelled = true
       if (request && typeof request.abort === 'function') request.abort()

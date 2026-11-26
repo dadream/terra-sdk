@@ -1,5 +1,5 @@
 const { createTmsImagerySource, createWmtsImagerySource } = require('./terra_imagery_adapter')
-const common = require('../core/terra_globe_common')
+const common = require('../core/viewer_common')
 
 const PLANAR_1K_PROFILE = 'ps-1k'
 const BLUE_MARBLE_PROFILE = 'blue-marble'

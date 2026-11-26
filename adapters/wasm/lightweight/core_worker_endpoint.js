@@ -13,6 +13,9 @@ class TerrainCoreWorkerEndpoint {
     this.facade = facade; this.port = port; this.tasks = tasks
     this.jobs = new Map(); this.captures = new Map(); this.output = []; this.outputTask = null
     this.lastId = 0; this.stopping = false; this.stopped = null; this.failure = null
+    this.unsubscribeCapture = facade.onCaptureRelease && facade.onCaptureRelease(() => {
+      if (!this.stopping) this.post({type: 'captureReleased'})
+    })
     this.unsubscribe = port.subscribe(message => { try { this.receive(message) } catch (error) { this.fail(error) } })
     this.post({type: 'ready', protocol: WORKER_PROTOCOL, dimension: facade.dimension,
       maximumControlJobs: facade.maximumControlJobs, maximumGeometryJobs: facade.maximumGeometryJobs,
@@ -50,10 +53,12 @@ class TerrainCoreWorkerEndpoint {
       try {
         if (operation.method === 'exchange') entry.job = this.facade.exchange(operation.request)
         else if (operation.method === 'shared') entry.job = this.facade.sharedBuffers(operation.patterns, operation.maximumBytes)
-        else if (operation.method === 'sample') {
+        else if (operation.method === 'sample' || operation.method === 'uv' || operation.method === 'ground') {
           const capture = this.captures.get(operation.capture)
           if (!capture) throw Error('Released worker capture')
-          entry.job = this.facade.samplePositions(capture, operation.slot)
+          if (operation.method === 'ground') entry.job = this.facade.queryHeight(capture, operation.longitude, operation.latitude)
+          else entry.job = operation.method === 'uv' ? this.facade.sampleUV(capture, operation.slot) :
+            this.facade.samplePositions(capture, operation.slot)
         } else throw Error('Unknown numeric worker operation')
         entry.job.promise.then(value => this.complete(entry, null, value), error => this.complete(entry, error))
       } catch (error) { this.complete(entry, error) }
@@ -68,6 +73,7 @@ class TerrainCoreWorkerEndpoint {
   }
   complete(entry, error, value) {
     entry.job = null; entry.error = error; entry.value = value
+    if (error && error.code === 'core_fatal') { this.fail(error); return }
     if (value && value.capture) {
       const lease = value.capture; this.captures.set(lease.id, lease)
       entry.value = {...value, capture: {id: lease.id, revision: lease.revision, draws: lease.draws}}
@@ -82,7 +88,7 @@ class TerrainCoreWorkerEndpoint {
       while (endpoint.output.length) {
         const entries = endpoint.output.splice(0, MAXIMUM_BATCH), transfers = []
         const results = entries.map(entry => {
-          if (!entry.error && entry.method === 'sample') transfers.push(entry.value.data.buffer)
+          if (!entry.error && (entry.method === 'sample' || entry.method === 'uv')) transfers.push(entry.value.data.buffer)
           if (!entry.error && entry.method === 'shared') for (const row of entry.value) transfers.push(row.data.buffer)
           return {id: entry.id, value: entry.value, error: entry.error && wireError(entry.error)}
         })
@@ -113,6 +119,7 @@ class TerrainCoreWorkerEndpoint {
       const stats = this.facade.stats()
       this.jobs.clear(); this.captures.clear(); this.output.length = 0; this.facade = null
       await this.tasks.destroy()
+      if (this.unsubscribeCapture) this.unsubscribeCapture()
       if (this.unsubscribe) { this.unsubscribe(); this.unsubscribe = null }
       this.post({type: 'stopped', stats})
       if (typeof this.port.close === 'function') this.port.close()

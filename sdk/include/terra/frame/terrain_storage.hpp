@@ -28,6 +28,7 @@ struct terrain_height_view {
   core::grid_diamond diamond;
   std::array<std::uint64_t, 2U> revisions{{0U, 0U}};
   std::array<std::uint32_t, 2U> data_levels{{0U, 0U}};
+  std::array<double, 2U> data_spacing{{0.0, 0.0}};
   std::array<double, 2U> minimum{{0.0, 0.0}}, maximum{{0.0, 0.0}};
 };
 
@@ -49,7 +50,8 @@ struct terrain_storage_stats {
 // incremental changes feed the LOD controller without rebuilding input vectors.
 class terrain_storage {
  public:
-  terrain_storage(std::uint32_t dimension, double height_scale, const terrain_storage_limits& limits);
+  terrain_storage(std::uint32_t dimension, double height_scale, const terrain_storage_limits& limits, double radius = 6378137.0,
+      const core::bounds2d& bounds = core::bounds2d({{-180.0, -90.0}}, {{180.0, 90.0}}));
   ~terrain_storage();
   terrain_storage(const terrain_storage&) = delete;
   terrain_storage& operator=(const terrain_storage&) = delete;

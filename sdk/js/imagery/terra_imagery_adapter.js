@@ -1,4 +1,4 @@
-const { invariant } = require('../core/terra_globe_common')
+const { invariant } = require('../core/viewer_common')
 
 // The only Web boundary between internal CBDAM texture nodes and source tiles.
 // Resource rows stay north-first for sampling; requestTile applies service row

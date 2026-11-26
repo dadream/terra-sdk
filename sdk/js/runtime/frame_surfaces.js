@@ -3,6 +3,7 @@
 const {RequestQueue} = require('./request_queue')
 const {abortError} = require('../transport/hal_response')
 const {imageLimits} = require('../imagery/image_decode_budget')
+const {rgbaBytes} = require('../imagery/texture_bytes')
 
 function capacity(message) { return Object.assign(Error(message), {code: 'gpu_capacity', retryable: true}) }
 function named(value) { return typeof value === 'string' && value.length > 0 && value.length <= 1024 }
@@ -12,9 +13,10 @@ function key(source, name) { return source.id + '/' + name }
 // readable. There is no second scheduler, resource ledger or budget owner.
 const surfaceMethods = {
   initializeSurfaces({renderHAL = null, maximumGpuBytes = 64 * 1024 * 1024,
+    maximumGeometryBytes = maximumGpuBytes, maximumTextureBytes = maximumGpuBytes,
     maximumSurfaceEntries = 8192, maximumSurfacePlans = 8, maximumUploadBatch = 4, validateCut = null} = {}) {
     for (const [value, maximum] of [[maximumGpuBytes, Number.MAX_SAFE_INTEGER], [maximumSurfaceEntries, 65536],
-      [maximumSurfacePlans, 64], [maximumUploadBatch, 32]])
+      [maximumSurfacePlans, 64], [maximumUploadBatch, 32], [maximumGeometryBytes, maximumGpuBytes], [maximumTextureBytes, maximumGpuBytes]])
       if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw Error('Invalid surface capacity')
     if (renderHAL) {
       for (const method of ['uploadBatch', 'retire', 'canUpload', 'canRetire', 'poll', 'finishPending', 'drawBatch', 'stats', 'destroy', 'onContextChange'])
@@ -22,18 +24,28 @@ const surfaceMethods = {
       if (typeof validateCut !== 'function') throw Error('Surface pipeline requires a topology validator')
     }
     this.renderHAL = renderHAL; this.maximumGpuBytes = maximumGpuBytes
+    this.maximumGeometryBytes = maximumGeometryBytes; this.maximumTextureBytes = maximumTextureBytes; this.gpuTextureBytes = 0
     this.maximumSurfaceEntries = Math.min(maximumSurfaceEntries, renderHAL && renderHAL.stats().maximumResources || maximumSurfaceEntries)
     this.maximumSurfacePlans = maximumSurfacePlans
     this.maximumUploadBatch = Math.min(maximumUploadBatch, renderHAL && renderHAL.maximumBatch || maximumUploadBatch); this.validateCut = validateCut
     this.gpuEntries = new Map(); this.surfacePlans = new Set(); this.surfaceWork = new RequestQueue(); this.surfaceUploads = new RequestQueue()
     this.surfaceRetirements = new RequestQueue()
     this.surfaceStage = null; this.displayedCut = null; this.rootCut = null; this.surfaceFrame = null
-    this.gpuBytes = 0; this.surfaceWorkBytes = 0; this.surfacePendingUploads = 0; this.surfacePendingRetirements = 0
+    this.surfaceMetricBytes = 0; this.gpuBytes = 0; this.surfaceWorkBytes = 0; this.surfacePendingUploads = 0; this.surfacePendingRetirements = 0
     this.surfacePreparing = 0; this.surfacePlanning = 0; this.surfaceClosures = 0; this.surfaceVersion = 0
     this.surfaceEpoch = renderHAL ? renderHAL.stats().epoch : 0
     this.surfaceLost = false; this.surfaceDestroyed = !renderHAL; this.surfaceBridge = false
+    this.surfaceListeners = new Set()
     this.surfaceMetrics = {peakGpuBytes: 0, peakSurfaceWorkBytes: 0, cutsPublished: 0, rootBridges: 0, surfaceFailures: 0}
     if (renderHAL) this.unsubscribeSurface = renderHAL.onContextChange(event => this.surfaceContextChanged(event))
+  },
+  onSurfaceChange(listener) {
+    if (typeof listener !== 'function' || this.destroyed) throw Error('Invalid surface listener')
+    this.surfaceListeners.add(listener)
+    return () => this.surfaceListeners.delete(listener)
+  },
+  notifySurface(kind) {
+    for (const listener of this.surfaceListeners) listener(kind, this.surfaceEpoch)
   },
   stageCut(spec, {root = false, priority = 0} = {}) {
     if (this.destroyed || !this.renderHAL) throw Error('Surface pipeline is unavailable')
@@ -57,7 +69,7 @@ const surfaceMethods = {
             (typeof value.prepare !== 'function') === !value.imageRequest) throw Error('A surface resource requires exactly one producer')
         if (value.kind === 'buffer' && !['vertex', 'index'].includes(value.target)) throw Error('Invalid surface buffer target')
         if (value.kind === 'texture' && (!Number.isInteger(value.width) || !Number.isInteger(value.height) ||
-            value.width < 1 || value.height < 1 || value.bytes !== value.width * value.height * 4)) throw Error('Invalid surface texture shape')
+            value.width < 1 || value.height < 1 || value.bytes !== rgbaBytes(value.width, value.height, value.mipmaps))) throw Error('Invalid surface texture shape')
         const workspace = value.workspaceBytes === undefined ? value.bytes * 2 : value.workspaceBytes
         if (!Number.isSafeInteger(workspace) || workspace < value.bytes * 2 || workspace > pipeline.inputCapacity() - pipeline.decoderBaseBytes)
           throw capacity('Surface preparation and driver workspace exceed the input budget')
@@ -74,7 +86,7 @@ const surfaceMethods = {
           imageSignature = [imageRequest.source.id, imageRequest.key, input.signature, limits]
         }
         const descriptor = Object.freeze({...value, imageRequest, workspaceBytes: workspace, identity: key(spec.source, value.key)})
-        const signature = JSON.stringify([value.kind, value.target, value.bytes, value.width, value.height, workspace, imageSignature])
+        const signature = JSON.stringify([value.kind, value.target, value.bytes, value.width, value.height, !!value.mipmaps, workspace, imageSignature])
         const existing = pipeline.gpuEntries.get(descriptor.identity)
         if (existing && existing.signature !== signature) throw Error('GPU content identity changed without a new key')
         plan.rows.push({descriptor, signature}); seen.add(value.key); yield
@@ -107,11 +119,14 @@ const surfaceMethods = {
     ++this.surfacePlanning
     plan.audit = this.tasks.runBackground((function* () {
       let missingBytes = 0, missingCount = 0, retiring = false, rootBytes = 0, displayBytes = 0
+      let missingTextures = 0, textures = 0
       const wanted = new Map()
       for (const row of plan.rows) {
         wanted.set(row.descriptor.identity, row.descriptor.bytes)
+        const textureBytes = row.descriptor.kind === 'texture' ? row.descriptor.bytes : 0
+        textures += textureBytes
         const entry = pipeline.gpuEntries.get(row.descriptor.identity)
-        if (!entry) { missingBytes += row.descriptor.bytes; ++missingCount }
+        if (!entry) { missingBytes += row.descriptor.bytes; missingTextures += textureBytes; ++missingCount }
         else if (entry.epoch !== pipeline.surfaceEpoch || ['retiring', 'retireQueued'].includes(entry.state)) retiring = true
         yield
       }
@@ -119,18 +134,28 @@ const surfaceMethods = {
       for (const bytes of wanted.values()) { targetBytes += bytes; yield }
       const shared = new Set(wanted.keys())
       if (pipeline.rootCut) for (const row of pipeline.rootCut.rows) {
-        if (!shared.has(row.descriptor.identity)) { rootBytes += row.descriptor.bytes; shared.add(row.descriptor.identity) }
+        if (!shared.has(row.descriptor.identity)) {
+          rootBytes += row.descriptor.bytes; shared.add(row.descriptor.identity)
+          if (row.descriptor.kind === 'texture') textures += row.descriptor.bytes
+        }
         yield
       }
       const rootTargetCount = shared.size
+      const exceedsPools = total => textures > pipeline.maximumTextureBytes || total - textures > pipeline.maximumGeometryBytes ||
+        total > pipeline.maximumGpuBytes
+      if (exceedsPools(targetBytes + rootBytes)) throw capacity('Root coverage and the complete target cut require ' +
+        (targetBytes + rootBytes - textures) + '/' + pipeline.maximumGeometryBytes + ' geometry bytes and ' +
+        textures + '/' + pipeline.maximumTextureBytes + ' texture bytes, with ' + pipeline.maximumGpuBytes + ' total GPU bytes available')
       if (pipeline.displayedCut) for (const row of pipeline.displayedCut.rows) {
-        if (!shared.has(row.descriptor.identity)) { displayBytes += row.descriptor.bytes; shared.add(row.descriptor.identity) }
+        if (!shared.has(row.descriptor.identity)) {
+          displayBytes += row.descriptor.bytes; shared.add(row.descriptor.identity)
+          if (row.descriptor.kind === 'texture') textures += row.descriptor.bytes
+        }
         yield
       }
-      if (targetBytes + rootBytes > pipeline.maximumGpuBytes) throw capacity('Root coverage and the complete target cut exceed GPU capacity')
       if (rootTargetCount > pipeline.maximumSurfaceEntries) throw capacity('Root coverage and the complete target cut exceed GPU handle capacity')
-      plan.admission = {missingBytes, missingCount, retiring,
-        bridge: targetBytes + rootBytes + displayBytes > pipeline.maximumGpuBytes || shared.size > pipeline.maximumSurfaceEntries}
+      plan.admission = {missingBytes, missingTextures, missingCount, retiring,
+        bridge: exceedsPools(targetBytes + rootBytes + displayBytes) || shared.size > pipeline.maximumSurfaceEntries}
       plan.version = version
     })())
     plan.audit.promise.then(() => {
@@ -159,8 +184,10 @@ const surfaceMethods = {
       else if (plan.admission) {
         if (plan.admission.bridge) {
           if (!this.rootCut || this.rootCut === this.displayedCut) this.failSurfacePlan(plan, capacity('No resident root bridge fits the replacement'))
-          else this.surfaceBridge = true
+          else if (!this.surfaceBridge) { this.surfaceBridge = true; this.notifySurface('bridge') }
         } else if (!plan.admission.retiring && this.gpuBytes + plan.admission.missingBytes <= this.maximumGpuBytes &&
+            this.gpuTextureBytes + plan.admission.missingTextures <= this.maximumTextureBytes &&
+            this.gpuBytes - this.gpuTextureBytes + plan.admission.missingBytes - plan.admission.missingTextures <= this.maximumGeometryBytes &&
             this.gpuEntries.size + plan.admission.missingCount <= this.maximumSurfaceEntries) return {kind: 'surface-admit', plan}
         // Unpinning queues retirement directly. Wait for that receipt; no
         // cache-wide scan or repeated retirement of an already queued row.
@@ -182,6 +209,7 @@ const surfaceMethods = {
     // Whole-cut credit is claimed before any producer runs. Metadata/pins are
     // installed cooperatively; cancellation refunds the uninstalled remainder.
     plan.state = 'admitting'; plan.uninstalledBytes = plan.admission.missingBytes
+    plan.uninstalledTextures = plan.admission.missingTextures; this.gpuTextureBytes += plan.uninstalledTextures
     this.gpuBytes += plan.uninstalledBytes; this.surfaceMetrics.peakGpuBytes = Math.max(this.surfaceMetrics.peakGpuBytes, this.gpuBytes)
     const pipeline = this; ++this.surfacePlanning
     plan.task = this.tasks.runBackground((function* () {
@@ -192,12 +220,14 @@ const surfaceMethods = {
             epoch: pipeline.surfaceEpoch, handle: null, payload: null, producer: null, workspace: 0, available: false, uploadPending: false}
           pipeline.gpuEntries.set(row.descriptor.identity, entry); ++pipeline.surfaceVersion
           plan.uninstalledBytes -= row.descriptor.bytes
+          if (row.descriptor.kind === 'texture') plan.uninstalledTextures -= row.descriptor.bytes
         } else if (!entry.available) entry.descriptor = row.descriptor
         entry.pins.add(plan); plan.held.add(entry)
         if (!entry.available) ++plan.pending
         yield
       }
-      plan.state = plan.pending ? 'preparing' : 'ready'
+      plan.state = 'preparing'
+      if (!plan.pending) pipeline.resolveDraws(plan)
       for (const entry of plan.held) {
         if (entry.state === 'queued' && entry.queueIndex < 0) pipeline.surfaceWork.add(entry)
         yield
@@ -254,6 +284,10 @@ const surfaceMethods = {
     const quote = this.checkedQuote(this.imageDecoder.maximumQuote(request.limits))
     return entry.descriptor.workspaceBytes + quote.workBytes + (needsRequest ? 2 * request.maxBytes : 0)
   },
+  geometryMetric(source, name) {
+    const entry = this.gpuEntries.get(key(source, name))
+    return entry && entry.metric
+  },
   surfacePrepared(entry, error, payload) {
     const plan = entry.preparingPlan
     entry.preparingPlan = null; --plan.activePreparations; --this.surfacePreparing; entry.producer = null
@@ -268,7 +302,13 @@ const surfaceMethods = {
         if (error) for (const owner of [...entry.pins]) this.failSurfacePlan(owner, error)
         this.dropSurfaceEntry(entry)
       }
-    } else { entry.payload = payload; entry.state = 'prepared'; this.surfaceUploads.add(entry) }
+    } else {
+      if (payload && payload.metric) {
+        entry.metric = payload.metric; this.surfaceMetricBytes += entry.metric.byteLength
+        this.surfaceWorkBytes -= entry.metric.byteLength; entry.workspace -= entry.metric.byteLength
+      }
+      entry.payload = payload; entry.state = 'prepared'; this.surfaceUploads.add(entry)
+    }
     this.wake(); this.finishDestroy()
   },
   uploadSurfaceBatch() {
@@ -295,7 +335,9 @@ const surfaceMethods = {
       const entry = entries[index]
       if (batch.accepted) {
         entry.handle = batch.handles[index]; entry.available = true
-        for (const plan of entry.pins) { --plan.pending; if (!plan.pending && plan.state === 'preparing') plan.state = 'ready' }
+        for (const plan of entry.pins) {
+          if (!--plan.pending && plan.state === 'preparing') this.resolveDraws(plan)
+        }
       } else for (const owner of [...entry.pins]) this.failSurfacePlan(owner, batch.error)
     }
     batch.completion.then(() => {
@@ -326,7 +368,9 @@ const surfaceMethods = {
     if (entry.queueIndex >= 0) (entry.state === 'prepared' ? this.surfaceUploads : entry.state === 'retireQueued' ? this.surfaceRetirements : this.surfaceWork).remove(entry)
     if (this.gpuEntries.get(entry.descriptor.identity) === entry) {
       this.gpuEntries.delete(entry.descriptor.identity); this.gpuBytes -= entry.descriptor.bytes; ++this.surfaceVersion
+      if (entry.descriptor.kind === 'texture') this.gpuTextureBytes -= entry.descriptor.bytes
     }
+    if (entry.metric) { this.surfaceMetricBytes -= entry.metric.byteLength; entry.metric = null }
     entry.state = 'released'
   },
   retireSurfaceEntry(entry) {
@@ -374,25 +418,59 @@ const surfaceMethods = {
       this.wake(); this.scheduleSurfacePoll()
     })
   },
+  resolveDraws(plan) {
+    if (plan.resolveTask || plan.state !== 'preparing') return
+    const pipeline = this
+    plan.resolved = []; plan.visible = []
+    ++this.surfacePlanning
+    plan.resolveTask = this.tasks.runBackground((function* () {
+      const resource = name => {
+        const entry = pipeline.gpuEntries.get(key(plan.spec.source, name))
+        if (!entry || !entry.available || !entry.pins.has(plan)) throw Error('Closed cut lost a required GPU resource')
+        return entry.handle
+      }
+      const bindings = values => Object.freeze(values.map(binding => Object.freeze({...binding, texture: resource(binding.texture)})))
+      for (const draw of plan.draws) {
+        const resolved = {...draw, positions: resource(draw.positions), uv: resource(draw.uv), cell: resource(draw.cell),
+          indices: resource(draw.indices), anchorOrigin: draw.origin, origin: new Float64Array(draw.origin),
+          bindings: bindings(draw.bindings), previous: draw.previous && bindings(draw.previous)}
+        if (pipeline.renderHAL.prepareDraw) pipeline.renderHAL.prepareDraw(resolved)
+        plan.resolved.push(resolved); yield
+      }
+    })())
+    plan.resolveTask.promise.then(() => {
+      if (plan.state === 'preparing') { plan.state = 'ready'; pipeline.notifySurface('ready') }
+    }, error => { if (plan.state !== 'cancelled') pipeline.failSurfacePlan(plan, error) }).finally(() => {
+      --pipeline.surfacePlanning; plan.resolveTask = null
+      pipeline.closeSurfacePlan(plan); pipeline.wake(); pipeline.finishDestroy()
+    })
+  },
   renderFrame(frame) {
     if (!this.renderHAL || this.destroyed || this.surfaceLost) return false
     this.renderHAL.poll()
-    const next = this.surfaceBridge ? this.rootCut : this.surfaceStage && this.surfaceStage.state === 'ready' ? this.surfaceStage : this.displayedCut
+    let next = this.surfaceBridge ? this.rootCut : this.surfaceStage && this.surfaceStage.state === 'ready' ? this.surfaceStage : this.displayedCut
+    if (next && next.spec.viewRestricted && next.spec.viewVersion !== frame.viewVersion) {
+      if (next === this.surfaceStage) this.cancelSurfacePlan(next)
+      next = this.displayedCut
+      if (next && next.spec.viewRestricted && next.spec.viewVersion !== frame.viewVersion) next = this.rootCut
+    }
     if (!next) return false
-    const draws = []
-    for (const draw of next.draws) {
+    const draws = next.visible
+    draws.length = 0
+    let mix = 1
+    if (next.spec.fade && Number.isFinite(frame.time)) {
+      if (next.fadeStart === undefined) next.fadeStart = frame.time
+      mix = Math.min(1, Math.max(0, (frame.time - next.fadeStart) / 150))
+    }
+    this.fading = mix < 1
+    for (const draw of next.resolved) {
       if (frame.visible && !frame.visible(draw)) continue
-      const resource = name => {
-        const entry = this.gpuEntries.get(key(next.spec.source, name))
-        if (!entry || !entry.available) throw Error('Closed cut lost a required GPU resource')
-        return entry.handle
-      }
-      draws.push({...draw, positions: resource(draw.positions), uv: resource(draw.uv), cell: resource(draw.cell), indices: resource(draw.indices),
-        origin: frame.eyeOrigin ? draw.origin.map((value, index) => value - frame.eyeOrigin[index]) : draw.origin,
-        bindings: draw.bindings.map(binding => ({...binding, texture: resource(binding.texture)})),
-        previous: draw.previous && draw.previous.map(binding => ({...binding, texture: resource(binding.texture)}))})
+      for (let axis = 0; axis < 3; ++axis) draw.origin[axis] = draw.anchorOrigin[axis] - (frame.eyeOrigin ? frame.eyeOrigin[axis] : 0)
+      if (next.spec.fade && draw.previous) draw.mix = mix
+      draws.push(draw)
     }
     if (!this.renderHAL.drawBatch({...frame, draws})) return false
+    this.lastDrawCount = draws.length
     if (next !== this.displayedCut) {
       const old = this.displayedCut, previousRoot = this.rootCut
       this.displayedCut = next; next.state = 'displayed'; ++this.surfaceMetrics.cutsPublished
@@ -414,8 +492,10 @@ const surfaceMethods = {
     plan.state = 'cancelled'; plan.reject(abortError())
     if (this.surfaceStage === plan) { this.surfaceStage = null; this.surfaceBridge = false }
     if (plan.task) plan.task.cancel()
+    if (plan.resolveTask) plan.resolveTask.cancel()
     if (plan.audit) plan.audit.cancel()
     if (plan.uninstalledBytes) { this.gpuBytes -= plan.uninstalledBytes; plan.uninstalledBytes = 0 }
+    if (plan.uninstalledTextures) { this.gpuTextureBytes -= plan.uninstalledTextures; plan.uninstalledTextures = 0 }
     // Unpin only this cut's references and yield between them. The custom
     // return() continues cleanup even if TaskRunner.destroy cancels it before
     // the first next(); a not-yet-started generator's finally would be skipped.
@@ -437,7 +517,7 @@ const surfaceMethods = {
     task.promise.then(() => finished(), finished)
   },
   closeSurfacePlan(plan) {
-    if (!plan.referenceCleanup || plan.activePreparations || plan.activePayloads || plan.task || plan.audit || plan.releaseCalled) return
+    if (!plan.referenceCleanup || plan.activePreparations || plan.activePayloads || plan.task || plan.resolveTask || plan.audit || plan.releaseCalled) return
     plan.releaseCalled = true; plan.state = 'closed'
     if (this.destroyed) this.flushSurfaceDestroy()
     ++this.surfaceClosures
@@ -466,9 +546,11 @@ const surfaceMethods = {
         if (!entry.uploadPending && !entry.producer) { this.releaseSurfaceWorkspace(entry); this.dropSurfaceEntry(entry) }
       }
     }
+    this.notifySurface(this.surfaceLost ? 'lost' : 'restored')
     this.wake(); this.finishDestroy()
   },
   destroySurfaces() {
+    this.surfaceListeners.clear()
     if (!this.renderHAL) return
     if (this.surfaceFrame !== null) { this.tasks.cancelFrame(this.surfaceFrame); this.surfaceFrame = null }
     this.displayedCut = this.rootCut = null
@@ -496,7 +578,8 @@ const surfaceMethods = {
     return true
   },
   surfaceStats() {
-    return {...this.surfaceMetrics, gpuBytes: this.gpuBytes, gpuEntries: this.gpuEntries.size, surfaceWorkBytes: this.surfaceWorkBytes,
+    return {...this.surfaceMetrics, gpuBytes: this.gpuBytes, gpuTextureBytes: this.gpuTextureBytes, gpuGeometryBytes: this.gpuBytes - this.gpuTextureBytes,
+      gpuEntries: this.gpuEntries.size, surfaceMetricBytes: this.surfaceMetricBytes, surfaceWorkBytes: this.surfaceWorkBytes,
       surfacePreparing: this.surfacePreparing, surfacePlanning: this.surfacePlanning, surfaceClosures: this.surfaceClosures,
       surfacePlans: this.surfacePlans.size,
       surfacePendingUploads: this.surfacePendingUploads, surfacePendingRetirements: this.surfacePendingRetirements,

@@ -17,6 +17,7 @@ BROWSER_PROFILE=
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/native_residency_test.js"
 python3 "${ROOT_DIR}/tests/web_sdk/canvas_presentation_evidence_test.py"
 python3 "${ROOT_DIR}/tests/web_sdk/navigation_evidence_test.py"
+python3 "${ROOT_DIR}/tests/benchmarks/lightweight/mercator_reprojection_test.py"
 python3 "${ROOT_DIR}/tests/web_sdk/memory_replay_evidence_test.py"
 python3 "${ROOT_DIR}/tests/web_sdk/texture_footprint_evidence_test.py"
 "${WEB_SDK_NODE_BIN:-node}" "${ROOT_DIR}/tests/web_sdk/cdp_connection_test.js"
@@ -188,7 +189,6 @@ python3 "${ROOT_DIR}/scripts/check_web_sdk_evidence.py" \
 cleanup
 SERVER_PID=
 BROWSER_PROFILE=
-printf 'Web SDK verification passed; all test resources stopped.\n'
 
 # Private migration pipeline: real image decoding/upload evidence, separate
 # from the unchanged production ABI/runtime scenarios above.
@@ -211,3 +211,31 @@ WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_FRAME_PIPELINE=1 LIGHTWEIGHT_TE
 WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_CORE_WORKER=1 \
   LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_live_core" \
   bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
+
+WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_NAVIGATION=1 LIGHTWEIGHT_TEST_TIMEOUT=180 \
+  LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_navigation" \
+  bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
+
+WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_PUBLIC_VIEWER=1 LIGHTWEIGHT_TEST_TIMEOUT=240 \
+  LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_viewer" \
+  bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
+
+WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_FULL_REPLAY="${OUTPUT_DIR}/lightweight_frame_replay.json" LIGHTWEIGHT_TEST_TIMEOUT=480 \
+  LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_full_navigation" \
+  bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
+
+python3 -B - "${OUTPUT_DIR}" <<'PYTHON'
+import json, pathlib, sys
+folder = pathlib.Path(sys.argv[1])
+summary = folder / 'summary.json'
+data = json.loads(summary.read_text())
+cases = {}
+for name in ['lightweight_images','lightweight_frame_pipeline','lightweight_live_core','lightweight_navigation','lightweight_viewer','lightweight_full_navigation']:
+    report = json.loads((folder / name / 'report.json').read_text())
+    if report['status'] != 'passed' or not report['cleanup'] or not report['processCleanup']['browserStopped']:
+        raise ValueError('Incomplete browser evidence in ' + name)
+    cases[name] = {'cases': len(report['cases']), 'release': report.get('release')}
+data['lightweight'] = cases
+summary.write_text(json.dumps(data, indent=2) + '\n')
+PYTHON
+printf 'Web SDK verification passed; all test resources stopped.\n'

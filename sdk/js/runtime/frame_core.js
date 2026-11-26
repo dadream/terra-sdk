@@ -106,6 +106,7 @@ const coreMethods = {
         if (lease.status === 200) return {...owned.row.record, data: lease.data}
         if (owned.row.record.kind === 2 && lease.status === 404 && isMissingTerrainRecord(lease.data))
           return {...owned.row.record, status: 1} // A local missing detail never terminates descendants.
+        if (entry.request.height) return {...owned.row.record, status: 2}
         throw Object.assign(Error('Terrain record returned HTTP ' + lease.status), {code: 'terrain_http', status: lease.status})
       })
       const request = {...entry.request, records}, quote = this.core.exchangeQuote(request)

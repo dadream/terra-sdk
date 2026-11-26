@@ -239,6 +239,17 @@ export interface TerrainRequestTask {
 
 export interface ViewerCreateOptions {
   canvas: unknown
+  /** Lightweight quality and managed-memory preset, selected once at creation. */
+  profile?: 'mini' | 'mobile' | 'desktop'
+  /** Browser URLs are resolved relative to the document. A null workerUrl selects Direct. */
+  wasmUrl?: string
+  workerUrl?: string | null
+  /** Package-root Wasm path used by WXWebAssembly. */
+  wasmPath?: string
+  verticalFovRadians?: number
+  terrainPixelError?: number
+  imageryPixelError?: number
+  planarLevel?: number
   mode: ViewerMode
   dataset?: object
   manifest?: object
@@ -259,7 +270,9 @@ export interface ViewerCreateOptions {
    * workspace scales with this count, but each allocation still requires
    * admission inside maximumResourceBytes. Does not change GPU upload timing. */
   maximumTextureRequests?: number
-  /** Shared managed-payload limit in bytes; a positive safe integer. Defaults
+  /** Shared managed-payload limit in bytes. The lightweight runtime caps its
+   * selected profile at this value and requires room for initial Wasm and framebuffers.
+   * The reference ABI 49 runtime defaults
    * to 768 MiB for every initial viewport. Fixed at creation;
    * resizing and cache share changes do not enlarge it. Not a process/GPU-driver
    * memory ceiling. Enabled globe terrain navigation reserves one reusable
@@ -272,7 +285,8 @@ export interface ViewerCreateOptions {
    * replacement overlap also requires global admission. Lowering the target
    * share never refunds displayed images before their replacement receipts. */
   maximumImageryBytes?: number
-  /** Positive safe integer limit for selected terrain positions and unique UV
+  /** The lightweight runtime applies this ceiling to resident terrain geometry.
+   * The reference ABI 49 runtime limits selected terrain positions and unique UV
    * layouts. Defaults to 64 MiB for every initial viewport;
    * at most 2147483647 bytes. Must hold the manifest's root coverage. Fixed at
    * creation. Also sets the native decoded-record ceiling; the height and
@@ -465,7 +479,7 @@ export class TerraViewer {
   }
   readonly debug: {
     /** Synchronous per-frame WebGL validation is diagnostic-only; default false. */
-    setRendering(options: {textureState?: boolean; webglErrors?: boolean}): void
+    setRendering(options: {mode?: 'height' | 'texture'; textureState?: boolean; webglErrors?: boolean}): void
   }
   readonly camera: CameraApi
   readonly interaction: InteractionApi
@@ -502,7 +516,8 @@ export class TerraViewer {
   resize(viewport: ViewerCreateOptions['viewport']): void
   pause(): void
   resume(): void
-  destroy(): void
+  retryFailed(): void
+  destroy(): void | Promise<void>
 }
 
 export interface ImagerySourceOptions {
