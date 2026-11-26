@@ -194,6 +194,12 @@ set +e
     "${WASM_IMAGE}" node tests/js/task_runner_test.js
 
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/transport_hal_test.js
+
+  docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+    "${WASM_IMAGE}" node tests/js/frame_pipeline_test.js
+
+  docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node tests/js/region_compaction_test.js
 
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \

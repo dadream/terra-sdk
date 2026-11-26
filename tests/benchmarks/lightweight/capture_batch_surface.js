@@ -6,6 +6,9 @@ const assert = require('assert'), fs = require('fs'), path = require('path'), cr
 const {performance} = require('perf_hooks')
 const {Worker, isMainThread, parentPort, workerData} = require('worker_threads')
 const {instantiate} = require('../../../adapters/wasm/lightweight/terra_abi')
+const {TaskRunner} = require('../../../sdk/js/runtime/task_runner')
+const {FramePipeline} = require('../../../sdk/js/runtime/frame_pipeline')
+const {maximumEncodedRecordBytes} = require('../../../sdk/js/terrain/terrain_record')
 const {Records} = require('../headless_scheduling/records')
 const root = path.resolve(__dirname, '../../..')
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
@@ -26,6 +29,33 @@ async function run(wasmPath, baselinePath, options = {}) {
   assert(!options.upstream || controller.signal, 'Online capture needs AbortController support')
   const deadline = options.upstream ? setTimeout(() => controller.abort(), 180000) : null
   let core, report
+  const tasks = new TaskRunner({nowMs: () => performance.now(),
+    setTimer: (callback, delay) => setTimeout(callback, delay), clearTimer: handle => clearTimeout(handle),
+    scheduleFrame: callback => setTimeout(callback, 16), cancelFrame: handle => clearTimeout(handle)})
+  const pipeline = new FramePipeline({tasks, maximumConcurrentRequests: 4, maximumInputBytes: 512 * 1024,
+    transport: {fetch(url) {
+      const key = url.slice('/records/'.length)
+      return {supportsPhysicalAbort: false, abort: () => false, promise: Promise.resolve().then(async () => {
+        let input = records.get(key), bytes
+        if (input) bytes = payload.subarray(input.offset, input.offset + input.bytes)
+        else if (acquired) {
+          assert(acquired.network.requests < 512, 'Bounded supplemental capture request limit reached')
+          const parts = key.split('/').map(Number)
+          await acquired.serve({type: 'request', kind: parts[0], key: parts}, controller.signal)
+          input = acquired.records.get(key)
+          if (input.status === 200) bytes = fs.readFileSync(input.file).subarray(input.offset, input.offset + input.bytes)
+        }
+        assert(input, 'Uncaptured terrain key: ' + key)
+        if (bytes) assert.strictEqual(sha(bytes), input.sha256)
+        if (input.status === 404) {
+          assert.strictEqual(Number(key.split('/')[0]), 2)
+          if (bytes) assert.strictEqual(JSON.parse(bytes.toString('utf8')).error.code, 'patch_not_found')
+          else bytes = Buffer.from('{"error":{"code":"patch_not_found"}}')
+        } else assert.strictEqual(input.status, 200)
+        return {status: input.status, headers: {}, data: bytes}
+      })}
+    }}})
+  const source = pipeline.createSource('captured-terrain:' + catalogue.sha256)
   const metrics = {step: [], requests: [], submit: [], capture: [], sample: []}
   const timed = (type, operation) => {
     const start = performance.now(); const result = operation(); metrics[type].push(performance.now() - start); return result
@@ -45,30 +75,26 @@ async function run(wasmPath, baselinePath, options = {}) {
     // Deliberately reverse discovery order to exercise parent-height waiting.
     const missing = [...rows.values()].reverse()
     for (let first = 0; first < missing.length; first += 2) {
-      const inputs = []
-      for (const row of missing.slice(first, first + 2)) {
-        const key = [row.kind, ...row.id].join('/'); let input = records.get(key), bytes
-        if (input) bytes = payload.subarray(input.offset, input.offset + input.bytes)
-        else if (acquired) {
-          assert(acquired.network.requests < 512, 'Bounded supplemental capture request limit reached')
-          await acquired.serve({type: 'request', kind: row.kind, key: [row.kind, ...row.id]}, controller.signal)
-          input = acquired.records.get(key)
-          if (input.status === 200) bytes = fs.readFileSync(input.file).subarray(input.offset, input.offset + input.bytes)
-        }
-        assert(input, 'Uncaptured terrain key: ' + key + ' at level ' + row.level)
-        ++requestCount
-        if (bytes) assert.strictEqual(sha(bytes), input.sha256)
-        if (input.status === 404) {
-          assert.strictEqual(row.kind, 2)
-          if (bytes) assert.strictEqual(JSON.parse(bytes.toString('utf8')).error.code, 'patch_not_found')
-          ++noData
-          inputs.push({...row, status: 1}) // Local absence only: no inferred termination.
-        } else {
-          assert.strictEqual(input.status, 200)
-          inputs.push({...row, status: 0, data: bytes})
-        }
+      const inputs = [], leases = [], pending = missing.slice(first, first + 2).map(row => {
+        const key = [row.kind, ...row.id].join('/')
+        return {row, handle: pipeline.request({source, key, url: '/records/' + key,
+          maxBytes: maximumEncodedRecordBytes(64, row.kind), priority: row.priority})}
+      })
+      try {
+        await Promise.all(pending.map(async ({row, handle}) => {
+          const lease = await handle.promise; leases.push(lease); ++requestCount
+          if (lease.status === 404) {
+            assert.strictEqual(JSON.parse(Buffer.from(lease.data).toString('utf8')).error.code, 'patch_not_found')
+            ++noData; inputs.push({...row, status: 1}) // Local absence only: no inherited termination.
+          } else {
+            assert.strictEqual(lease.status, 200); inputs.push({...row, status: 0, data: lease.data})
+          }
+        }))
+        assert.deepStrictEqual(timed('submit', () => core.submitRecords(inputs)), inputs.map(() => 0))
+      } finally {
+        for (const lease of leases) lease.release({cache: false})
+        for (const {handle} of pending) handle.cancel()
       }
-      assert.deepStrictEqual(timed('submit', () => core.submitRecords(inputs)), inputs.map(() => 0))
     }
     return {batch, missing: missing.length}
   }
@@ -162,12 +188,14 @@ async function run(wasmPath, baselinePath, options = {}) {
       terrainSha256: catalogue.sha256, baselineWasmSha256: baseline.wasmSha256,
       baselineGeometrySha256: baseline.geometrySha256, driverSha256: sha(fs.readFileSync(__filename)),
       runtime: {node: process.versions.node, v8: process.versions.v8, platform: process.platform, arch: process.arch},
-      budget: options.budget || {}, inheritedNoData: false, geometryEqual: true, cuts, componentMilliseconds: summary}
+      budget: options.budget || {}, inheritedNoData: false, geometryEqual: true, cuts, componentMilliseconds: summary,
+      inputPipeline: pipeline.stats(), taskRunner: tasks.stats()}
     return report
   } finally {
     if (core) core.destroy()
     if (deadline) clearTimeout(deadline)
     controller.abort()
+    const drained = pipeline.destroy()
     if (acquired) {
       await acquired.close()
       const pack = acquired.save()
@@ -175,6 +203,11 @@ async function run(wasmPath, baselinePath, options = {}) {
       if (report) report.acquisition = cleanup
       fs.writeFileSync(path.join(options.directory, 'cleanup-' + (options.runId || 'direct') + '.json'), JSON.stringify(cleanup) + '\n')
     }
+    await drained
+    const cleanup = {pipeline: pipeline.stats(), tasks: tasks.stats()}
+    for (const field of ['physicalInFlight', 'queued', 'entries', 'logicalDemand', 'inputBytes']) assert.strictEqual(cleanup.pipeline[field], 0)
+    assert.strictEqual(cleanup.tasks.pendingTasks, 0); assert.strictEqual(cleanup.tasks.pendingFrames, 0)
+    if (report) report.pipelineCleanup = cleanup
   }
 }
 

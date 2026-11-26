@@ -30,7 +30,7 @@
 |---|---|---|---|
 | Phase 0 | B0 原交付/清洁重建指纹、B1 wheel/HUD 修复、固定路线/数据/质量、Wasm 体积分解 | 可复现报告、版本指纹、B0/B1 对照、实际 symbol/section 字节 | 基线与 B1 已验证、提交并本地部署 |
 | Phase 1 | 真实 WebGL1/2 单 Pass 覆盖、双闭合切面原子交接、多原因 Pin、预算进展与迟到复用原型 | 深层/非模板 UV/MSAA/深度像素、同画质 CPU/GPU、低预算交接、失败/取消/context loss/销毁 | 真实切面功能与组件成本已验证；生产集成门禁仍待完成 |
-| Phase 2 | 增量 LOD 与约 20 个批量 ABI、四 HAL、单一 FramePipeline、安全近地摘要、原子暂存 | Native/Direct/Worker 契约，Layer 0/1/2，编译零警告，baseline/release/Web 全门禁，移除被替换生产实现 | 增量基础与隔离批量核心通过专项验证；生产 ABI/管线尚未替换 |
+| Phase 2 | 增量 LOD 与约 20 个批量 ABI、四 HAL、单一 FramePipeline、安全近地摘要、原子暂存 | Native/Direct/Worker 契约，Layer 0/1/2，编译零警告，baseline/release/Web 全门禁，移除被替换生产实现 | 隔离批量核心、TaskRunner、传输 HAL 与管线输入生命周期通过专项验证；生产 ABI/管线尚未替换 |
 | Phase 3 | 公共 API Web/H5/小程序 Demo，S1–S6、分档标定、法线/大气/星空/3857 | 浏览器全场景、实际 WX/Android/iOS 遥测、文档/版本/产物一致、提交与本地服务有界验收 | 未开始 |
 
 Layer 1 的虚拟时钟只证明顺序与资源不变量。Input-to-Submit 不冒充实际上屏延迟。逐像素覆盖和边界检查不被 SSIM 替代；质量不足、硬件能力不足及未测试必须单独记录，不能计为通过。
@@ -122,3 +122,35 @@ Layer 1 的虚拟时钟只证明顺序与资源不变量。Input-to-Submit 不�
 本轮完整 `verify_baseline.sh` 与 `verify_sdk_release.sh` 均通过，记录分别为 `lightweight_batch_baseline_20261126.log`、`lightweight_batch_release_20261126.log`，编译零警告。真实浏览器汇总 `lightweight_batch_web_sdk_20261126/summary.json` 为 `passed=true`；测试浏览器容器、18765 HTTP 服务与专用 Xvfb 已停止。20 个输入文件的受检指纹保存在 `lightweight_batch_inputs_20261126.json`，代码在门禁期间未变；本实施记录仅在门禁后补充结果。
 
 本阶段提交、18766 本地服务重建和静态内容核验使用 `viewer_verify_output/workstation_web/deployment/batch-20261126.json` 记录。生产依赖图不含隔离 ABI 50，原生产 Wasm 仍为 512344 B、SHA-256 `a74b0569c998a589ce52f2ecffa4bdf05faf2a7598ccf7acd3a32511ad410c26`；不得把本轮真实浏览器回归说成新 FramePipeline 的验收。整体目标保持未完成，影像分辨率驱动的空间细分下限、原始 DEM 采样间距、安全查询和生产管线仍需实施。
+
+## Phase 2：传输 HAL 与管线输入生命周期
+
+新增的浏览器、小程序 REST 和 CloudBase 传输工厂统一返回 `{promise, abort, supportsPhysicalAbort}`。浏览器按响应头和流式读取双重限制输入，超限后等待取消流完成；超时只发出物理中断请求，不与底层 Promise 竞争提前结算。`wx.request` 以 `complete` 为结算边界，`success/fail` 只记录结果；注册响应头回调、解除回调或 `abort()` 抛错均不能制造完成凭证。
+
+CloudBase 在发出前可以取消；发出后保留原 Promise 和有效迟到数据，由管线决定内容是否仍可复用。此处使用的接口依据为微信官方 [`WxCloud.callContainer` 类型声明](https://github.com/wechat-miniprogram/api-typings/blob/master/types/wx/lib.wx.cloud.d.ts)：Promise 重载不返回 `RequestTask`。这不是对所有未来基础库能力的推断；本轮没有调用在线 CloudBase，也没有声称通过真机验证。
+
+`sdk/js/runtime/frame_pipeline.js` 实现新管线的输入所有权，暂未进入生产依赖图，尚不包含几何双槽、GPU 退役或图像解码。其当前契约为：
+
+- `createSource(identity)` 返回独立源令牌；同名重建也产生新身份。内容键包含调用方的数据版本，源内同键必须使用一致 URL、响应额度、超时和请求头。切面变化不参与网络内容身份，旧源结果在入口丢弃，同源无需求的有效迟到结果可进入有界缓存。
+- `request()` 返回逻辑消费者的 Promise、`cancel()` 和等待共享内容生产项最终结算的 `done`（包括需求恢复后的重试，不是单次请求的计时凭证）。未发出的排队项立即从索引堆删除；最后一个消费者取消已发请求时调用中断，物理请求数和工作区额度只在 HAL Promise 结算后归还。中断排空期间需求重新出现时共用该生产者；若其最终失败，新需求等待结算后再发出替代请求。
+- 返回值是只读输入租约，`release()` 或消费者取消后不再允许使用其字节；`release({cache:false})` 用于已复制进 Wasm 或判定不可缓存的内容。多个消费者共享同一输入，某一个取消不会释放其他消费者的引用。未被租用的成功 HTTP 响应按 LRU 回收，HTTP 错误不成为长期缓存命中。
+- 入队、取消和改优先级使用索引堆；后台每个步骤仅启动一个请求或回收一个缓存项，等待物理完成时不设置轮询计时器。输入条目、消费者和源令牌均有数量上限。`destroy()` 取消逻辑需求、关闭帧/后台任务，直到所有底层请求结算才完成。
+
+输入预算覆盖受管响应工作区和保留载荷。每个在途请求预留 `2 × maxBytes`，容纳浏览器收集缓冲和最终精确长度拷贝的重叠；归还后仅保留实际返回字节。小程序/浏览器原生网络分配、字符串和引擎 GC 保留的页、宿主对象元数据不是本计数的物理设备总内存。不得将受管引用释放解释为宿主立即归还物理页；整 SDK 容量仍须与解码、Wasm、GPU 和退役账目联合标定。
+
+专项证据：
+
+- `tests/js/transport_hal_test.js`：UTF-8（含代理对与非法代理）、跨 realm ArrayBuffer、子视图不保留大底层缓冲、流取消完成、超时、原生方法接收者、响应头监听异常、小程序 `complete` 与 CloudBase 迟到复用。
+- `tests/js/frame_pipeline_test.js`：确定性优先级/取消/改优先级、不可中断槽位封顶、租约和字节准入、换源 ABA、中断后新需求、同步异常、原生 `fail/success` 早于 `complete`，以及 destroy 物理排空。随机但固定种子的 4000 次堆操作以独立排序结果校验。
+- 上述两项及 `task_runner_test.js` 在宿主和仓库 Wasm 镜像 Node 12 均通过，容器输出为 `lightweight_pipeline_contract_20261126_2.log`。最初未提权 Docker 调用因 socket 权限被拒，未执行测试，不计通过。
+- `lightweight_pipeline_replay_20261126.json`：真实 ABI 50 Direct/Worker 回放均通过，新管线各完成 494 个记录输入，峰值物理并发 2、受管输入额度峰值 286784 B；79/110/450 个根覆盖与可见 draw 的几何、UV、origin 和锚点仍逐字节一致。销毁后请求、任务、帧、条目、消费者和受管输入字节全部为 0，Worker 已退出。该离线数据管线回放不是浏览器渲染或真机性能验收。
+
+后续仍需将 ImageDecodeHAL、RenderHAL、完整切面准入与交接接入同一所有者，再切换生产入口；本轮输入生命周期通过不表示 Phase 2 完成。
+
+本阶段两轮完整基础/发布门禁通过，最终完整记录为 `lightweight_pipeline_baseline_20261126_2.log`、`lightweight_pipeline_release_20261126_2.log`，编译日志零 `warning:`，真实浏览器 `lightweight_pipeline_web_sdk_20261126_2/summary.json` 为 `passed=true`。专用 Xvfb、浏览器和测试 HTTP 服务已停止，浏览器 profile 已移除。第二轮已包含迟到 HTTP 错误不计入“复用”的统计修正。
+
+第二轮完整门禁冻结后，补充的分配失败测试暴露了浏览器接收缓冲分配异常可能遗漏流取消的问题，失败日志保留在 `lightweight_pipeline_allocation_regression_20261126.log`。最终将响应头、读取器、缓冲分配和读取过程统一置于流清理边界内；分配失败、头处理失败均先等待流取消再结算。该修复涉及 `adapters/browser/transport.js` 和 `tests/js/transport_hal_test.js` 两个文件，已在宿主及仓库 Node 12 重新通过全部传输、管线、TaskRunner 契约，另验证独立浏览器 bundle 的组装及 Node VM 求值，见 `lightweight_pipeline_contract_20261126_3.log`。VM 求值不等同于真实浏览器传输验证。
+
+没有把最后这项专项复测称为第三轮完整门禁。`lightweight_pipeline_validation_coverage_20261126.json` 比对完整门禁输入 `_2.json` 与最终代码输入 `_3.json`，确认仅上述两个文件发生变化，且它们均不在 Browser、Worker 或 Mini Program 生产依赖图中，C++/Wasm 编译输入不变；本实施记录在验证后追加结果。此验收由完整门禁和清理修复的专项复测共同覆盖，生产真实浏览器回归仍不代表新 HAL/FramePipeline 已切换上线。
+
+生产 Wasm 继续为 512344 B，隔离 ABI 50 Wasm 为 91501 B，SHA-256 分别保持 `a74b0569c998a589ce52f2ecffa4bdf05faf2a7598ccf7acd3a32511ad410c26` 与 `562f17ed36043ecc287d06b0e0e0be3a6572d12a6017c8e02e59e0a76d7f8673`。提交与 18766 本地服务核验由 `viewer_verify_output/workstation_web/deployment/pipeline-20261126.json` 记录。
