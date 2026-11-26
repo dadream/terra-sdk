@@ -111,6 +111,10 @@ set +e
       node viewer_verify_output/lod_stream_contract/build/lod_stream_contract.js
     '
 
+  # Isolated migration core: Native/Wasm bytes, actual old/new terrain geometry,
+  # and Direct/Worker parity. No network or second production ABI is staged.
+  bash "${ROOT_DIR}/scripts/verify_lightweight_core.sh"
+
   # Exercise the actual persistent C++ work on Wasm32 via private test exports.
   # This executable stays in the data-disk test mount, outside SDK packages.
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \

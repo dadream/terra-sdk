@@ -1,0 +1,354 @@
+#include <terra/frame/terrain_storage.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <set>
+#include <utility>
+
+namespace terra {
+namespace frame {
+namespace {
+using key_type = std::pair<std::size_t, core::grid_point>;
+key_type key_of(const lod_detail_key& key) { return {key.level, key.id}; }
+std::size_t child_fragment(const core::grid_diamond& child, const core::grid_point& parent) {
+  return child.corner(1U) == parent ? 0U : 1U;
+}
+bool valid_side(const core::grid_diamond& diamond, std::size_t fragment) {
+  const auto& point = diamond.corner(2U * fragment + 1U);
+  return std::all_of(point.begin(), point.end(), [](core::grid_value value) {
+    return value >= core::grid_coordinate_min && value <= core::grid_coordinate_max;
+  });
+}
+terrain_storage_status convert(codec::hierarchy_status status) {
+  return status == codec::hierarchy_status::ok ? terrain_storage_status::ok :
+      status == codec::hierarchy_status::resource_limit ? terrain_storage_status::capacity : terrain_storage_status::invalid_record;
+}
+}  // namespace
+
+struct terrain_storage::implementation {
+  struct node {
+    core::grid_diamond diamond;
+    record_storage::handle root, detail;
+    height_storage::handle samples;
+    bool confirmed_no_data = false, declared_terminal = false, inherited_no_data = false;
+    bool detail_received = false;
+    std::array<std::uint64_t, 2U> revisions{{0U, 0U}}, refined_revisions{{0U, 0U}};
+    std::array<std::uint64_t, 4U> children{{0U, 0U, 0U, 0U}};
+    std::array<std::uint32_t, 2U> data_levels{{0U, 0U}};
+    std::array<std::uint32_t, 2U> refined_data_levels{{0U, 0U}};
+    std::array<double, 2U> minimum{{0.0, 0.0}}, maximum{{0.0, 0.0}};
+    std::uint8_t refined_mask = 0U;
+    bool no_data() const { return confirmed_no_data || inherited_no_data; }
+    bool terminal() const { return declared_terminal || inherited_no_data; }
+    bool has_fragment(std::size_t f) const { return samples && samples->has_fragment(f); }
+  };
+  std::uint32_t dimension;
+  double height_scale;
+  terrain_storage_limits limits;
+  record_storage records;
+  height_storage heights;
+  record_storage::handle zero;
+  std::map<key_type, node> nodes;
+  std::set<key_type> changes;
+  std::uint64_t revision = 0U;
+  bool valid = false;
+
+  implementation(std::uint32_t n, double scale, const terrain_storage_limits& capacity)
+      : dimension(n), height_scale(scale), limits(capacity),
+        records(capacity.maximum_record_bytes), heights(capacity.maximum_height_bytes) {
+    if (!n || n > codec::maximum_cbdam_patch_dimension || (n & (n - 1U)) ||
+        !std::isfinite(scale) || scale <= 0.0 || scale > std::numeric_limits<double>::max() / 2147483648.0 ||
+        capacity.maximum_nodes < 8U || capacity.maximum_nodes > std::numeric_limits<std::size_t>::max() / 2U ||
+        capacity.maximum_record_bytes < std::size_t(n + 1U) * (n + 1U) * sizeof(std::int32_t) ||
+        capacity.maximum_height_bytes < 16U * height_storage::fragment_bytes(n)) return;
+    for (const auto& root : core::cylindrical_roots()) nodes[{0U, root.id()}].diamond = root;
+    valid = true;
+  }
+
+  bool admit_changes(const key_type* keys, std::size_t count) const {
+    std::size_t added = 0U;
+    for (std::size_t i = 0U; i < count; ++i) {
+      bool duplicate = changes.count(keys[i]) != 0U;
+      for (std::size_t j = 0U; j < i; ++j) duplicate = duplicate || keys[j] == keys[i];
+      if (!duplicate) ++added;
+    }
+    return added <= 2U * limits.maximum_nodes - changes.size();
+  }
+
+  bool detail_ready(const key_type& key, const node& value) const {
+    if (!value.samples || !value.refined_mask || value.refined_mask != value.samples->value().fragment_mask ||
+        value.refined_revisions != value.revisions || value.refined_data_levels != value.data_levels) return false;
+    for (std::size_t f = 0U; f < 2U; ++f)
+      if (valid_side(value.diamond, f) && !value.has_fragment(f)) return false;
+    for (std::size_t f = 0U; f < 2U; ++f) if (value.has_fragment(f)) {
+      for (std::size_t c = 0U; c < 2U; ++c) {
+        const auto child = value.diamond.cylindrical_child_diamond(f, c);
+        const auto found = nodes.find({key.first + 1U, child.id()});
+        const auto side = child_fragment(child, key.second);
+        if (found == nodes.end() || !found->second.has_fragment(side) ||
+            found->second.revisions[side] != value.children[2U * f + c]) return false;
+      }
+    }
+    return true;
+  }
+
+  void measure(const key_type& key, node& value, std::size_t fragment) {
+    double minimum = std::numeric_limits<double>::infinity(), maximum = -minimum;
+    for (auto sample : value.samples->value().fragments[fragment].values) {
+      const double metres = sample * height_scale;
+      minimum = std::min(minimum, metres); maximum = std::max(maximum, metres);
+    }
+    value.minimum[fragment] = minimum; value.maximum[fragment] = maximum;
+    value.revisions[fragment] = ++revision;
+    changes.insert(key);
+  }
+
+  void inherit_absence(const key_type& key, node& value) {
+    if (key.first == 0U) return;
+    bool absent = true;
+    for (std::size_t f = 0U; f < 2U; ++f) if (valid_side(value.diamond, f)) {
+      const auto parent = nodes.find({key.first - 1U, value.diamond.parent_id(f)});
+      absent = absent && parent != nodes.end() && parent->second.terminal();
+    }
+    // Immutable source content: a proved absence survives cache eviction of
+    // its parents. A dataset/content change requires a new storage instance.
+    value.inherited_no_data = value.inherited_no_data || (absent && !value.detail_received);
+  }
+};
+
+terrain_storage::terrain_storage(std::uint32_t dimension, double scale, const terrain_storage_limits& limits)
+    : implementation_(new implementation(dimension, scale, limits)) {}
+terrain_storage::~terrain_storage() = default;
+bool terrain_storage::configured() const { return implementation_->valid; }
+
+terrain_storage_status terrain_storage::observe(const lod_patch& patch) {
+  auto& state = *implementation_;
+  if (!state.valid || patch.level > 40U) return terrain_storage_status::invalid_argument;
+  const core::grid_diamond diamond(patch.corners[0U], patch.corners[1U], patch.corners[2U], patch.corners[3U]);
+  if (!diamond.is_valid() || diamond.id() != patch.id) return terrain_storage_status::invalid_argument;
+  const key_type key(patch.level, patch.id);
+  const auto found = state.nodes.find(key);
+  if (found != state.nodes.end()) {
+    for (std::size_t c = 0U; c < 4U; ++c)
+      if (found->second.diamond.corner(c) != diamond.corner(c)) return terrain_storage_status::invalid_argument;
+    return terrain_storage_status::ok;
+  }
+  if (!patch.level) return terrain_storage_status::invalid_argument;
+  if (state.nodes.size() == state.limits.maximum_nodes) return terrain_storage_status::capacity;
+  auto& entry = state.nodes[key]; entry.diamond = diamond;
+  state.inherit_absence(key, entry);
+  return terrain_storage_status::ok;
+}
+
+terrain_storage_status terrain_storage::submit(lod_record_kind kind, const lod_detail_key& key,
+                                               const std::uint8_t* data, std::size_t bytes) {
+  auto& state = *implementation_;
+  const auto found = state.nodes.find(key_of(key));
+  if (!state.valid || found == state.nodes.end() ||
+      (kind != lod_record_kind::root && kind != lod_record_kind::detail) ||
+      (kind == lod_record_kind::root && key.level != 0U)) return terrain_storage_status::invalid_argument;
+  auto& entry = found->second;
+  if (kind == lod_record_kind::detail && entry.no_data()) return terrain_storage_status::invalid_record;
+  auto& record = kind == lod_record_kind::root ? entry.root : entry.detail;
+  const auto n = state.dimension + (kind == lod_record_kind::root ? 1U : 0U);
+  const auto result = record ? codec::verify_cbdam_height_record_patch(data, bytes, n)
+                             : state.records.decode(data, bytes, n, record);
+  if (kind == lod_record_kind::detail && result == codec::decode_status::ok) entry.detail_received = true;
+  return result == codec::decode_status::ok ? terrain_storage_status::ok :
+      result == codec::decode_status::resource_limit ? terrain_storage_status::capacity : terrain_storage_status::invalid_record;
+}
+
+terrain_storage_status terrain_storage::confirm_no_data(const lod_detail_key& key, bool descendant_termination) {
+  auto& state = *implementation_;
+  const auto found = state.nodes.find(key_of(key));
+  if (!state.valid || found == state.nodes.end()) return terrain_storage_status::invalid_argument;
+  if (found->second.detail_received) return terrain_storage_status::invalid_record;
+  if (descendant_termination) {
+    for (std::size_t f = 0U; f < 2U; ++f) for (std::size_t c = 0U; c < 2U; ++c) {
+      const auto child = found->second.diamond.cylindrical_child_diamond(f, c);
+      const auto child_node = state.nodes.find({key.level + 1U, child.id()});
+      if (child_node == state.nodes.end() || !child_node->second.detail_received) continue;
+      bool would_terminate = true;
+      for (std::size_t side = 0U; side < 2U; ++side) if (valid_side(child, side)) {
+        const auto parent_id = child.parent_id(side);
+        const auto other = state.nodes.find({key.level, parent_id});
+        would_terminate = would_terminate && (parent_id == key.id || (other != state.nodes.end() && other->second.terminal()));
+      }
+      if (would_terminate) return terrain_storage_status::invalid_record;
+    }
+  }
+  found->second.confirmed_no_data = true;
+  found->second.declared_terminal = found->second.declared_terminal || descendant_termination;
+  // A child observed before the second parent's confirmation may now have a
+  // complete absence proof. This visits exactly the current parent's children.
+  for (std::size_t f = 0U; f < 2U; ++f) for (std::size_t c = 0U; c < 2U; ++c) {
+    const auto child = found->second.diamond.cylindrical_child_diamond(f, c);
+    const key_type child_key(key.level + 1U, child.id());
+    const auto child_node = state.nodes.find(child_key);
+    if (child_node != state.nodes.end()) state.inherit_absence(child_key, child_node->second);
+  }
+  return terrain_storage_status::ok;
+}
+
+bool terrain_storage::has_input(lod_record_kind kind, const lod_detail_key& key) const {
+  const auto& state = *implementation_;
+  const auto found = state.nodes.find(key_of(key));
+  if (!state.valid || found == state.nodes.end()) return false;
+  const auto& entry = found->second;
+  if (kind == lod_record_kind::root) return key.level == 0U && (entry.root || entry.samples);
+  return kind == lod_record_kind::detail && (entry.detail || entry.no_data() || state.detail_ready(found->first, entry));
+}
+
+bool terrain_storage::ready(lod_record_kind kind, const lod_detail_key& key) const {
+  const auto& state = *implementation_;
+  const auto found = state.nodes.find(key_of(key));
+  if (!state.valid || found == state.nodes.end()) return false;
+  if (kind == lod_record_kind::root) return !key.level && bool(found->second.samples);
+  return kind == lod_record_kind::detail && state.detail_ready(found->first, found->second);
+}
+
+terrain_storage_status terrain_storage::reconstruct(lod_record_kind kind, const lod_detail_key& key, bool& built) {
+  built = false;
+  auto& state = *implementation_;
+  const auto found = state.nodes.find(key_of(key));
+  if (!state.valid || found == state.nodes.end() ||
+      (kind != lod_record_kind::root && kind != lod_record_kind::detail) ||
+      (kind == lod_record_kind::root && key.level != 0U)) return terrain_storage_status::invalid_argument;
+  auto& parent = found->second;
+  if (kind == lod_record_kind::root) {
+    if (parent.samples) return terrain_storage_status::ok;
+    if (!parent.root) return terrain_storage_status::waiting;
+    if (!state.admit_changes(&found->first, 1U)) return terrain_storage_status::capacity;
+    const auto status = state.heights.root(parent.root->value(), parent.samples);
+    if (status != codec::hierarchy_status::ok) return convert(status);
+    for (std::size_t f = 0U; f < 2U; ++f) state.measure(found->first, parent, f);
+    built = true;
+    return terrain_storage_status::ok;
+  }
+  if (state.detail_ready(found->first, parent)) return terrain_storage_status::ok;
+  if (!parent.samples || (!parent.detail && !parent.no_data())) return terrain_storage_status::waiting;
+  for (std::size_t f = 0U; f < 2U; ++f)
+    if (valid_side(parent.diamond, f) && !parent.has_fragment(f)) return terrain_storage_status::waiting;
+  if (key.level >= 40U) return terrain_storage_status::invalid_argument;
+  if (parent.no_data() && !state.zero) {
+    const auto status = state.records.zero(state.dimension, state.zero);
+    if (status != codec::decode_status::ok) return terrain_storage_status::capacity;
+  }
+  struct child_target { key_type key; core::grid_diamond diamond; std::size_t side = 0U; bool present = false; };
+  std::array<child_target, 4U> targets;
+  std::array<key_type, 5U> changed_keys;
+  changed_keys[0U] = found->first;
+  std::size_t changed_count = 1U;
+  std::size_t missing_nodes = 0U, copied = 0U;
+  for (std::size_t f = 0U; f < 2U; ++f) if (parent.has_fragment(f)) {
+    for (std::size_t c = 0U; c < 2U; ++c) {
+      auto& target = targets[2U * f + c];
+      target.present = true;
+      target.diamond = parent.diamond.cylindrical_child_diamond(f, c);
+      target.key = {key.level + 1U, target.diamond.id()};
+      changed_keys[changed_count++] = target.key;
+      target.side = child_fragment(target.diamond, key.id);
+      const auto child = state.nodes.find(target.key);
+      if (child == state.nodes.end()) ++missing_nodes;
+      else copied += height_storage::copy_bytes(child->second.samples, target.side);
+    }
+  }
+  if (missing_nodes > state.limits.maximum_nodes - state.nodes.size() ||
+      !state.admit_changes(changed_keys.data(), changed_count)) return terrain_storage_status::capacity;
+  height_storage::refinement production;
+  const auto result = state.heights.refine(parent.samples->value(),
+      parent.no_data() ? state.zero->value() : parent.detail->value(), copied, production);
+  if (result != codec::hierarchy_status::ok) return convert(result);
+  for (std::size_t i = 0U; i < targets.size(); ++i) if (targets[i].present) {
+    auto& target = targets[i];
+    auto& child = state.nodes[target.key];
+    child.diamond = target.diamond;
+    const auto& incoming = production.value().children[i];
+    const bool changed = !child.has_fragment(target.side) ||
+        child.samples->value().fragments[target.side].values != incoming.values;
+    if (changed) {
+      if (!state.heights.replace(child.samples, target.side, production, i)) return terrain_storage_status::invalid_record;
+      state.measure(target.key, child, target.side);
+    }
+    child.data_levels[target.side] = parent.no_data() ? parent.data_levels[i / 2U] : static_cast<std::uint32_t>(key.level + 1U);
+    state.inherit_absence(target.key, child);
+    parent.children[i] = child.revisions[target.side];
+    state.changes.insert(target.key);
+  }
+  parent.refined_mask = parent.samples->value().fragment_mask;
+  parent.refined_revisions = parent.revisions;
+  parent.refined_data_levels = parent.data_levels;
+  state.changes.insert(found->first);
+  built = true;
+  return terrain_storage_status::ok;
+}
+
+bool terrain_storage::read_height(const lod_detail_key& key, terrain_height_view& output) const {
+  const auto found = implementation_->nodes.find(key_of(key));
+  if (found == implementation_->nodes.end() || !found->second.samples) return false;
+  const auto& value = found->second;
+  output.samples = value.samples; output.diamond = value.diamond;
+  output.revisions = value.revisions; output.data_levels = value.data_levels;
+  output.minimum = value.minimum; output.maximum = value.maximum;
+  return true;
+}
+
+std::size_t terrain_storage::read_changes(terrain_storage_change* output, std::size_t capacity) {
+  auto& state = *implementation_;
+  if (!output) return 0U;
+  std::size_t written = 0U;
+  while (written < capacity && !state.changes.empty()) {
+    const auto key = *state.changes.begin(); state.changes.erase(state.changes.begin());
+    auto& change = output[written++]; change = terrain_storage_change();
+    change.key = {key.first, key.second};
+    for (std::uint32_t f = 0U; f < 2U; ++f) { change.ranges[f].key = change.key; change.ranges[f].fragment = f; }
+    const auto found = state.nodes.find(key);
+    if (found == state.nodes.end()) continue;
+    const auto& value = found->second;
+    change.root_ready = key.first == 0U && value.samples;
+    change.detail_ready = state.detail_ready(key, value);
+    change.fragment_mask = value.samples ? value.samples->value().fragment_mask : 0U;
+    for (std::uint32_t f = 0U; f < 2U; ++f)
+      change.ranges[f] = {change.key, f, value.minimum[f], value.maximum[f]};
+  }
+  return written;
+}
+
+std::size_t terrain_storage::pending_change_count() const { return implementation_->changes.size(); }
+
+bool terrain_storage::erase_record(lod_record_kind kind, const lod_detail_key& key) {
+  const auto found = implementation_->nodes.find(key_of(key));
+  if (found == implementation_->nodes.end()) return false;
+  if (kind == lod_record_kind::root && !key.level) found->second.root.reset();
+  else if (kind == lod_record_kind::detail) found->second.detail.reset();
+  else return false;
+  return true;
+}
+
+bool terrain_storage::erase_node(const lod_detail_key& key) {
+  auto& state = *implementation_;
+  const auto found = state.nodes.find(key_of(key));
+  if (!key.level || found == state.nodes.end()) return false;
+  std::array<key_type, 3U> changed_keys;
+  std::size_t changed_count = 1U;
+  changed_keys[0U] = found->first;
+  for (std::size_t f = 0U; f < 2U; ++f) if (valid_side(found->second.diamond, f)) {
+    const key_type parent(key.level - 1U, found->second.diamond.parent_id(f));
+    if (state.nodes.count(parent)) changed_keys[changed_count++] = parent;
+  }
+  if (!state.admit_changes(changed_keys.data(), changed_count)) return false;
+  for (std::size_t i = 0U; i < changed_count; ++i) state.changes.insert(changed_keys[i]);
+  state.nodes.erase(found); state.changes.insert(key_of(key));
+  return true;
+}
+
+terrain_storage_stats terrain_storage::stats() const {
+  const auto& state = *implementation_;
+  return {state.nodes.size(), state.records.resident_bytes(), state.heights.resident_bytes(),
+      state.records.work_bytes() + state.heights.work_bytes(), state.records.peak_bytes(), state.heights.peak_bytes()};
+}
+
+}  // namespace frame
+}  // namespace terra

@@ -380,6 +380,39 @@ endif()
 add_test(NAME terra_sdk_frame_height_storage COMMAND "$<TARGET_FILE:terra_sdk_frame_height_storage>")
 add_dependencies(terra_sdk_frame_tests terra_sdk_frame_height_storage)
 
+add_executable(terra_sdk_frame_terrain_storage terra_frame_terrain_storage.cpp)
+target_link_libraries(terra_sdk_frame_terrain_storage PRIVATE Terra::frame)
+target_compile_features(terra_sdk_frame_terrain_storage PRIVATE cxx_std_14)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(terra_sdk_frame_terrain_storage PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME terra_sdk_frame_terrain_storage COMMAND "$<TARGET_FILE:terra_sdk_frame_terrain_storage>"
+    "${_terra_sdk_root0_record}" "${_terra_sdk_root0_detail_record}")
+add_dependencies(terra_sdk_frame_tests terra_sdk_frame_terrain_storage)
+
+add_executable(terra_sdk_frame_terrain_model terra_frame_terrain_model.cpp observed_allocations.cpp)
+target_link_libraries(terra_sdk_frame_terrain_model PRIVATE Terra::frame)
+target_compile_features(terra_sdk_frame_terrain_model PRIVATE cxx_std_14)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(terra_sdk_frame_terrain_model PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME terra_sdk_frame_terrain_model COMMAND "$<TARGET_FILE:terra_sdk_frame_terrain_model>"
+    "${_terra_sdk_root0_record}" "${_terra_sdk_root0_detail_record}")
+add_dependencies(terra_sdk_frame_tests terra_sdk_frame_terrain_model)
+
+# Isolated migration ABI. Never link this beside Terra::c_api or install it as
+# a second production runtime; the public adapter changes at pipeline cutover.
+add_executable(terra_sdk_batch_api terra_batch_api.cpp observed_allocations.cpp
+    "${CMAKE_SOURCE_DIR}/adapters/wasm/lightweight/terra.cpp")
+target_link_libraries(terra_sdk_batch_api PRIVATE Terra::frame)
+target_compile_features(terra_sdk_batch_api PRIVATE cxx_std_14)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(terra_sdk_batch_api PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME terra_sdk_batch_api COMMAND "$<TARGET_FILE:terra_sdk_batch_api>"
+    "${_terra_sdk_root0_record}" "${_terra_sdk_root0_detail_record}")
+add_dependencies(terra_sdk_frame_tests terra_sdk_batch_api)
+
 add_executable(terra_sdk_frame_record_storage terra_frame_record_storage.cpp observed_allocations.cpp)
 target_link_libraries(terra_sdk_frame_record_storage PRIVATE Terra::frame)
 target_compile_features(terra_sdk_frame_record_storage PRIVATE cxx_std_14)

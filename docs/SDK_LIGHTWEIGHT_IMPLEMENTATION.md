@@ -30,7 +30,7 @@
 |---|---|---|---|
 | Phase 0 | B0 原交付/清洁重建指纹、B1 wheel/HUD 修复、固定路线/数据/质量、Wasm 体积分解 | 可复现报告、版本指纹、B0/B1 对照、实际 symbol/section 字节 | 基线与 B1 已验证、提交并本地部署 |
 | Phase 1 | 真实 WebGL1/2 单 Pass 覆盖、双闭合切面原子交接、多原因 Pin、预算进展与迟到复用原型 | 深层/非模板 UV/MSAA/深度像素、同画质 CPU/GPU、低预算交接、失败/取消/context loss/销毁 | 真实切面功能与组件成本已验证；生产集成门禁仍待完成 |
-| Phase 2 | 增量 LOD 与约 20 个批量 ABI、四 HAL、单一 FramePipeline、安全近地摘要、原子暂存 | Native/Direct/Worker 契约，Layer 0/1/2，编译零警告，baseline/release/Web 全门禁，移除被替换生产实现 | 增量基础门禁通过；生产 ABI/管线尚未替换 |
+| Phase 2 | 增量 LOD 与约 20 个批量 ABI、四 HAL、单一 FramePipeline、安全近地摘要、原子暂存 | Native/Direct/Worker 契约，Layer 0/1/2，编译零警告，baseline/release/Web 全门禁，移除被替换生产实现 | 增量基础与隔离批量核心通过专项验证；生产 ABI/管线尚未替换 |
 | Phase 3 | 公共 API Web/H5/小程序 Demo，S1–S6、分档标定、法线/大气/星空/3857 | 浏览器全场景、实际 WX/Android/iOS 遥测、文档/版本/产物一致、提交与本地服务有界验收 | 未开始 |
 
 Layer 1 的虚拟时钟只证明顺序与资源不变量。Input-to-Submit 不冒充实际上屏延迟。逐像素覆盖和边界检查不被 SSIM 替代；质量不足、硬件能力不足及未测试必须单独记录，不能计为通过。
@@ -101,3 +101,24 @@ Layer 1 的虚拟时钟只证明顺序与资源不变量。Input-to-Submit 不�
 本阶段提交与 18766 本地服务的部署状态、资源指纹记录在 `viewer_verify_output/workstation_web/deployment/core-20261126.json`。该服务继续供用户手动测试，49 仍只作为既有数据上游。
 
 上述完整门禁验证了现有生产入口的回归和新基础接口的独立契约。新的增量输入/分批读取与 TaskRunner 尚未组成生产 FramePipeline，不能将此轮浏览器通过解释为新管线验收。相机变化时的集合清理、单个解码/网格操作与最终跨端 ABI 仍需实测；目前不能声称所有 Wasm 调用都满足 2.5 ms。
+
+## Phase 2：高程存储与隔离批量核心
+
+新增 `terrain_storage` 与 `terrain_model`，组合已验证的整数 CBDAM 编解码、带物理字节额度的记录/高程存储及增量 LOD。输入记录解码与高程重建分别限次，父片段尚未齐备时等待；输入状态按预算传播完毕后才推进拓扑。缓存淘汰不修改被快照租用的高程，也不提前退还物理载荷额度；删除缓存项不会自动重新生产刚被淘汰的子节点。
+
+服务协议只确认当前 DETAIL key 没有残差，未声明后代终止。因此默认逐层确认；只有调用方提供明确的后代终止声明，才允许从两侧父节点继承零残差。真实回放相较旧实现增加 205 个查询，均由既有地形服务返回经过校验的 `patch_not_found`。补充输入已冻结到 `testdata/miniprogram/lightweight_terrain/records.json`，后续门禁完全离线；未捕获 key 仍报错。采集校验了清单和一个根记录，但上游没有原子数据集版本，不据此声称全库同时快照。
+
+`adapters/wasm/lightweight/` 是迁移期间的独立测试目标，使用 ABI 50、19 个导出；尚未安装、暂存或接入生产入口。它提供批量记录输入、有界推进/请求/切面读取、最多三个不可变切面租约，以及最多 1024 顶点的可复用几何采样工作区。没有完整网格缓存、影像裁剪或 Native/JS 回执镜像；后续高度查询、安全摘要、法线和生产 FramePipeline 尚待接入。完成切面捕获后可跨推进/淘汰使用，裸线性内存视图仍只能在同步区间使用。
+
+- `lightweight_batch_native_20261126_2.log`：存储、组合核心及 C ABI 三项 Native 测试通过，编译零警告。测试覆盖乱序输入、每次一次重建、每次一项状态传播、普通失败/非法记录与迟到恢复、淘汰后恢复，以及租约期间的不可变输入。
+- `lightweight_batch_wasm_20261126.log`：相同 C++ 契约在 Wasm32 通过；整个测试切面的 Float32 位置、共享 UV 和有序成员指纹与 Native 相同：`88cae9c25baad8628dbf2fde60a61445e4e7917981c50d5d9fda2ad6ec46cb23`。JS 契约验证拒绝 ABI 49、失效的部分切面句柄、实际 `memory.grow` 后重新取得视图，以及销毁后不写入已释放工作区。
+- `lightweight_core/run.OihTsd/`：离线专项门禁通过。真实三个切面的 79/110/450 个根覆盖与可见 draw 的位置、UV、origin 和影像锚点均与既有生产 Wasm 一致，Direct/Worker 完整切面成员和统计一致。新捕获包含离屏叶片，三个完整切面分别为 324/400/986 个 fragment；不能只按 63/94/434 个可见 fragment 准入 GPU 交接。
+- 当前隔离 Wasm 为 **91501 B**，SHA-256 `562f17ed36043ecc287d06b0e0e0be3a6572d12a6017c8e02e59e0a76d7f8673`。这不是最终 SDK 包体，完整 HAL、管线及公共功能尚未完成；现有生产仍为 ABI 49。
+- 单次在线采集回放曾出现推进最大 6.87 ms，不能计为 2.5 ms 达标。随后使用一次高程重建、128 次优先级更新的宿主 Node 离线回放，Direct/Worker 推进 P95 约 1.01/1.00 ms、最大 1.40/1.45 ms；它是单次组件观察，不是移动设备、浏览器帧耗时或架构加速的统计证明。证据：`lightweight_batch_capture_20261126.json`、`lightweight_batch_offline_20261126.json`。
+- 最细切面在该回放下保留记录 4362272 B、高程 16782480 B，Wasm 线性内存为 28 MiB。共享 UV/索引、采样/传输工作区和切面元数据分别报告；这些不是全 SDK 或物理设备内存结论，最终节点元数据、整切面 VBO、影像及退役重叠仍需联合准入和平台标定。
+
+新增 `scripts/verify_lightweight_core.sh` 已进入 Wasm 门禁，限时验证 Native/Wasm32、真实旧新输出及 Direct/Worker，并确认 Worker 停止；该目标和测试运行时不会进入发布包。首次 Native 构建的四处枚举条件表达式警告已修正，原始日志保留，带警告的运行不计门禁通过。
+
+本轮完整 `verify_baseline.sh` 与 `verify_sdk_release.sh` 均通过，记录分别为 `lightweight_batch_baseline_20261126.log`、`lightweight_batch_release_20261126.log`，编译零警告。真实浏览器汇总 `lightweight_batch_web_sdk_20261126/summary.json` 为 `passed=true`；测试浏览器容器、18765 HTTP 服务与专用 Xvfb 已停止。20 个输入文件的受检指纹保存在 `lightweight_batch_inputs_20261126.json`，代码在门禁期间未变；本实施记录仅在门禁后补充结果。
+
+本阶段提交、18766 本地服务重建和静态内容核验使用 `viewer_verify_output/workstation_web/deployment/batch-20261126.json` 记录。生产依赖图不含隔离 ABI 50，原生产 Wasm 仍为 512344 B、SHA-256 `a74b0569c998a589ce52f2ecffa4bdf05faf2a7598ccf7acd3a32511ad410c26`；不得把本轮真实浏览器回归说成新 FramePipeline 的验收。整体目标保持未完成，影像分辨率驱动的空间细分下限、原始 DEM 采样间距、安全查询和生产管线仍需实施。
