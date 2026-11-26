@@ -1,0 +1,135 @@
+'use strict'
+
+const assert = require('assert'), fs = require('fs'), path = require('path')
+const {instantiate} = require('../../adapters/wasm/lightweight/terra_abi')
+const {TerrainCoreFacade} = require('../../adapters/wasm/lightweight/core_facade')
+const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
+const {quadrantLayoutSteps, remapPositions} = require('../../sdk/js/terrain/quadrant_mesh')
+
+const observe = promise => {
+  const result = {settled: false}
+  promise.then(value => Object.assign(result, {settled: true, value}), error => Object.assign(result, {settled: true, error}))
+  return result
+}
+async function flush() { for (let i = 0; i < 16; ++i) await Promise.resolve() }
+
+async function main() {
+  const wasmPath = process.argv[2]; assert(wasmPath, 'Expected actual batch Wasm')
+  const timers = new Map(); let serial = 0
+  const tasks = new TaskRunner({nowMs: () => 0,
+    setTimer(callback) { const id = ++serial; timers.set(id, callback); return id }, clearTimer(id) { timers.delete(id) },
+    scheduleFrame() { throw Error('Numeric work requested a rendering frame') }, cancelFrame() {}}, {maximumSteps: 3})
+  async function turn() {
+    await flush()
+    if (timers.size) { const [id, callback] = timers.entries().next().value; timers.delete(id); callback() }
+    await flush()
+  }
+  async function drain() {
+    await flush()
+    for (let count = 0; timers.size; ++count) { assert(count < 10000, 'Numeric facade failed to drain'); await turn() }
+  }
+  async function result(job) {
+    const observed = observe(job.promise); await drain(); assert(observed.settled, 'Numeric job did not settle')
+    if (observed.error) throw observed.error
+    return observed.value
+  }
+  const core = await instantiate(fs.readFileSync(wasmPath), {radius: 6378000, heightScale: .015625})
+  const facade = new TerrainCoreFacade({core, tasks, maximumControlJobs: 2, maximumGeometryJobs: 2})
+  const camera = {width: 640, height: 360, longitude: 0, latitude: 0, range: 12756000}
+  const base = {threshold: .1, budget: {topologyChanges: 0}}
+  try {
+    const first = facade.exchange({...base, camera}), cancelled = facade.exchange(base), cancellation = observe(cancelled.promise)
+    assert.throws(() => facade.exchange(base), error => error.code === 'core_capacity')
+    cancelled.cancel(); await flush(); assert(cancellation.error && cancellation.error.name === 'AbortError')
+    const initial = await result(first), roots = initial.requests.filter(row => row.kind === 1)
+    assert.strictEqual(roots.length, 8)
+    const directory = path.resolve(__dirname, '../../testdata/miniprogram/navigation_terrain')
+    const catalogue = JSON.parse(fs.readFileSync(path.join(directory, 'terrain-records.json')))
+    const binary = fs.readFileSync(path.join(directory, 'terrain-records.bin'))
+    for (let first = 0; first < roots.length; first += 2) {
+      const records = roots.slice(first, first + 2).map(row => {
+        const input = catalogue.records.find(item => item.key.join('/') === [row.kind, ...row.id].join('/'))
+        assert(input && input.status === 200)
+        return {...row, data: binary.subarray(input.offset, input.offset + input.bytes)}
+      })
+      assert.deepStrictEqual((await result(facade.exchange({...base, records}))).statuses, [0, 0])
+    }
+    let captured
+    for (let i = 0; i < 20 && !captured; ++i) captured = (await result(facade.exchange({...base, capture: true}))).capture
+    assert(captured && captured.draws.length === 16)
+    assert.strictEqual(core.stats().captures, 1)
+    const quote = core.stats().sharedBytes
+    await assert.rejects(result(facade.sharedBuffers([0,1,2,3,4,5,6,7,0xffffffff], quote - 1)), /supplied credit/)
+    const buffers = await result(facade.sharedBuffers([0,1,2,3,4,5,6,7,0xffffffff], quote))
+    assert.strictEqual(buffers.reduce((sum, row) => sum + row.data.byteLength, 0), quote)
+    const arrays = new Map(buffers.map(row => [row.pattern, row.data])), draw = captured.draws[0]
+    const layout = await result(tasks.runBackground(quadrantLayoutSteps(arrays.get(draw.uvPattern), arrays.get(0xffffffff))))
+    const geometryQuote = facade.geometryQuote(layout)
+    assert(geometryQuote.workspaceBytes > geometryQuote.bytes * 2)
+
+    // A sequential raw-ABI oracle obtains the same immutable input separately.
+    // Production grants exclusive mutation ownership to the facade.
+    const current = await result(facade.exchange(base)), oracle = core.beginCut(current.state.revision)
+    let expected
+    try {
+      assert(core.captureCut(oracle.handle, 32).complete)
+      const positions = new Float32Array(geometryQuote.sourceVertices * 3)
+      for (let first = 0; first < geometryQuote.sourceVertices; first += 256) {
+        const part = core.sampleSurface(oracle.handle, draw.slot, first, Math.min(256, geometryQuote.sourceVertices - first))
+        positions.set(part.positions, first * 3)
+      }
+      expected = remapPositions(layout, positions)
+    } finally { core.releaseCut(oracle.handle) }
+    const renderLease = captured.retain(); captured.release(); captured.release()
+    assert.throws(() => facade.prepareGeometry(captured, draw.slot, layout), /Released/)
+    const prepared = facade.prepareGeometry(renderLease, draw.slot, layout)
+    renderLease.release()
+    assert.strictEqual(core.stats().captures, 1, 'Releasing the display owner invalidated its queued physical job')
+    core.memory.grow(1)
+    assert.deepStrictEqual((await result(prepared)).data, expected)
+    assert.strictEqual(core.stats().captures, 0)
+
+    // Metadata read failure after capture creation must release the newly
+    // created native lease even though no result reaches the caller.
+    const snapshot = core.cameraSnapshot
+    core.cameraSnapshot = () => { throw Error('injected snapshot failure') }
+    await assert.rejects(result(facade.exchange({...base, capture: true})), /snapshot failure/)
+    core.cameraSnapshot = snapshot
+    assert.strictEqual(core.stats().captures, 0, 'Failed control delivery leaked a capture slot')
+
+    for (const midPreparation of [false, true]) {
+      const capture = (await result(facade.exchange({...base, capture: true}))).capture
+      assert(capture)
+      const work = facade.prepareGeometry(capture, capture.draws[0].slot, layout), stopped = observe(work.promise)
+      capture.release()
+      if (midPreparation) await turn()
+      assert.strictEqual(core.stats().captures, 1)
+      work.cancel()
+      assert(!stopped.settled, 'Logical cancellation was reported as physical completion')
+      await drain(); assert(stopped.error && stopped.error.name === 'AbortError')
+      assert.strictEqual(core.stats().captures, 0, 'Cancelled preparation leaked its capture pin')
+    }
+    const leases = []
+    for (let i = 0; i < 3; ++i) leases.push((await result(facade.exchange({...base, capture: true}))).capture)
+    assert(leases.every(Boolean)); assert.strictEqual(core.stats().captures, 3)
+    assert((await result(facade.exchange({...base, capture: true}))).captureLimited)
+    leases[1].release()
+    const replacement = (await result(facade.exchange({...base, capture: true}))).capture
+    assert(replacement)
+    const outstanding = facade.prepareGeometry(replacement, replacement.draws[0].slot, layout), observed = observe(outstanding.promise)
+    const closing = observe(facade.destroy()); assert(!closing.settled)
+    await drain(); assert(observed.error && observed.error.name === 'AbortError'); assert(closing.settled && !closing.error)
+    for (const lease of leases.concat(replacement)) lease.release()
+    assert.throws(() => replacement.retain(), /Released/)
+    assert.throws(() => facade.exchange(base), /destroyed/)
+    assert.strictEqual(facade.stats().jobs, 0); assert.strictEqual(facade.stats().captures, 0)
+    assert.strictEqual(facade.stats().geometryJobs, 0); assert.strictEqual(timers.size, 0); assert(core.destroyed)
+    await tasks.destroy(); assert.strictEqual(tasks.stats().pendingTasks, 0)
+    console.log('CoreFacade: actual Wasm exchanges, bounded capture leases, physical preparation, memory growth, cancellation and teardown passed')
+  } finally {
+    const closing = facade.destroy(); await drain(); await closing
+    await tasks.destroy()
+  }
+}
+
+main().catch(error => { console.error(error.stack || error); process.exitCode = 1 })

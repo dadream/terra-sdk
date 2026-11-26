@@ -216,3 +216,43 @@ CloudBase 在发出前可以取消；发出后保留原 Promise 和有效迟到�
 第一轮完整子门禁通过，但运行期间补修了快速恢复竞态，结束时的输入一致性检查按预期拒绝该轮作为最终冻结证据。两文件差异保存在 `lightweight_surfaces_epoch_fix_20261126.json`。第二轮 `lightweight_surfaces_inputs_20261126_2.json` 冻结的 13 个代码/测试文件在完整门禁前后保持一致；本记录只在门禁后补充结果。
 
 `lightweight_surfaces_production_graphs_20261126_2.json` 确认 Browser/Worker/Mini Program 的 156/68/142 个模块依赖图均未引入本阶段的新运行时代码。生产仍为 ABI 49，新管线仍处于隔离集成阶段。提交及 18766 本地服务重建、有限静态请求核验记录于 `viewer_verify_output/workstation_web/deployment/surfaces-20261126.json`。整体重构目标保持未完成，下一阶段连接实时 Core/Worker、捕获租约和自动恢复，再进行生产入口替换。
+
+## Phase 2：实时 CoreFacade 与 Worker 接入
+
+`TerrainCoreFacade` 独占 ABI 50 的数值实例。一次 `exchange()` 合并至多两个记录提交、相机更新、一次有界推进、有限批请求发现、可选完整切面捕获及状态返回。控制任务串行，防止下一次推进使尚未完成的捕获过期；已完成捕获上的采样任务可协作交错执行。`advance: false` 继续读取同一修订的请求游标，不能同时提交新相机或输入。捕获仍受原生三槽上限约束，并有独立的最大 draw 数限制。
+
+捕获结果为不可变元数据及可显式 `retain()/release()` 的租约。几何任务在进入任务队列之前同步持有自己的引用，避免“任务尚未开始就取消，生成器 finally 不执行”导致的泄漏。几何每次采样至多 256 个源顶点；位置映射也分片执行。取消、结果交付失败、内存增长和销毁都经过真实 Wasm 测试。原有同步位置映射只保留为夹具/参考辅助函数，实时准备使用生成器。
+
+Worker 端复用相同执行器。客户端将多个操作合并为至多四项的消息批次；输入只复制所需子视图，不分离调用方的缓冲区或 Node Buffer 池。采样结果以独占 ArrayBuffer 转移，主线程使用共享的不可变布局完成位置映射，避免每个地形片段重复发送布局的 sources/weights。发送、接收后的大元数据冻结、采样和映射进入受计时的 TaskRunner 步骤；平台消息克隆及原生调用仍不可抢占。控制队列、几何队列、单批消息及捕获元数据均有明确数量上限。
+
+Worker job 的 Promise 表示该项工作已经停止使用借用输入或准备额度，发出 cancel 消息本身不会结算。正常销毁先请求停止，Worker 排空执行器、丢弃未发送结果、关闭自己的 TaskRunner 后发送 `stopped`；主线程仍等待本地位置映射任务结束。Worker 加载期间就安装停止监听，避免立即销毁时遗漏 stop。启动失败、清理失败和端点停止失败分别处理，不能把失败的清理包装成成功回执。
+
+浏览器 `Worker.terminate()` 没有 Promise 或退出事件；HTML 的终止算法与 Worker 主循环并行执行，不能据此证明借用工作的物理完成：[HTML Worker 处理模型](https://html.spec.whatwg.org/multipage/workers.html#terminate-a-worker)。本实现先用端点的排空回执证明受管工作已停止，随后终止 Worker；`terminationObservable=false` 保留平台边界。Node 的 `terminate()` Promise 在 exit 事件发生时完成，可作为额外停止凭证：[Node Worker.terminate](https://nodejs.org/download/release/v12.16.0/docs/api/worker_threads.html#worker_threads_worker_terminate)。
+
+已报告错误但仍可响应消息的端点先尝试正常停止，避免过早 terminate 丢弃其清理回执。断链或异常终止若没有排空、exit 或可等待的终止凭证，`destroy()` 明确失败，在途 job 与对应额度保持隔离；迟到的可靠凭证才允许回收。不会通过超时、拒绝 RPC 或 `terminate()` 的 void 返回值伪造字节归零。即使正常关闭，统计仍保留最后的 Wasm 高水位；这些凭证不代表 GC 或操作系统立即收回物理页。
+
+`frame_core.js` 是同一 `FramePipeline` 实例的方法拆分，未增加第二个账本。`exchangeCore(request, records)` 在下载前联合准入全部响应工作区与最坏 Worker 传输后续额度；收到实际响应后才缩小预留。两个记录的批次需要至少两个请求并发槽，较小并发配置必须拆分批次。数值任务通过内部租约借用记录，换源、取消或销毁不会让外部消费者提前释放这些数据。FramePipeline 在 Core/Worker 停止之后才销毁共享 TaskRunner，避免清理所需的本地任务失去调度器。
+
+数值任务的准备 Promise 也接入 GPU 资源生产器。切面取消后，尚在 Worker 或主线程运行的几何准备继续持有工作区与捕获引用；只有实际完成后才释放。上下文丢失清理 GPU 计划时，独立捕获所有者可以保留原生切面，再显式重新提交。本阶段验证了这一恢复链路，生产运行时的自动重建和持续 LOD 调度尚未实现。
+
+新的数值输入入口只将 HTTP 200 当作编码记录。只有 DETAIL 的 HTTP 404 且完整小型 JSON 明确为 `patch_not_found` 才提交“本层局部缺失”；根记录 404、普通 404、鉴权错误均失败，不能推断后代终止。共享缺失响应检查器现在拒绝超过 4096 B 的消息，避免仅解析被截断的合法前缀；同时正确识别带偏移的 DataView。
+
+专项验证：
+
+- `terrain_core_facade_test.js`：真实 Wasm 批量推进、请求发现、三槽捕获、采样与内存增长、取消前/中途引用保护、交付异常与销毁。
+- `terrain_core_worker_test.js`：真实 Node Worker 和 Direct 的全部根片段元数据、几何逐字节一致；记录子视图、调用方缓冲保护、四项批次、捕获释放和实际线程退出。
+- `terrain_core_worker_receipt_test.js`、`terrain_core_worker_bootstrap_test.js`：迟到结果、取消后的捕获释放、本地映射排空、丢失/拒绝/抛错的停止凭证、浏览器无凭证隔离，以及加载阶段取消与失败清理不得伪造 ACK。
+- `frame_core_pipeline_test.js`：输入与后续工作区联合准入、换源时保护借用记录、不可中断传输继续计费、局部 NoData 和无法证明停止时拒绝销毁。
+- `verify_lightweight_surface.sh` 的 `LIGHTWEIGHT_CORE_WORKER=1`：本地真实浏览器中，实际 Wasm/Worker → FramePipeline → 图像 HAL → WebGL1/2，并在上下文恢复后从捕获重新准备几何。
+
+`lightweight_live_core_20261126_2/report.json` 四组通过，16 个根片段的像素 SHA-256 均为 `be84cafae7912405894f0d0e64a60ed85ee0204038b8dc8b650d3cb9e6e372c8`，恢复后相同。GPU 载荷峰值均为 873400 B，受管输入峰值为 1732637–2034813 B；Worker 操作批次实际达到四项，排空回执得到验证。另验证了 Worker 开始加载后立即销毁。浏览器、profile 和夹具 HTTP 服务清理已验证。
+
+第一轮 `lightweight_live_core_20261126_1/report.json` 因 1 MiB 无法同时容纳图像准备与上传工作区而正确拒绝，按失败保留。联合额度调整为 2 MiB 后通过，没有改变数据、画质或切面。第二轮任务原子步骤最大 1.6–2.2 ms，只覆盖根切面，不能替代近地全量导航的性能门禁。
+
+上述输入额度尚不包含 Wasm 实例及固定 CPU 布局。根场景中 Wasm 高水位为 16777216 B，共享数值表为 146106 B，测试外部布局为 452064 B；这些单独报告，不能把 2 MiB 输入预算称为完整 SDK 总内存。后续仍需实现可硬约束的 Wasm 容量与静态布局准入、持续请求/LOD 调度、自动恢复、完整导航同画质验证、安全高程语义和生产 ABI 49 替换。本阶段也不构成 WX 真机验收。
+
+最终完整基础与发布门禁分别为 `lightweight_runtime_core_baseline_20261126.log`、`lightweight_runtime_core_release_20261126.log`，全部通过，编译日志零 `warning:`。`lightweight_runtime_core_inputs_20261126.json` 冻结的 21 个代码/测试文件在门禁前后保持一致。本轮文档在门禁后补充结果，不改变受检代码。
+
+最终 Web 汇总 `lightweight_runtime_core_web_sdk_20261126/summary.json` 为 `passed=true`；其中图像、冻结完整切面和实时 Core/Worker 三组专项各四个场景均通过。实时根场景的四组像素仍为上述相同 SHA-256，GPU 峰值 873400 B，输入峰值 1732637–2034813 B。**最终门禁中的任务原子步骤最大为 2.0–4.3 ms，存在超过 2.5 ms 的记录**；不能以之前单独运行的较小数值宣布延迟目标达标，后续还需定位原子步骤并验证完整导航性能。销毁后的管线受管载荷、GPU 句柄、捕获引用、任务与帧回调归零；Wasm 高水位仍按最后快照保留报告。浏览器/profile、夹具服务和专用 Xvfb 已停止，Docker 与进程控制面无测试残留。
+
+`lightweight_runtime_core_production_graphs_20261126.json` 确认 Browser/Worker/Mini Program 依赖图仍为 156/68/142 个模块，本轮进入生产图的只有 `terrain_record.js` 的有界 NoData 解析修正。生产仍使用 ABI 49，新 Core/Worker/FramePipeline 尚未替换入口；完整门禁同时覆盖现有生产路径和私有集成路径，不能混称两者已经完成迁移。提交及 18766 本地服务重建、有限静态请求与进程退出核验记录于 `viewer_verify_output/workstation_web/deployment/runtime-core-20261126.json`。整体目标保持进行中。

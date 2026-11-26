@@ -224,7 +224,15 @@ const surfaceMethods = {
         // behind other surface work that consumes its downstream credit.
         const image = this.sources.get(request.source).images.get(request.key)
         if (image.state === 'queued') this.admitImage(image)
-      } else entry.producer = this.tasks.runBackground(entry.descriptor.prepare())
+      } else {
+        const work = entry.descriptor.prepare()
+        // A CoreFacade/Worker job resolves only after physical preparation or
+        // cancellation has finished. Logical cancel alone never refunds this
+        // workspace. Direct CPU producers use the same owner's TaskRunner.
+        entry.producer = work && typeof work.next === 'function' ? this.tasks.runBackground(work) : work
+        if (!entry.producer || !entry.producer.promise || typeof entry.producer.promise.then !== 'function' ||
+            typeof entry.producer.cancel !== 'function') throw Error('Invalid physical surface preparation job')
+      }
     }
     catch (error) { this.surfacePrepared(entry, error); return }
     entry.producer.promise.then(payload => this.surfacePrepared(entry, null, entry.descriptor.imageRequest ?

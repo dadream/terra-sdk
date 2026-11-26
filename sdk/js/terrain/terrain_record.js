@@ -15,8 +15,9 @@ function terrainRecordBytes(manifest, kind, data) {
 
 function isMissingTerrainRecord(data) {
   try {
-    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data)
-    const problem = JSON.parse(String.fromCharCode(...bytes.subarray(0, 4096)))
+    const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data)
+    if (bytes.byteLength > 4096) return false
+    const problem = JSON.parse(String.fromCharCode(...bytes))
     return Boolean(problem && problem.error && problem.error.code === 'patch_not_found')
   } catch (_) { return false }
 }

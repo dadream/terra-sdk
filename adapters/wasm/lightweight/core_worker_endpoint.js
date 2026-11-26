@@ -1,0 +1,129 @@
+'use strict'
+
+const {WORKER_PROTOCOL, MAXIMUM_BATCH, wireError} = require('./core_contract')
+const {abortError} = require('../../../sdk/js/transport/hal_response')
+
+// The worker owns one numeric executor. A result is a physical completion
+// receipt, including cancellation; queued output buffers stay owned until sent
+// or until the explicit stop handshake has discarded them.
+class TerrainCoreWorkerEndpoint {
+  constructor({facade, port, tasks}) {
+    if (!facade || facade.tasks !== tasks || !port || typeof port.postMessage !== 'function' ||
+        typeof port.subscribe !== 'function') throw Error('Invalid numeric worker endpoint')
+    this.facade = facade; this.port = port; this.tasks = tasks
+    this.jobs = new Map(); this.captures = new Map(); this.output = []; this.outputTask = null
+    this.lastId = 0; this.stopping = false; this.stopped = null; this.failure = null
+    this.unsubscribe = port.subscribe(message => { try { this.receive(message) } catch (error) { this.fail(error) } })
+    this.post({type: 'ready', protocol: WORKER_PROTOCOL, dimension: facade.dimension,
+      maximumControlJobs: facade.maximumControlJobs, maximumGeometryJobs: facade.maximumGeometryJobs,
+      maximumDraws: facade.maximumDraws, stats: facade.stats()})
+  }
+  post(message, transfers = []) { this.port.postMessage(message, transfers) }
+  receive(message) {
+    if (!message || typeof message.type !== 'string') throw Error('Invalid numeric worker message')
+    if (message.type === 'stop') { this.stop(); return }
+    if (this.stopping) return
+    if (message.type === 'release') {
+      const capture = this.captures.get(message.capture)
+      if (capture) { capture.release(); this.captures.delete(message.capture) }
+      return
+    }
+    if (message.type === 'cancel') {
+      const entry = this.jobs.get(message.id)
+      if (entry) {
+        entry.cancelled = true
+        if (entry.job) entry.job.cancel()
+        else this.discardResult(entry)
+      }
+      return
+    }
+    if (message.type !== 'batch' || !Array.isArray(message.operations) || !message.operations.length ||
+        message.operations.length > MAXIMUM_BATCH) throw Error('Invalid numeric worker batch')
+    for (const operation of message.operations) {
+      if (this.jobs.size >= this.facade.maximumControlJobs + this.facade.maximumGeometryJobs)
+        throw Error('Numeric worker output capacity exceeded')
+      if (!operation || !Number.isSafeInteger(operation.id) || operation.id <= this.lastId)
+        throw Error('Invalid numeric worker operation identity')
+      this.lastId = operation.id
+      const entry = {id: operation.id, method: operation.method, job: null, cancelled: false, value: null, error: null}
+      this.jobs.set(entry.id, entry)
+      try {
+        if (operation.method === 'exchange') entry.job = this.facade.exchange(operation.request)
+        else if (operation.method === 'shared') entry.job = this.facade.sharedBuffers(operation.patterns, operation.maximumBytes)
+        else if (operation.method === 'sample') {
+          const capture = this.captures.get(operation.capture)
+          if (!capture) throw Error('Released worker capture')
+          entry.job = this.facade.samplePositions(capture, operation.slot)
+        } else throw Error('Unknown numeric worker operation')
+        entry.job.promise.then(value => this.complete(entry, null, value), error => this.complete(entry, error))
+      } catch (error) { this.complete(entry, error) }
+    }
+  }
+  discardResult(entry) {
+    if (entry.value && entry.value.capture) {
+      const id = entry.value.capture.id, lease = this.captures.get(id)
+      if (lease) { lease.release(); this.captures.delete(id) }
+    }
+    entry.value = null; entry.error = abortError()
+  }
+  complete(entry, error, value) {
+    entry.job = null; entry.error = error; entry.value = value
+    if (value && value.capture) {
+      const lease = value.capture; this.captures.set(lease.id, lease)
+      entry.value = {...value, capture: {id: lease.id, revision: lease.revision, draws: lease.draws}}
+    }
+    if (entry.cancelled || this.stopping) this.discardResult(entry)
+    if (!this.stopping) { this.output.push(entry); this.flush() }
+  }
+  flush() {
+    if (this.outputTask || !this.output.length || this.stopping) return
+    const endpoint = this
+    this.outputTask = this.tasks.runBackground((function* () {
+      while (endpoint.output.length) {
+        const entries = endpoint.output.splice(0, MAXIMUM_BATCH), transfers = []
+        const results = entries.map(entry => {
+          if (!entry.error && entry.method === 'sample') transfers.push(entry.value.data.buffer)
+          if (!entry.error && entry.method === 'shared') for (const row of entry.value) transfers.push(row.data.buffer)
+          return {id: entry.id, value: entry.value, error: entry.error && wireError(entry.error)}
+        })
+        endpoint.post({type: 'results', results}, transfers)
+        for (const entry of entries) { endpoint.jobs.delete(entry.id); entry.value = null }
+        yield
+      }
+    })())
+    this.outputTask.promise.then(() => { this.outputTask = null; this.flush() }, error => {
+      this.outputTask = null
+      if (!this.stopping) this.fail(error)
+    })
+  }
+  fail(error) {
+    if (!this.failure) {
+      this.failure = error
+      try { this.post({type: 'failure', error: wireError(error)}) } catch (_) { /* Stop receipt or host termination remains required. */ }
+    }
+    this.stop()
+  }
+  stop() {
+    if (this.stopped) return this.stopped
+    this.stopping = true
+    this.stopped = (async () => {
+      await this.facade.destroy()
+      // All job continuations were queued before facade.destroy resolved.
+      // Stop drops unsent results; the final receipt covers those operations.
+      const stats = this.facade.stats()
+      this.jobs.clear(); this.captures.clear(); this.output.length = 0; this.facade = null
+      await this.tasks.destroy()
+      if (this.unsubscribe) { this.unsubscribe(); this.unsubscribe = null }
+      this.post({type: 'stopped', stats})
+      if (typeof this.port.close === 'function') this.port.close()
+      return stats
+    })()
+    this.stopped.catch(error => {
+      this.failure = this.failure || error
+      try { this.post({type: 'failure', error: wireError(error)}) } catch (_) { /* No invented stop receipt. */ }
+    })
+    return this.stopped
+  }
+}
+
+module.exports = {TerrainCoreWorkerEndpoint}

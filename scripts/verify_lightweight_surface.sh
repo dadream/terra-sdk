@@ -11,6 +11,7 @@ if [ "${LIGHTWEIGHT_FRAME_PIPELINE:-0}" = 1 ]; then
   test -n "${TERRAIN_INPUTS}"
   CASE_NAME=frame_pipeline
 fi
+if [ "${LIGHTWEIGHT_CORE_WORKER:-0}" = 1 ]; then CASE_NAME=core_worker; fi
 OUTPUT_DIR=${LIGHTWEIGHT_OUTPUT_DIR:-${ROOT_DIR}/viewer_verify_output/lightweight_${CASE_NAME}_$(date +%Y%m%d_%H%M%S)}
 BROWSER_BIN=${WEB_SDK_BROWSER_BIN:?Set WEB_SDK_BROWSER_BIN to a Chromium-compatible executable}
 PORT=${LIGHTWEIGHT_TEST_PORT:-18768}
@@ -36,7 +37,7 @@ if (inputs) {
   for (const name of ['inputs.json', 'geometry.bin'])
     fs.copyFileSync(path.join(source, name), path.join(output, 'inputs', name))
 }
-if (caseName === 'frame_pipeline') {
+if (caseName === 'frame_pipeline' || caseName === 'core_worker') {
   Object.assign(entries, {pipeline: 'sdk/js/runtime/frame_pipeline.js', renderHAL: 'adapters/webgl/render_hal.js',
     tasks: 'adapters/browser/task_runner.js', transport: 'adapters/browser/transport.js',
     browserImage: 'adapters/browser/image_decode.js', miniImage: 'adapters/miniprogram/image_decode.js'})
@@ -44,6 +45,24 @@ if (caseName === 'frame_pipeline') {
   fs.writeFileSync(path.join(output, 'invalid.jpg'), Buffer.from([
     255,216,255,192,0,17,8,0,1,0,1,3,1,17,0,2,17,0,3,17,0,
     255,218,0,12,3,1,0,2,0,3,0,0,63,0,1,2,3,255,217]))
+}
+if (caseName === 'core_worker') {
+  Object.assign(entries, {core: 'adapters/wasm/lightweight/core_facade.js', workerCore: 'adapters/wasm/lightweight/core_worker_facade.js',
+    batchWasm: 'adapters/wasm/lightweight/terra_abi.js', quadrantMesh: 'sdk/js/terrain/quadrant_mesh.js',
+    depth: 'sdk/js/camera/depth_encoding.js'})
+  const wasm = path.join(root, 'viewer_verify_output/lightweight_batch/build/terra_batch.wasm')
+  fs.copyFileSync(wasm, path.join(output, 'terra_batch.wasm'))
+  const fixture = path.join(root, 'testdata/miniprogram/navigation_terrain')
+  const catalogue = JSON.parse(fs.readFileSync(path.join(fixture, 'terrain-records.json')))
+  const binary = fs.readFileSync(path.join(fixture, 'terrain-records.bin'))
+  fs.mkdirSync(path.join(output, 'records'))
+  for (const row of catalogue.records) if (row.key[0] === 1 && row.status === 200)
+    fs.writeFileSync(path.join(output, 'records', row.key.join('_') + '.bin'), binary.subarray(row.offset, row.offset + row.bytes))
+  fs.writeFileSync(path.join(output, 'worker.js'), browserBundle(root, {
+    wasm: 'adapters/wasm/lightweight/terra_abi.js', bootstrap: 'adapters/wasm/lightweight/core_worker_bootstrap.js'
+  }) + '\nself.TerraWebSdk.bootstrap.installTerrainCoreWorker(self, {createCore: async () => {\n' +
+    'const bytes = await (await fetch("terra_batch.wasm")).arrayBuffer();\n' +
+    'return self.TerraWebSdk.wasm.instantiate(bytes, {radius: 6378000, heightScale: .015625});\n}});\n')
 }
 fs.writeFileSync(path.join(output, 'sdk.js'), browserBundle(root, entries))
 fs.copyFileSync(path.join(root, 'tests/web_sdk/lightweight_' + caseName + '_test.js'), path.join(output, 'test.js'))

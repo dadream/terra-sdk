@@ -207,3 +207,7 @@ TERRA_BATCH_GEOMETRY_DIR="${OUTPUT_DIR}/lightweight_frame_inputs" \
 WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_FRAME_PIPELINE=1 LIGHTWEIGHT_TEST_TIMEOUT=180 \
   LIGHTWEIGHT_TERRAIN_INPUTS="${OUTPUT_DIR}/lightweight_frame_inputs" LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_frame_pipeline" \
   bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
+
+WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_CORE_WORKER=1 \
+  LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_live_core" \
+  bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"

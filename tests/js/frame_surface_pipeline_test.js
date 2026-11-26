@@ -250,9 +250,34 @@ async function imageUploadOwnership() {
   }
 }
 
+async function physicalGeometryPreparation() {
+  for (const destroy of [false, true]) {
+    const t = setup({maximumGpuBytes: 1024, maximumInputBytes: 1024}), native = deferred()
+    let cancelled = 0, payloadReleased = 0
+    const cut = t.cut('worker-geometry', 1)
+    cut.spec.resources[4].prepare = () => ({promise: native.promise, cancel() { ++cancelled }})
+    const handle = cut.start(true); await t.drain()
+    assert.strictEqual(t.p.stats().surfacePreparing, 1)
+    let stopped
+    if (destroy) stopped = observe(t.p.destroy())
+    else handle.cancel()
+    await t.drain()
+    assert(handle.result.error && cancelled === 1)
+    assert.strictEqual(t.p.stats().surfaceWorkBytes >= 72, true, 'Logical cancellation refunded physical geometry work')
+    assert.strictEqual(t.released.length, 0, 'Core capture released before its sampling job completed')
+    if (destroy) assert(!stopped.settled, 'Destroy ignored a Worker preparation job')
+    native.resolve({data: new Float32Array(9), release() { ++payloadReleased }})
+    await t.drain()
+    assert.strictEqual(payloadReleased, 1); assert.deepStrictEqual(t.released, ['worker-geometry'])
+    await t.clean()
+    if (destroy) assert(stopped.settled && !stopped.error)
+  }
+}
+
 async function main() {
   await closedHandoffAndBridge(); await failureAndCancellation(); await contextAndCompletionPressure(); await immediateContextRestore()
   await admissionAndFallback(); await imageUploadOwnership()
+  await physicalGeometryPreparation()
   console.log('FramePipeline surfaces: whole-cut admission, no partial publication, root bridge, failed upload retention, context fencing and drained ownership passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -32,6 +32,8 @@ LOG_FILE="${RUN_DIR}/verify.log"
       cmp "'"${RUN_REL}"'/native.txt" "'"${RUN_REL}"'/wasm.txt"
       timeout 90s node tests/js/terra_batch_core_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm \
         workspace_old/build/wasm/terra_sdk.wasm
+      timeout 90s node tests/js/terrain_core_facade_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
+      timeout 90s node tests/js/terrain_core_worker_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       timeout 90s node tests/benchmarks/lightweight/capture_surface.js workspace_old/build/wasm/terra_sdk.wasm "'"${RUN_REL}"'/reference"
       TERRA_BATCH_HEIGHT_OPERATIONS=1 TERRA_BATCH_PRIORITY_UPDATES=128 \
         timeout 90s node tests/benchmarks/lightweight/capture_batch_surface.js \

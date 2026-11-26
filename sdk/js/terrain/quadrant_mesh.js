@@ -61,18 +61,30 @@ function* quadrantLayoutSteps(uv, strip, firstIndex = 0, indexCount = strip.leng
     indices:new Uint16Array(solid.flatMap((part,i)=>part.concat(clipped[i]))),triangles,splitTriangles}
 }
 
-function remapPositions(layout, positions) {
+function* remapPositionSteps(layout, positions, maximumVertices = 256) {
+  if (!Number.isInteger(maximumVertices) || maximumVertices < 1 || maximumVertices > 1024)
+    throw Error('Invalid position preparation quantum')
   const output=new Float32Array(layout.uv.length/2*3)
-  for(let vertex=0;vertex<output.length/3;++vertex)for(let axis=0;axis<3;++axis){
-    let value=0
-    for(let j=0;j<3;++j){
-      const source=layout.sources[vertex*3+j]*3+axis
-      if(source>=positions.length)throw Error('Quadrant position source outside buffer')
-      value+=positions[source]*layout.weights[vertex*3+j]
+  for(let vertex=0;vertex<output.length/3;++vertex){
+    for(let axis=0;axis<3;++axis){
+      let value=0
+      for(let j=0;j<3;++j){
+        const source=layout.sources[vertex*3+j]*3+axis
+        if(source>=positions.length)throw Error('Quadrant position source outside buffer')
+        value+=positions[source]*layout.weights[vertex*3+j]
+      }
+      output[vertex*3+axis]=value
     }
-    output[vertex*3+axis]=value
+    if((vertex+1)%maximumVertices===0)yield
   }
   return output
 }
 
-module.exports={quadrantLayoutSteps,remapPositions}
+// Synchronous fixture/oracle helper; live preparation uses the yielding path.
+function remapPositions(layout, positions) {
+  const work=remapPositionSteps(layout,positions)
+  let step;do{step=work.next()}while(!step.done)
+  return step.value
+}
+
+module.exports={quadrantLayoutSteps,remapPositionSteps,remapPositions}

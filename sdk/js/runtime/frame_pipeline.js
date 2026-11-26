@@ -5,6 +5,7 @@ const {RequestQueue} = require('./request_queue')
 const {inspectEncodedImage} = require('../imagery/encoded_image')
 const {imageLimits, checkDecodedShape} = require('../imagery/image_decode_budget')
 const {surfaceMethods} = require('./frame_surfaces')
+const {coreMethods} = require('./frame_core')
 
 function capacityError(message) { return Object.assign(Error(message), {code: 'input_capacity', retryable: true}) }
 function positive(value, maximum, label) {
@@ -16,14 +17,15 @@ function label(value, maximum, name) {
   return value
 }
 
-// Single owner for input, inspection and native-image lifetimes. Cut/render
-// ownership joins this pipeline at cutover. Leases are valid until release;
+// Single owner for inputs, native images, complete cuts and GPU lifetimes.
+// Leases are valid until release;
 // logical cancellation never proves that native work or disposal has finished.
 class FramePipeline {
   constructor({tasks, transport, maximumConcurrentRequests = 6, maximumInputBytes = 8 * 1024 * 1024,
     maximumEntries = 4096, maximumDemands = 8192, maximumSources = 16,
     imageDecoder = null, maximumConcurrentDecodes = 2, maximumImageEntries = 256,
-    renderHAL = null, maximumGpuBytes, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut}) {
+    renderHAL = null, maximumGpuBytes, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut,
+    core = null, maximumCoreJobs}) {
     for (const method of ['runBackground', 'destroy'])
       if (!tasks || typeof tasks[method] !== 'function') throw Error('Pipeline requires TaskRunner ' + method)
     if (!transport || typeof transport.fetch !== 'function') throw Error('Pipeline requires TransportHAL')
@@ -56,6 +58,7 @@ class FramePipeline {
       imagesDecoded: 0, imageDisposalFailures: 0, peakPhysicalDecodes: 0, peakImageEntries: 0}
     this.drained = new Promise((resolve, reject) => { this.resolveDrained = resolve; this.rejectDrained = reject })
     this.initializeSurfaces({renderHAL, maximumGpuBytes, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut})
+    this.initializeCore({core, maximumCoreJobs})
   }
   nextSerial() {
     if (this.serial === Number.MAX_SAFE_INTEGER) throw Error('Pipeline identity space exhausted')
@@ -95,7 +98,7 @@ class FramePipeline {
     return {owner, key, url, options, signature, workspaceBytes, priority}
   }
   requireDemand() {
-    if (this.logicalDemand - this.internalInputDemand + this.imageLogicalDemand - this.internalImageDemand >= this.maximumDemands)
+    if (this.logicalDemand - this.internalInputDemand + this.imageLogicalDemand - this.internalImageDemand + this.coreLogicalDemand >= this.maximumDemands)
       throw capacityError('Logical demand count is full')
   }
   request(spec) { return this.requestInput(this.prepareInput(spec)).handle }
@@ -186,7 +189,7 @@ class FramePipeline {
   }
   inputBytes() {
     return this.physicalBytes + this.residentBytes + this.decoderBaseBytes +
-      this.continuationBytes + this.imageWorkBytes + this.imageResidentBytes + this.surfaceWorkBytes
+      this.continuationBytes + this.imageWorkBytes + this.imageResidentBytes + this.surfaceWorkBytes + this.coreContinuationBytes
   }
   observeBytes() { this.metrics.peakInputBytes = Math.max(this.metrics.peakInputBytes, this.inputBytes()) }
   action() {
@@ -198,6 +201,8 @@ class FramePipeline {
       return {kind: 'decode', entry: decode}
     const image = this.imageQueue.peek(), raw = this.queue.peek()
     const candidates = []
+    const core = this.coreCandidate()
+    if (core) candidates.push(core)
     if (image) {
       const input = image.owner.entries.get(image.key), needsRequest = !input || input.state === 'queued'
       const needsEntry = !input && this.entries.size >= this.maximumEntries
@@ -213,7 +218,7 @@ class FramePipeline {
   }
   wake() {
     const action = this.action()
-    this.admissionLimited = (this.queue.length + this.imageQueue.length + this.decodeQueue.length > 0) && !action
+    this.admissionLimited = (this.queue.length + this.imageQueue.length + this.decodeQueue.length + this.coreQueue.length > 0) && !action
     if (this.pump || !action) return
     const pipeline = this
     const handle = this.tasks.runBackground((function* () {
@@ -221,6 +226,7 @@ class FramePipeline {
         const next = pipeline.action()
         if (!next) break
         if (next.kind.startsWith('surface-')) pipeline.advanceSurface(next)
+        else if (next.kind.startsWith('core-')) pipeline.advanceCore(next)
         else if (next.kind === 'evict') pipeline.forget(next.entry)
         else if (next.kind === 'decode') pipeline.startDecode(next.entry)
         else if (next.kind === 'image') pipeline.admitImage(next.entry)
@@ -475,6 +481,7 @@ class FramePipeline {
     const source = this.sources.get(token)
     if (!source) return
     this.releaseSurfaceSource(token)
+    this.releaseCoreSource(token)
     this.sources.delete(token); source.active = false
     for (const entry of source.images.values())
       for (const consumer of entry.consumers) if (!consumer.internalGpu) this.releaseImage(entry, consumer)
@@ -494,7 +501,9 @@ class FramePipeline {
       this.destroyed = true
       this.destroySurfaces()
       for (const token of this.sources.keys()) this.releaseSource(token)
-      Promise.resolve(this.tasks.destroy()).then(() => {
+      // Core/Worker jobs can still need this TaskRunner to drain a local
+      // preparation or cancellation. Stop them before closing the scheduler.
+      this.destroyCore().then(() => this.tasks.destroy()).then(() => {
         this.tasksDrained = true; this.finishDestroy()
       }, error => { this.failure = error; this.tasksDrained = true; this.finishDestroy() })
     } else if (this.drainSettled && [...this.imageEntries].some(entry => entry.state === 'quarantined')) {
@@ -505,8 +514,11 @@ class FramePipeline {
     return this.drained
   }
   finishDestroy() {
+    if (this.destroyed && !this.drainSettled && this.tasksDrained && this.coreStopFailure && !this.coreDrained) {
+      this.drainSettled = true; this.rejectDrained(this.coreStopFailure); return
+    }
     if (!this.destroyed || this.drainSettled || !this.tasksDrained || this.physicalInFlight ||
-        this.inspectingImages || this.physicalDecodes || this.imageRetirements) return
+        this.inspectingImages || this.physicalDecodes || this.imageRetirements || !this.coreDrained || this.coreEntries.size) return
     const retained = [...this.imageEntries].find(entry => entry.state === 'quarantined')
     if (retained) { this.drainSettled = true; this.rejectDrained(retained.cleanupError); return }
     if (this.imageEntries.size || this.entries.size) return
@@ -520,7 +532,7 @@ class FramePipeline {
     if (this.failure) this.rejectDrained(this.failure); else this.resolveDrained()
   }
   stats() {
-    return {...this.metrics, ...this.surfaceStats(), logicalDemand: this.logicalDemand, physicalInFlight: this.physicalInFlight,
+    return {...this.metrics, ...this.surfaceStats(), ...this.coreStats(), logicalDemand: this.logicalDemand, physicalInFlight: this.physicalInFlight,
       nonAbortableInFlight: this.nonAbortableInFlight, queued: this.queue.length, entries: this.entries.size,
       sources: this.sources.size, physicalBytes: this.physicalBytes, residentBytes: this.residentBytes,
       inputBytes: this.inputBytes(), admissionLimited: this.admissionLimited, destroyed: this.destroyed,
@@ -532,4 +544,5 @@ class FramePipeline {
   }
 }
 Object.assign(FramePipeline.prototype, surfaceMethods)
+Object.assign(FramePipeline.prototype, coreMethods)
 module.exports = {FramePipeline}
