@@ -19,9 +19,11 @@ function createBrowserImageDecoder(platform, {maximumConcurrent = 2} = {}) {
       const {width, height, mimeType} = info
       const job = {}, state = {native: null, disposal: null}; jobs.set(job, state); ++active
       let input = data
-      job.promise = Promise.resolve().then(() => {
+      // Dispatch is synchronous so the calling TaskRunner step measures Blob
+      // copying and native setup. Only native completion remains asynchronous.
+      job.promise = new Promise(resolve => {
         const blob = new platform.Blob([input], {type: mimeType}); input = null
-        return platform.createImageBitmap(blob, {imageOrientation: 'from-image', premultiplyAlpha: 'none', colorSpaceConversion: 'none'})
+        resolve(platform.createImageBitmap(blob, {imageOrientation: 'from-image', premultiplyAlpha: 'none', colorSpaceConversion: 'none'}))
       }).then(image => {
         state.native = image
         if (!image || typeof image.close !== 'function') throw Error('Decoder returned an image without disposal')

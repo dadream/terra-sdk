@@ -42,13 +42,15 @@ function createMiniProgramImageDecoder(canvas, platform, {maximumConcurrent = 2}
       const {width, height, mimeType} = info
       const job = {}, state = {slot, assigned: false, disposal: null}; jobs.set(job, state); slot.busy = true; ++active
       let input = data
-      job.promise = Promise.resolve().then(() => {
+      // Base64 conversion/src setup is atomic native work. Keep dispatch in
+      // the caller's measured task instead of hiding it in a microtask.
+      job.promise = new Promise(resolve => {
         if (!slot.image) slot.image = canvas.createImage()
         const buffer = input.byteOffset === 0 && input.byteLength === input.buffer.byteLength ? input.buffer :
           new Uint8Array(input.buffer, input.byteOffset, input.byteLength).slice().buffer
         const source = 'data:' + mimeType + ';base64,' + platform.arrayBufferToBase64(buffer)
         input = null
-        return load(slot.image, source, () => { state.assigned = true })
+        resolve(load(slot.image, source, () => { state.assigned = true }))
       }).then(() => {
         checkDecodedShape(slot.image, width, height)
         return Object.freeze({native: slot.image, width, height})

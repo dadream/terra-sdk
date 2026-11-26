@@ -194,3 +194,16 @@ printf 'Web SDK verification passed; all test resources stopped.\n'
 # from the unchanged production ABI/runtime scenarios above.
 WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_IMAGE_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_images" \
   bash "${ROOT_DIR}/scripts/verify_lightweight_images.sh"
+
+# Full native membership, including offscreen surfaces, is independently
+# regenerated before the GL ownership/closed-cut integration gate.
+node "${ROOT_DIR}/tests/benchmarks/lightweight/capture_surface.js" \
+  "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm" "${OUTPUT_DIR}/lightweight_frame_reference"
+TERRA_BATCH_GEOMETRY_DIR="${OUTPUT_DIR}/lightweight_frame_inputs" \
+  node "${ROOT_DIR}/tests/benchmarks/lightweight/capture_batch_surface.js" \
+  "${ROOT_DIR}/viewer_verify_output/lightweight_batch/build/terra_batch.wasm" \
+  "${OUTPUT_DIR}/lightweight_frame_reference/inputs.json" "${OUTPUT_DIR}/lightweight_frame_replay.json" \
+  "${ROOT_DIR}/testdata/miniprogram/lightweight_terrain/records.json"
+WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_FRAME_PIPELINE=1 LIGHTWEIGHT_TEST_TIMEOUT=180 \
+  LIGHTWEIGHT_TERRAIN_INPUTS="${OUTPUT_DIR}/lightweight_frame_inputs" LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_frame_pipeline" \
+  bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"

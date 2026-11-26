@@ -29,6 +29,25 @@ async function run(wasmPath, baselinePath, options = {}) {
   assert(!options.upstream || controller.signal, 'Online capture needs AbortController support')
   const deadline = options.upstream ? setTimeout(() => controller.abort(), 180000) : null
   let core, report
+  // Optional offline GL fixture: sample every member of each closed cut,
+  // including offscreen members. This test writer is not a runtime allocator.
+  const geometry = options.geometryDirectory ? {buffers: new Map(), cuts: [], offset: 0, fd: null} : null
+  if (geometry) {
+    const directory = path.resolve(options.geometryDirectory)
+    assert(directory.startsWith(path.join(root, 'viewer_verify_output') + path.sep) && !fs.existsSync(directory))
+    fs.mkdirSync(directory, {recursive: true}); geometry.fd = fs.openSync(path.join(directory, 'geometry.bin'), 'wx')
+  }
+  function storeGeometry(array) {
+    const bytes = raw(array), key = sha(bytes)
+    if (geometry && !geometry.buffers.has(key)) {
+      const aligned = Math.ceil(geometry.offset / 4) * 4
+      if (aligned !== geometry.offset) fs.writeSync(geometry.fd, Buffer.alloc(aligned - geometry.offset))
+      fs.writeSync(geometry.fd, bytes)
+      geometry.buffers.set(key, {key, offset: aligned, bytes: bytes.length, type: array.constructor.name})
+      geometry.offset = aligned + bytes.length
+    }
+    return key
+  }
   const tasks = new TaskRunner({nowMs: () => performance.now(),
     setTimer: (callback, delay) => setTimeout(callback, delay), clearTimer: handle => clearTimeout(handle),
     scheduleFrame: callback => setTimeout(callback, 16), cancelFrame: handle => clearTimeout(handle)})
@@ -122,7 +141,7 @@ async function run(wasmPath, baselinePath, options = {}) {
             if (!patterns.has(draw.uvPattern)) patterns.set(draw.uvPattern, core.sharedBuffer(draw.uvPattern))
             uv.set(patterns.get(draw.uvPattern))
           }
-          result.set(drawKey(draw), {...draw, positions: sha(raw(positions)), uv: sha(raw(uv))})
+          result.set(drawKey(draw), {...draw, positions: storeGeometry(positions), uv: storeGeometry(uv)})
         }
       } while (!batch.finished)
       return result
@@ -136,6 +155,7 @@ async function run(wasmPath, baselinePath, options = {}) {
       range: 9567, tilt: -76.3 * Math.PI / 180, yaw: 68.27680000002681 * Math.PI / 180})
     assert.deepStrictEqual(core.cameraSnapshot().projectionView, baseline.cuts[0].frame.projectionView)
     assert.strictEqual(sha(raw(core.sharedBuffer(0xffffffff))), baseline.indices)
+    if (geometry) geometry.indices = storeGeometry(core.sharedBuffer(0xffffffff))
     let rootState
     for (; serial < 1000; ++serial) {
       rootState = timed('step', () => core.step(.02, {...options.budget, topologyChanges: 0}))
@@ -146,6 +166,7 @@ async function run(wasmPath, baselinePath, options = {}) {
     assert(serial < 1000)
     const roots = capture(rootState), cuts = []
     assert.strictEqual(roots.size, 16)
+    if (geometry) geometry.cuts.push({id: 'root', root: true, complete: true, frame: baseline.cuts[0].frame, draws: [...roots.values()]})
     for (const target of baseline.cuts) {
       let state, rounds = 0
       const startRequests = requestCount, startNoData = noData
@@ -158,6 +179,8 @@ async function run(wasmPath, baselinePath, options = {}) {
       }
       assert(rounds < 10000, 'Batch core did not settle')
       const surfaces = capture(state)
+      if (geometry) geometry.cuts.push({id: target.id, threshold: target.threshold, complete: true,
+        frame: target.frame, draws: [...surfaces.values()]})
       const visible = [...surfaces.values()].filter(draw => draw.visible)
       const expected = new Map(target.draws.map(draw => {
         const k = draw.key
@@ -190,8 +213,18 @@ async function run(wasmPath, baselinePath, options = {}) {
       runtime: {node: process.versions.node, v8: process.versions.v8, platform: process.platform, arch: process.arch},
       budget: options.budget || {}, inheritedNoData: false, geometryEqual: true, cuts, componentMilliseconds: summary,
       inputPipeline: pipeline.stats(), taskRunner: tasks.stats()}
+    if (geometry) {
+      const binary = fs.readFileSync(path.join(options.geometryDirectory, 'geometry.bin'))
+      const artifact = {schema: 'terra.complete-cut-input.v1', wasmSha256: sha(wasm), terrainSha256: catalogue.sha256,
+        manifest: baseline.manifest, viewport: baseline.viewport, indices: geometry.indices, buffers: [...geometry.buffers.values()],
+        cuts: geometry.cuts, referenceCuts: baseline.cuts, geometryBytes: binary.length, geometrySha256: sha(binary),
+        baselineGeometrySha256: baseline.geometrySha256}
+      fs.writeFileSync(path.join(options.geometryDirectory, 'inputs.json'), JSON.stringify(artifact) + '\n')
+      report.geometry = {directory: options.geometryDirectory, bytes: binary.length, sha256: artifact.geometrySha256}
+    }
     return report
   } finally {
+    if (geometry && geometry.fd !== null) fs.closeSync(geometry.fd)
     if (core) core.destroy()
     if (deadline) clearTimeout(deadline)
     controller.abort()
@@ -222,6 +255,7 @@ if (!isMainThread) {
     assert(path.resolve(output).startsWith(path.join(root, 'viewer_verify_output') + path.sep))
     const directory = path.resolve(output.replace(/\.json$/, '') + '-records')
     const options = {pack: pack && pack !== '-' ? path.resolve(pack) : undefined, upstream, directory,
+      geometryDirectory: process.env.TERRA_BATCH_GEOMETRY_DIR,
       runId: upstream ? 'acquisition' : 'direct',
       budget: {heightOperations: Number(process.env.TERRA_BATCH_HEIGHT_OPERATIONS || 2),
         priorityUpdates: Number(process.env.TERRA_BATCH_PRIORITY_UPDATES || 256)}}
@@ -230,7 +264,7 @@ if (!isMainThread) {
     let worker
     try {
       const result = await new Promise((resolve, reject) => {
-        worker = new Worker(__filename, {workerData: {wasm, baseline, options: {...options, runId: 'worker'}}})
+        worker = new Worker(__filename, {workerData: {wasm, baseline, options: {...options, geometryDirectory: undefined, runId: 'worker'}}})
         let message
         worker.once('message', value => { message = value })
         worker.once('error', reject)

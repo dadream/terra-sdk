@@ -185,3 +185,34 @@ CloudBase 在发出前可以取消；发出后保留原 Promise 和有效迟到�
 本阶段完整 `verify_baseline.sh` 与 `verify_sdk_release.sh` 均通过，记录为 `lightweight_images_baseline_20261126.log`、`lightweight_images_release_20261126.log`，编译日志零 `warning:`。新增三项契约在两轮门禁的仓库 Node 12 环境均通过；发布门禁的真实浏览器 `lightweight_images_web_sdk_20261126/summary.json` 为 `passed=true`，其 `lightweight_images/report.json` 四组图像测试也全部通过。专用 Xvfb、浏览器、18765/18768 测试 HTTP 服务已停止，profile 已清理。
 
 `lightweight_images_inputs_20261126.json` 记录 12 个代码/测试文件的受检指纹，完整门禁前后完全一致，本记录仅在门禁后补充结果。`lightweight_images_production_graphs_20261126.json` 确认 Browser/Worker/Mini Program 生产依赖图不含本轮修改的运行时代码；生产仍为 ABI 49，因此既有浏览器回归不能视为新 FramePipeline 已上线。提交、18766 本地服务重建与有限静态资源检查由 `viewer_verify_output/workstation_web/deployment/images-20261126.json` 记录。整体目标仍未完成，下一阶段实施 RenderHAL、完整切面资源准入与原子交接，再进行生产替换及同画质性能验收。
+
+## Phase 2：完整切面与 GPU 资源接入同一管线
+
+`frame_surfaces.js` 是 `FramePipeline` 的方法拆分，所有状态仍属于同一实例；没有增加第二套调度器或资源账本。`stageCut()` 接受经过可信拓扑校验的完整切面，并在启动资源生产器前为整个目标切面预留 GPU 载荷额度。根切面、显示切面、候选切面及尚未取得退役凭证的资源共同计费；共享资源通过所有者集合持有。根与目标即超过字节或句柄容量时明确拒绝；仅旧、新并集超额时先发布已驻留的根切面，再等待旧资源退役。默认至多保留 8 个尚未关闭的计划，避免快速替换把清理任务和元数据无限堆积。
+
+切面规划、准入引用安装、几何准备和取消清理通过现有 `TaskRunner` 分步推进；后台没有“反复扫描全部缓存寻找可退役资源”的轮询。最后一个所有者释放时直接加入有界退役批次。GPU 上传工作区与下载、图像检查及解码共用输入预算。资源生产器只能返回载荷，不能覆盖已经核准的字节数、资源类型或尺寸。图像资源同时获得下载、解码、上传的后续额度；图像租约和原始输入直到上传的 GPU 完成凭证到达才释放，换源不会提前关闭正在使用的 native image。
+
+`WebGLRenderHAL` 仅管理不透明 GL 句柄、上传、绘制与完成凭证，不负责准入。每个有界上传批次统一检查 GL 错误；HTML 图像加载成功不等同于纹理可用。候选上传失败不发布新切面，并保留失败批次的额度直到完成凭证到达。绘制前检查整批句柄与绑定，正常 draw 循环不逐项调用 `getError()`。WebGL2 使用零超时 fence 查询；WebGL1 使用 EXT timer query 的可用状态，依据扩展规范中“先前 GL 状态和 framebuffer 更改已经完成”的条件，而不是读取耗时数值：[EXT_disjoint_timer_query](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_disjoint_timer_query.txt)。查询必须跨实际事件循环轮次；单个 RAF 本身不被当作完成证明。缺少凭证能力、凭证分配失败或等待失败时保留额度，仅在容量压力或销毁时显式执行并计时 `finish()`。这里证明的是提交工作完成和应用资源可以退役，不是驱动立即把物理页归还系统。
+
+上下文丢失使旧 epoch 的句柄失效，排空对应管线所有权；不会在新上下文删除旧 GL 对象。当前测试由捕获所有者在恢复后显式重新提交根/当前切面，尚未实现生产运行时的自动重建。仍有效源的编码响应缓存可以保留，不能把这部分有界缓存误判为 GL 泄漏。
+
+补充的快速恢复测试发现：大量旧引用尚未清理、旧上传回执又在恢复之后到达时，仅检查当前 `surfaceLost` 布尔值会把旧条目标为 resident，新的小切面复用它后可能一直等待。失败复现为 `lightweight_surfaces_restore_regression_20261126.log`。修正为每个 GPU 条目携带创建时的上下文代次；准入不复用旧代次，准备及上传完成回调也必须核对代次。100 个旧资源与只复用末尾一个资源的新切面已通过回归，不能把普通异步恢复测试替代这个重入反例。
+
+图像 HAL 的 Blob 构造、Base64 转换及原生加载发起已移入调用它们的同步步骤，现计入 `TaskRunner.maximumAtomicMs`，原生完成仍异步。确定性测试验证 10 ms 的原子操作会被记录为超时；不会把任务切片宣称为能抢占 native 调用。
+
+本轮专项证据：
+
+- `render_hal_test.js`：上传接受与物理完成分离、失败批次保留、上下文 epoch、GL1 query/GL2 fence、凭证容量、失败凭证不阻塞后续查询及计时 finish 回退。
+- `frame_surface_pipeline_test.js`：完整切面准入、原子发布、根桥接、句柄容量不足、失败批次保留、生产器不能扩大上传尺寸、图像源释放与 GPU 租约、取消风暴、恢复重提交及销毁归零。
+- `capture_batch_surface.js` 可导出全部原生切面成员，包括屏幕外资源。`lightweight_complete_replay_20261126_2.json` 的 Direct/Worker 回放一致，三个切面分别为 324/400/986 个片段，根切面 16 个；与既有 ABI 的 79/110/450 个根覆盖及可见 draw 的几何仍逐字节相同。完整几何夹具为 30776708 B，SHA-256 `b517137e697f670598b91601c86eefa9bbde8c0e29704b03cb555770afd94827`。
+- `lightweight_frame_gl_20261126_3/report.json`：真实 WebGL1/2 × ImageBitmap/HTML 图像池四组通过。986 片段切面与根覆盖共需 1023 个 GPU 资源，在 27611920 B 准入上限内完成根桥接；最终与旧 ABI 可见成员的独立 GL 提交逐像素一致。坏 JPEG 在 ImageBitmap 原生准备或 HTML 图像的 GL 上传边界失败，两种情况都保留原画面；上下文恢复后像素一致。普通交接使用异步凭证；最终销毁每组两次同步 finish，而非逐资源等待。第一轮 `_1` 将有效编码缓存误当作丢失上下文后必须释放的资源，按失败保留；修正测试预期后的 `_2` 通过，`_3` 还验证批量销毁。
+
+这组测试使用冻结完整几何作为外部夹具，布局预处理和独立参考渲染占用另行报告，不计入被测管线的受管额度；它尚不证明实时 Wasm 采样、Worker 拷贝及完整 SDK 的总内存满足预算。四组任务原子步骤最大约 3.0–3.5 ms，有超出 2.5 ms 的记录，不能据此宣布主线程延迟目标达标。HTML 图像池仍是浏览器中的适配器验证，不是 WX 真机验收。GPU 定时、S1–S6 同画质性能、自动恢复、实时 Core/Worker 接入、安全高度查询和生产入口替换仍待后续阶段完成。
+
+当前 RenderHAL 的纹理契约为 RGBA8、LINEAR、CLAMP_TO_EDGE，不生成 mipmap；参考渲染器使用相同采样设置。此处像素一致性不能扩展为所有现有生产采样模式均已完成迁移。
+
+本阶段最终完整门禁为 `lightweight_surfaces_baseline_20261126_2.log` 与 `lightweight_surfaces_release_20261126_2.log`，两者均通过，编译日志零 `warning:`。生产 Web 汇总 `lightweight_surfaces_web_sdk_20261126_2/summary.json` 为 `passed=true`，其中图像专项和新切面专项也均通过。新切面四组 GPU 载荷峰值均为 27607828 B，输入受管额度峰值为 3271161–3695397 B，任务原子步骤最大 3.2–3.5 ms；最后所有受管载荷、GL 资源、任务和帧回调归零，每组销毁两次同步 finish。浏览器/profile、18765/18768 夹具服务和专用 Xvfb 均已清理，Docker 控制面无残留测试容器。
+
+第一轮完整子门禁通过，但运行期间补修了快速恢复竞态，结束时的输入一致性检查按预期拒绝该轮作为最终冻结证据。两文件差异保存在 `lightweight_surfaces_epoch_fix_20261126.json`。第二轮 `lightweight_surfaces_inputs_20261126_2.json` 冻结的 13 个代码/测试文件在完整门禁前后保持一致；本记录只在门禁后补充结果。
+
+`lightweight_surfaces_production_graphs_20261126_2.json` 确认 Browser/Worker/Mini Program 的 156/68/142 个模块依赖图均未引入本阶段的新运行时代码。生产仍为 ABI 49，新管线仍处于隔离集成阶段。提交及 18766 本地服务重建、有限静态请求核验记录于 `viewer_verify_output/workstation_web/deployment/surfaces-20261126.json`。整体重构目标保持未完成，下一阶段连接实时 Core/Worker、捕获租约和自动恢复，再进行生产入口替换。

@@ -7,6 +7,10 @@ python3 -c 'import os,sys; entries=os.scandir(sys.argv[1]); next(entries,None); 
 TERRAIN_INPUTS=${LIGHTWEIGHT_TERRAIN_INPUTS:-}
 CASE_NAME=surface
 if [ -n "${TERRAIN_INPUTS}" ]; then CASE_NAME=terrain; fi
+if [ "${LIGHTWEIGHT_FRAME_PIPELINE:-0}" = 1 ]; then
+  test -n "${TERRAIN_INPUTS}"
+  CASE_NAME=frame_pipeline
+fi
 OUTPUT_DIR=${LIGHTWEIGHT_OUTPUT_DIR:-${ROOT_DIR}/viewer_verify_output/lightweight_${CASE_NAME}_$(date +%Y%m%d_%H%M%S)}
 BROWSER_BIN=${WEB_SDK_BROWSER_BIN:?Set WEB_SDK_BROWSER_BIN to a Chromium-compatible executable}
 PORT=${LIGHTWEIGHT_TEST_PORT:-18768}
@@ -14,9 +18,9 @@ case "${OUTPUT_DIR}" in "${ROOT_DIR}/viewer_verify_output/"*) ;; *) exit 2 ;; es
 test ! -e "${OUTPUT_DIR}"
 mkdir -p "${OUTPUT_DIR}/site" "${OUTPUT_DIR}/profile"
 
-node - "${ROOT_DIR}" "${OUTPUT_DIR}/site" "${TERRAIN_INPUTS}" <<'JS'
+node - "${ROOT_DIR}" "${OUTPUT_DIR}/site" "${TERRAIN_INPUTS}" "${CASE_NAME}" <<'JS'
 const fs = require('fs'), path = require('path')
-const [root, output, inputs] = process.argv.slice(2)
+const [root, output, inputs, caseName] = process.argv.slice(2)
 const {browserBundle} = require(path.join(root, 'scripts/sdk_modules'))
 const entries = {
   lightweightSurface: 'adapters/webgl/lightweight_surface.js',
@@ -32,9 +36,18 @@ if (inputs) {
   for (const name of ['inputs.json', 'geometry.bin'])
     fs.copyFileSync(path.join(source, name), path.join(output, 'inputs', name))
 }
+if (caseName === 'frame_pipeline') {
+  Object.assign(entries, {pipeline: 'sdk/js/runtime/frame_pipeline.js', renderHAL: 'adapters/webgl/render_hal.js',
+    tasks: 'adapters/browser/task_runner.js', transport: 'adapters/browser/transport.js',
+    browserImage: 'adapters/browser/image_decode.js', miniImage: 'adapters/miniprogram/image_decode.js'})
+  fs.copyFileSync(path.join(root, 'testdata/datasets/ps_1k/reference/texture/00/0000/0000/0000/0000.jpg'), path.join(output, 'tile.jpg'))
+  fs.writeFileSync(path.join(output, 'invalid.jpg'), Buffer.from([
+    255,216,255,192,0,17,8,0,1,0,1,3,1,17,0,2,17,0,3,17,0,
+    255,218,0,12,3,1,0,2,0,3,0,0,63,0,1,2,3,255,217]))
+}
 fs.writeFileSync(path.join(output, 'sdk.js'), browserBundle(root, entries))
-fs.copyFileSync(path.join(root, 'tests/web_sdk/lightweight_' + (inputs ? 'terrain' : 'surface') + '_test.js'), path.join(output, 'test.js'))
-fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><meta charset="utf-8"><title>Lightweight surface evidence</title><pre id="report"></pre><script src="sdk.js"></script><script src="test.js"></script>')
+fs.copyFileSync(path.join(root, 'tests/web_sdk/lightweight_' + caseName + '_test.js'), path.join(output, 'test.js'))
+fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><title>Lightweight surface evidence</title><pre id="report"></pre><script src="sdk.js"></script><script src="test.js"></script>')
 JS
 
 SERVER_PID=
@@ -60,7 +73,7 @@ done
 set +e
 node "${ROOT_DIR}/scripts/run_chromium_evidence.js" --browser "${BROWSER_BIN}" \
   --profile "${OUTPUT_DIR}/profile" --url "http://127.0.0.1:${PORT}/" --local-fixture 1 \
-  --dom-output "${OUTPUT_DIR}/result.html" --log-output "${OUTPUT_DIR}/browser.log" --timeout 90
+  --dom-output "${OUTPUT_DIR}/result.html" --log-output "${OUTPUT_DIR}/browser.log" --timeout "${LIGHTWEIGHT_TEST_TIMEOUT:-90}"
 RUNNER_STATUS=$?
 set -e
 cleanup

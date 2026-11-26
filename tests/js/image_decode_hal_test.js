@@ -5,6 +5,7 @@ const {inspectEncodedImage, requireInspectedImage} = require('../../sdk/js/image
 const {createBrowserImageDecoder} = require('../../adapters/browser/image_decode')
 const {createMiniProgramImageDecoder} = require('../../adapters/miniprogram/image_decode')
 const {maximumImageQuote, quoteImage} = require('../../sdk/js/imagery/image_decode_budget')
+const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 
 function deferred() {
   let resolve, reject
@@ -124,13 +125,28 @@ async function mini() {
   assert.strictEqual(hal.stats().nativeMemoryReleaseObservable, false)
 }
 
+async function measuredDispatch() {
+  let now = 0, timer = null, job
+  const runner = new TaskRunner({nowMs: () => now, setTimer(fn) { timer = fn; return 1 }, clearTimer() { timer = null },
+    scheduleFrame() { throw Error('Unexpected frame') }, cancelFrame() {}}, {maximumSliceMs: 2.5, maximumSteps: 8})
+  const decoder = createBrowserImageDecoder({Blob: class { constructor() { now += 7 } }, createImageBitmap() {
+    now += 3; return Promise.resolve({width: 256, height: 256, close() {}})
+  }})
+  const task = runner.runBackground((function* () { job = decoder.decode(data, info); yield })())
+  const first = timer; timer = null; first()
+  assert.strictEqual(runner.stats().maximumAtomicMs, 10, 'Native synchronous dispatch escaped TaskRunner timing')
+  assert.strictEqual(runner.stats().overruns, 1)
+  while (timer) { const callback = timer; timer = null; callback() }
+  await task.promise; await job.promise; await decoder.dispose(job); decoder.destroy(); await runner.destroy()
+}
+
 async function main() {
   assert(maximumImageQuote(limits).workBytes >= quoteImage(info).workBytes)
   assert(maximumImageQuote(limits, true).workBytes >= quoteImage(info, true).workBytes)
   assert(quoteImage(info, true).residentBytes > quoteImage(info).residentBytes)
   assert.strictEqual(quoteImage(info, true).residentBytes, quoteImage(info, true).workBytes)
   assert.throws(() => maximumImageQuote({...limits, maximumBytes: Number.MAX_SAFE_INTEGER}), /range/)
-  await browser(); await mini()
+  await browser(); await mini(); await measuredDispatch()
   console.log('ImageDecodeHAL: inspected byte identity, physical completion, dimension rejection, retained disposal failures, pooled reset, stale job fencing and cleanup passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })
