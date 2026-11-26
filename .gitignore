@@ -1,7 +1,7 @@
 /build/
 /out/
 /Testing/
-/workspace_old/
+/workspace_old
 /viewer_verify_output/
 /viewer_*.log
 /.cache/

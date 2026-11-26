@@ -2567,6 +2567,41 @@ class TerraGlobeRuntime {
     }
   }
 
+  status() {
+    const frame = this.lastFrame, update = this.lastSurface && this.lastSurface.updateState
+    const renderer = this.renderer ? this.renderer.status() : null
+    if (this.meshCapacityBlocked && renderer && renderer.quality) {
+      renderer.quality = Object.assign({}, renderer.quality, {state: 'limited', ready: false,
+        settled: false, limitationReasons: (renderer.quality.limitationReasons || []).concat('terrain-memory')})
+    }
+    return {
+      radiusMeters: this.manifest && this.manifest.radius,
+      view: this.camera && this.getView(),
+      viewport: {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
+        devicePixelRatio: this.budget.devicePixelRatio},
+      cameraGround: this.cameraGround ? Object.assign({}, this.cameraGround,
+        {demand: this.groundDemands.state()}) : null,
+      walk: this.walkController.state(),
+      frame: frame && {sequence: frame.sequence, loadedRecordCount: frame.loadedRecordCount,
+        drawCount: frame.drawCount},
+      resources: update && {limitedByCapacity: update.limitedByCapacity,
+        achievedLodError: update.achievedLodError, requestedLodThreshold: update.requestedLodThreshold,
+        pendingMeshGroups: update.pendingMeshGroups, pendingPriorityUpdateCount: update.pendingPriorityUpdateCount,
+        budgetExhausted: update.budgetExhausted},
+      terrainSelection: {
+        desiredViewRevision: this.abi && this.abi.isWorker ? this.abi.viewRevision : this.cameraRevision,
+        preparedViewRevision: this.lastSurface && this.lastSurface.selectionViewRevision,
+        presentedViewRevision: this.presentedSurface && this.presentedSurface.selectionViewRevision,
+        presentedModelRevision: this.presentedSurface && this.presentedSurface.updateState &&
+          this.presentedSurface.updateState.modelRevision
+      },
+      terrain: this.scheduler.stats(), renderer,
+      performance: {frameCoordinator: this.frameClock.pendingState()},
+      contextLost: this.renderer ? this.renderer.contextLost : false,
+      paused: this.paused, error: this.lastError
+    }
+  }
+
   state() {
     const renderer = this.renderer ? this.renderer.stats() : null
     if (this.meshCapacityBlocked && renderer && renderer.quality) {

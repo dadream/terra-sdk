@@ -37,7 +37,10 @@ if [ ! -f "${WASM_PACKAGE_DIR}/wasm/terra_sdk.wasm" ] || \
   exit 2
 fi
 
-RELEASE_CONTAINER_DIR="/wksp${RELEASE_DIR#"${ROOT_DIR}/workspace_old"}"
+# RELEASE_DIR and PACKAGE_ROOT are canonical paths. workspace_old can be a
+# link into the mounted data volume; strip the canonical package prefix before
+# mapping to Docker's explicit /wksp bind, rather than its host-side alias.
+RELEASE_CONTAINER_DIR="/wksp/package/${RELEASE_DIR#"${PACKAGE_ROOT}/"}"
 NATIVE_NAME="terra-sdk-${SDK_VERSION}-native"
 MINIPROGRAM_NAME="terra-sdk-${SDK_VERSION}-miniprogram"
 NATIVE_ARCHIVE="${NATIVE_NAME}.tar.gz"

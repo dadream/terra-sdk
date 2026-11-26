@@ -493,6 +493,9 @@ export class TerraViewer {
   project(coordinate: [number, number] |
     [number, number, number]): Projection
   getState(): ViewerState
+  /** UI state without diagnostic timing distributions and resource ledgers.
+   * The payload-free statechange event signals that a new status is available. */
+  getStatus(): ViewerStatus
   getSceneState(): SceneState
   on(type: string, listener: (event: any) => void): Function
   off(type: string, listener: Function): boolean
@@ -624,5 +627,17 @@ export interface ViewerState {
   cameraMotion: CameraMotionState | null
   terrainSelection: {resourceInputs: TerrainInputDiagnostics; [key: string]: unknown}
   paused: boolean
+  [key: string]: unknown
+}
+
+export interface ViewerStatus {
+  schema: 'terra.viewer-status.v1'
+  mode: ViewerMode
+  view: ViewState
+  scene: SceneState
+  cameraMotion: CameraMotionState | null
+  paused: boolean
+  radiusMeters: number
+  viewport: {width: number; height: number; devicePixelRatio: number}
   [key: string]: unknown
 }

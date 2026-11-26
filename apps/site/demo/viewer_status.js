@@ -75,5 +75,54 @@
     } catch (_) { return null }
   }
 
-  return { distance, center, scale }
+  // Coalesce notifications without an idle poll. Diagnostics have their own
+  // lifetime and are never collected while the HUD or document is hidden.
+  function observe(viewer, options) {
+    const setTimer = options.setTimer || setTimeout, clearTimer = options.clearTimer || clearTimeout
+    let statusTimer = null, debugTimer = null, debugVisible = false, active = true, destroyed = false
+    const cancel = () => {
+      if (statusTimer !== null) clearTimer(statusTimer)
+      if (debugTimer !== null) clearTimer(debugTimer)
+      statusTimer = debugTimer = null
+    }
+    function refresh() {
+      if (destroyed || !active) return
+      if (statusTimer !== null) clearTimer(statusTimer)
+      statusTimer = null
+      options.onStatus(viewer.getStatus())
+    }
+    function schedule() {
+      if (!destroyed && active && statusTimer === null) statusTimer = setTimer(refresh, 250)
+    }
+    function diagnostics() {
+      debugTimer = null
+      if (destroyed || !active || !debugVisible) return
+      options.onDiagnostics(viewer.getState())
+      if (!destroyed && active && debugVisible) debugTimer = setTimer(diagnostics, 250)
+    }
+    const events = ['statechange', 'camerachange', 'cameramotion']
+    events.forEach(type => viewer.on(type, schedule))
+    refresh()
+    return {
+      refresh,
+      setDebugVisible(visible) {
+        debugVisible = Boolean(visible)
+        if (debugTimer !== null) clearTimer(debugTimer)
+        debugTimer = null
+        if (debugVisible) diagnostics()
+      },
+      setActive(value) {
+        active = Boolean(value)
+        cancel()
+        if (active) { refresh(); if (debugVisible) diagnostics() }
+      },
+      destroy() {
+        destroyed = true
+        cancel()
+        events.forEach(type => viewer.off(type, schedule))
+      }
+    }
+  }
+
+  return { distance, center, scale, observe }
 })

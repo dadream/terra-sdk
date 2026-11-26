@@ -27,4 +27,66 @@ assert(globe && globe.meters > 0)
 assert(points[1][0] >= -180 && points[1][0] <= 180)
 assert(points[1][0] < 0, 'eastward projection should cross the date line')
 assert.strictEqual(points[1][2], 100)
-console.log('Map status formatting and projection-based scale passed')
+// The visible map UI updates on invalidation even while diagnostics are closed.
+// Virtual time proves ownership only, not real frame or rendering performance.
+let clock = 0, nextTimer = 0, statusReads = 0, diagnosticReads = 0, statusRenders = 0, debugRenders = 0
+const timers = new Map(), events = new Map()
+const viewer = {
+  on(type, listener) { events.set(type, listener) },
+  off(type, listener) { assert.strictEqual(events.get(type), listener); events.delete(type) },
+  getStatus() { return {revision: ++statusReads} },
+  getState() { return {diagnostics: ++diagnosticReads} }
+}
+const options = {
+  setTimer(callback, delay) { const id = ++nextTimer; timers.set(id, {callback, at: clock + delay}); return id },
+  clearTimer(id) { timers.delete(id) },
+  onStatus(value) { assert(value.revision); ++statusRenders },
+  onDiagnostics(value) { assert(value.diagnostics); ++debugRenders }
+}
+function advance(milliseconds) {
+  const end = clock + milliseconds
+  for (;;) {
+    const due = [...timers].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0]
+    if (!due) break
+    timers.delete(due[0]); clock = due[1].at; due[1].callback()
+  }
+  clock = end
+}
+const observer = status.observe(viewer, options)
+assert.strictEqual(statusReads, 1)
+advance(1000)
+assert.strictEqual(statusReads, 1, 'An idle hidden HUD polled status')
+for (let i = 0; i < 100; ++i) events.get('statechange')()
+events.get('camerachange')(); events.get('cameramotion')()
+assert.strictEqual(timers.size, 1, 'State notifications were not coalesced')
+advance(250)
+assert.strictEqual(statusReads, 2)
+assert.strictEqual(diagnosticReads, 0, 'Hidden HUD collected diagnostics')
+observer.setDebugVisible(true)
+advance(500)
+assert.strictEqual(diagnosticReads, 3)
+observer.setDebugVisible(false)
+advance(1000)
+assert.strictEqual(diagnosticReads, 3, 'Closing HUD did not stop its timer')
+observer.setDebugVisible(true)
+observer.setActive(false)
+events.get('statechange')()
+advance(1000)
+assert.strictEqual(diagnosticReads, 4, 'Hidden document kept collecting diagnostics')
+assert.strictEqual(statusReads, 2)
+observer.setActive(true)
+assert.strictEqual(statusReads, 3)
+assert.strictEqual(diagnosticReads, 5)
+events.get('statechange')()
+observer.destroy()
+assert.strictEqual(events.size, 0)
+assert.strictEqual(timers.size, 0, 'Destroyed observer retained callbacks')
+advance(1000)
+assert.strictEqual(statusRenders, 3)
+assert.strictEqual(debugRenders, 5)
+let reentrant
+const reentrantOptions = Object.assign({}, options, {onDiagnostics() { reentrant.destroy() }})
+reentrant = status.observe(viewer, reentrantOptions)
+reentrant.setDebugVisible(true)
+assert.strictEqual(timers.size, 0, 'Diagnostic callback resurrected a destroyed observer')
+console.log('Map status formatting, projection scale, invalidation, hidden HUD, pause and teardown passed')

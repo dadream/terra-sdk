@@ -11,7 +11,10 @@ Module._resolveFilename = function (...args) {
   if (relative.startsWith('sdk/js/') || relative.startsWith('adapters/')) {
     const target = path.join(packaged, relative)
     if (!fs.existsSync(target)) throw new Error('Packaged SDK module missing: ' + relative)
-    return target
+    // Keep one module identity when workspace_old is a symlink into the test
+    // data mount. Nested package requires already resolve to this real path;
+    // returning the alias here duplicates singleton tokens such as TASK_WAIT.
+    return fs.realpathSync(target)
   }
   return file
 }

@@ -2514,6 +2514,7 @@ class TerraWebGlRenderer {
     this.performanceStats.lastFrameAt = 0
   }
 
+  status() { return rendererStats(this, false, true) }
   stats(exactTimings = false) { return rendererStats(this, exactTimings) }
 
 }

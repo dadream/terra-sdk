@@ -75,7 +75,9 @@
     flightTracking: false,
     flightPhase: 'ready',
     flightProgress: 0,
-    diagnosticsTimer: null,
+    statusObserver: null,
+    scaleSignature: null,
+    scale: null,
     environmentFrame: null,
     resizeObserver: null,
     destroyed: false
@@ -114,7 +116,8 @@
   updateStaticLabels()
   window.addEventListener('terra-language-change', () => {
     updateStaticLabels()
-    diagnostics()
+    if (state.statusObserver) state.statusObserver.refresh()
+    if (state.debugVisible && state.viewer) diagnostics(state.viewer.getState())
   })
 
   function installCanvasAdapter() {
@@ -253,6 +256,7 @@
       elements.debug.hidden = true
       elements.scenarioControls.hidden = true
       elements.debugToggle.setAttribute('aria-pressed', 'false')
+      if (state.statusObserver) state.statusObserver.setDebugVisible(false)
       if (state.viewer) {
         state.viewer.debug.setRendering({ textureState: false })
       }
@@ -272,7 +276,7 @@
     elements.observeSun.addEventListener('click', () => {
       if (!state.viewer || !isGlobe) return
       try {
-        const runtimeState = state.viewer.getState()
+        const runtimeState = state.viewer.getStatus()
         const view = state.viewer.camera.getView()
         const radius = Number(runtimeState.radiusMeters)
         if (!Number.isFinite(radius) || radius <= 0) {
@@ -376,7 +380,12 @@
     elements.viewMode.textContent = viewAction
     document.getElementById('top-down').title = viewAction
     document.getElementById('top-down').setAttribute('aria-label', viewAction)
-    const scale = viewerStatus.scale(view, current.radiusMeters, coordinate => state.viewer.project(coordinate))
+    const signature = JSON.stringify([view, current.viewport, current.radiusMeters, Boolean(current.frame)])
+    if (signature !== state.scaleSignature) {
+      state.scaleSignature = signature
+      state.scale = viewerStatus.scale(view, current.radiusMeters, coordinate => state.viewer.project(coordinate))
+    }
+    const scale = state.scale
     elements.scaleReadout.hidden = !scale
     if (scale) {
       elements.scaleReadout.title = text('demo.scale')
@@ -448,6 +457,7 @@
       elements.scenarioControls.hidden = !state.debugVisible || !isGlobe
       elements.debugToggle.setAttribute('aria-pressed',
         state.debugVisible ? 'true' : 'false')
+      state.statusObserver.setDebugVisible(state.debugVisible)
     })
     elements.imagery.addEventListener('change', () => {
       if (!state.viewer || !isGlobe) return
@@ -477,9 +487,32 @@
     return Number.isFinite(value) ? value.toFixed(digits) : '-'
   }
 
-  function diagnostics() {
-    if (!state.viewer) return
-    const current = state.viewer.getState()
+  function renderStatus(current) {
+    const view = current.view || {}, eyeMode = view.schema === 'terra.eye-view.v1'
+    document.getElementById('walk-enter').disabled = eyeMode
+    document.getElementById('walk-forward').disabled = !eyeMode || Boolean(current.walk && current.walk.pending)
+    document.getElementById('walk-stop').disabled = !current.walk || !current.walk.pending
+    document.getElementById('walk-exit').disabled = !eyeMode
+    for (const id of ['zoom-in', 'zoom-out', 'top-down', 'tilt-45', 'observe-sun'])
+      document.getElementById(id).disabled = eyeMode
+    updateMapStatus(current, view)
+    renderFlight(current.cameraMotion)
+    const frame = current.frame || {}, textures = current.renderer && current.renderer.textures || {}
+    elements.frame.textContent = `${text('demo.frame')} ${frame.sequence || 0} · ` +
+      `${text('demo.patches')} ${frame.loadedRecordCount || 0} · ` +
+      `${text('demo.draws')} ${frame.drawCount || 0} · ` +
+      `${text('demo.textures')} ${textures.entries || 0}`
+    const scene = current.scene
+    const label = scene.status === 'failed' ? 'failed' : scene.ready ? 'ready'
+      : ['capacity-limited', 'source-limited', 'degraded'].includes(scene.status) ? 'limited'
+      : scene.status === 'refining' ? 'refining' : 'loading'
+    elements.runtime.textContent = text('demo.status.' + label)
+    document.getElementById('scene-readiness').textContent = text('demo.scene.label') + ': ' +
+      text('demo.status.' + label)
+    document.documentElement.dataset.terraStatus = scene.status
+  }
+
+  function diagnostics(current) {
     const frame = current.frame || {}
     const renderer = current.renderer || {}
     const textures = renderer.textures || {}
@@ -498,30 +531,7 @@
       ? `${number(value.p95Ms, 1)}ms×${value.count}` : '—'
     const atmosphere = current.atmosphere || {}
     const view = current.view || {}
-    const eyeMode = view.schema === 'terra.eye-view.v1'
-    document.getElementById('walk-enter').disabled = eyeMode
-    document.getElementById('walk-forward').disabled = !eyeMode || Boolean(current.walk && current.walk.pending)
-    document.getElementById('walk-stop').disabled = !current.walk || !current.walk.pending
-    document.getElementById('walk-exit').disabled = !eyeMode
-    for (const id of ['zoom-in', 'zoom-out', 'top-down', 'tilt-45', 'observe-sun'])
-      document.getElementById(id).disabled = eyeMode
     const target = view.target || view.position || {}
-    updateMapStatus(current, view)
-    renderFlight(current.cameraMotion)
-    const presentationFrame = rendererPerformance.render &&
-      rendererPerformance.render.count
-    elements.frame.textContent = `${text('demo.frame')} ${presentationFrame || 0} · ` +
-      `${text('demo.patches')} ${frame.loadedRecordCount || 0} · ` +
-      `${text('demo.draws')} ${frame.drawCount || 0} · ` +
-      `${text('demo.textures')} ${textures.entries || 0}`
-    const scene = current.scene
-    const label = scene.status === 'failed' ? 'failed' : scene.ready ? 'ready'
-      : ['capacity-limited', 'source-limited', 'degraded'].includes(scene.status) ? 'limited'
-      : scene.status === 'refining' ? 'refining' : 'loading'
-    elements.runtime.textContent = text('demo.status.' + label)
-    document.getElementById('scene-readiness').textContent = text('demo.scene.label') + ': ' +
-      text('demo.status.' + label)
-    document.documentElement.dataset.terraStatus = scene.status
     const targetText = isGlobe
       ? `${number(target.longitudeDegrees, 5)}, ${number(target.latitudeDegrees, 5)}`
       : `${number(target.x, 2)}, ${number(target.y, 2)}`
@@ -691,7 +701,7 @@
     if (state.destroyed) return
     state.destroyed = true
     if (state.scenarioController) state.scenarioController.abort()
-    if (state.diagnosticsTimer) window.clearInterval(state.diagnosticsTimer)
+    if (state.statusObserver) state.statusObserver.destroy()
     if (state.environmentFrame !== null) {
       window.cancelAnimationFrame(state.environmentFrame)
       state.environmentFrame = null
@@ -743,10 +753,13 @@
       if (state.viewer) state.viewer.resize(viewport())
     })
     state.resizeObserver.observe(canvas)
-    state.diagnosticsTimer = window.setInterval(diagnostics, 250)
-    diagnostics()
+    state.statusObserver = viewerStatus.observe(state.viewer, {
+      onStatus: renderStatus, onDiagnostics: diagnostics
+    })
+    state.statusObserver.setActive(!document.hidden)
     document.addEventListener('visibilitychange', () => {
       if (!state.viewer) return
+      state.statusObserver.setActive(!document.hidden)
       if (document.hidden) {
         if (state.scenarioController) state.scenarioController.abort()
         stopManualFlight()

@@ -345,7 +345,10 @@ class TerraViewer {
     const runtimeOptions = Object.assign({}, value, {
       manifest: value.dataset || value.manifest,
       onStateChange() {
-        if (viewer) viewer.handleSurfaceChange()
+        if (viewer) {
+          viewer.handleSurfaceChange()
+          viewer.events.emit('statechange')
+        }
       },
       onState: typeof value.onState === 'function' ? state => {
         if (typeof value.onState === 'function') value.onState(state)
@@ -826,8 +829,18 @@ class TerraViewer {
     return state
   }
 
+  getStatus() {
+    const status = Object.assign({}, this.runtime.status(), {
+      schema: 'terra.viewer-status.v1', mode: this.mode,
+      cameraMotion: this.motionController ? this.motionController.state() : null,
+      paused: this.paused
+    })
+    status.scene = sceneState(status)
+    return status
+  }
+
   getSceneState() {
-    return this.getState().scene
+    return this.getStatus().scene
   }
 
   on(type, listener) {
@@ -847,6 +860,7 @@ class TerraViewer {
     this.interaction.cancel()
     this.camera.cancelAnimation()
     if (typeof this.runtime.pause === 'function') this.runtime.pause()
+    this.events.emit('statechange')
   }
   resume() {
     this.paused = false
@@ -855,6 +869,7 @@ class TerraViewer {
     } else {
       this.runtime.scheduleRender()
     }
+    this.events.emit('statechange')
   }
 
   destroy() {

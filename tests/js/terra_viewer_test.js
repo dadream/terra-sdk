@@ -151,6 +151,7 @@ class FakePlanarRuntime {
       }
     }
   }
+  status() { return FakePlanarRuntime.prototype.state.call(this) }
   destroy() { this.destroyed = true; if (this.frameClock) this.frameClock.destroy() }
 }
 

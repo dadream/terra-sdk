@@ -8,6 +8,7 @@ class FrameClock {
     this.time = 0
     this.nextId = 1
     this.callbacks = new Map()
+    this.timers = new Map()
   }
 
   request(callback) {
@@ -20,8 +21,29 @@ class FrameClock {
     this.callbacks.delete(id)
   }
 
+  setTimer(callback, delay) {
+    const id = this.nextId++
+    this.timers.set(id, {callback, due: this.time + delay})
+    return id
+  }
+
+  clearTimer(id) { this.timers.delete(id) }
+
+  advance(milliseconds) {
+    const end = this.time + milliseconds
+    while (true) {
+      const next = [...this.timers].filter(([, timer]) => timer.due <= end)
+        .sort((a, b) => a[1].due - b[1].due)[0]
+      if (!next) break
+      this.time = next[1].due
+      this.timers.delete(next[0])
+      next[1].callback()
+    }
+    this.time = end
+  }
+
   tick(milliseconds) {
-    this.time += milliseconds === undefined ? 16 : milliseconds
+    this.advance(milliseconds === undefined ? 16 : milliseconds)
     const callbacks = Array.from(this.callbacks.values())
     this.callbacks.clear()
     callbacks.forEach((callback) => callback(this.time))
@@ -53,6 +75,8 @@ function create(options) {
     requestFrame: (callback) => clock.request(callback),
     cancelFrame: (id) => clock.cancel(id),
     now: () => clock.time,
+    setTimer: (callback, delay) => clock.setTimer(callback, delay),
+    clearTimer: id => clock.clearTimer(id),
     onEvent: (type, detail) => events.push({ type, detail })
   }, options))
   return { camera, clock, controller, events }
@@ -166,6 +190,97 @@ function testFiniteInertiaAndNewTouchCancellation() {
   }), /destroyed/)
 }
 
+function testWheelBurstSettlement() {
+  const value = create(), {controller, clock, camera, events} = value
+  const count = type => events.filter(event => event.type === type).length
+  let expectedLogScale = 0
+  for (let frame = 0; frame < 60; ++frame) {
+    const deltaPixels = frame < 35 ? -80 : 65
+    expectedLogScale += deltaPixels * .001
+    controller.wheel({deltaPixels, timeMs: clock.time, anchor: {x: 100, y: 75}})
+    clock.tick()
+    assert.strictEqual(count('camerasettle'), 0, 'A wheel frame prematurely settled the active burst')
+    assert.strictEqual(clock.timers.size, 1, 'Wheel events accumulated idle timers')
+  }
+  assert.strictEqual(count('interactionstart'), 1)
+  assert(Math.abs(camera.changes.reduce((n, change) => n + Math.log(change.zoomScale), 0) - expectedLogScale) < 1e-10,
+    'Burst reversal lost wheel displacement')
+  clock.advance(123)
+  assert.strictEqual(count('camerasettle'), 0)
+  clock.advance(1)
+  assert.strictEqual(count('camerasettle'), 1)
+  assert.strictEqual(count('interactionend'), 1)
+  assert.strictEqual(clock.timers.size + clock.callbacks.size, 0)
+  controller.wheel({deltaPixels: 0, timeMs: clock.time, anchor: {x: 100, y: 75}})
+  assert.strictEqual(clock.timers.size, 0, 'Zero displacement extended interaction')
+  controller.destroy()
+}
+
+function testWheelDelayedFrameAndTeardown() {
+  for (const end of ['idle', 'cancel', 'destroy', 'pointer']) {
+    const {controller, clock, camera, events} = create({inertiaEnabled: false})
+    controller.wheel({deltaPixels: -120, timeMs: 0, anchor: {x: 5, y: 6}})
+    if (end === 'cancel' || end === 'destroy') controller[end]()
+    else if (end === 'pointer') controller.begin({pointers: [pointer(1, 0, 0)], timeMs: 0})
+    clock.advance(140)
+    assert.strictEqual(camera.changes.length, end === 'idle' ? 1 : 0,
+      'Delayed wheel input was dropped or applied after cancellation')
+    assert.strictEqual(clock.timers.size + clock.callbacks.size, 0)
+    if (end === 'pointer') {
+      assert(!events.some(event => event.type === 'camerasettle'), 'Wheel timeout settled an active pointer')
+      controller.end({pointers: [], timeMs: clock.time})
+    }
+    assert.strictEqual(events.filter(event => event.type === 'camerasettle').length, 1)
+    controller.destroy()
+  }
+}
+
+function testWheelInputDuringSettlementFlush() {
+  const {controller, camera, clock, events} = create()
+  let repeat = true
+  camera.applyInteraction = change => {
+    camera.changes.push(change)
+    if (repeat) {
+      repeat = false
+      controller.wheel({deltaPixels: 20, timeMs: clock.time, anchor: {x: 0, y: 0}})
+    }
+  }
+  controller.wheel({deltaPixels: 10, timeMs: 0, anchor: {x: 0, y: 0}})
+  clock.advance(140)
+  assert(!events.some(event => event.type === 'camerasettle'), 'A previous timeout ended reentrant input')
+  clock.advance(140)
+  assert.strictEqual(camera.changes.length, 2)
+  assert.strictEqual(events.filter(event => event.type === 'camerasettle').length, 1)
+  assert.strictEqual(clock.timers.size + clock.callbacks.size, 0)
+  controller.destroy()
+}
+
+function testDefaultTimersDoNotBindController() {
+  const originalSet = global.setTimeout, originalClear = global.clearTimeout
+  const clock = new FrameClock()
+  global.setTimeout = function (callback, delay) {
+    'use strict'
+    assert.strictEqual(this, undefined, 'Native timer was called with the controller as receiver')
+    return clock.setTimer(callback, delay)
+  }
+  global.clearTimeout = function (id) {
+    'use strict'
+    assert.strictEqual(this, undefined, 'Native cancellation was called with the controller as receiver')
+    clock.clearTimer(id)
+  }
+  try {
+    const camera = new FakeCamera(), controller = new TerraInteractionController(camera)
+    controller.wheel({deltaPixels: -10, timeMs: 0, anchor: {x: 0, y: 0}})
+    controller.wheel({deltaPixels: -10, timeMs: 1, anchor: {x: 0, y: 0}})
+    clock.advance(140)
+    assert.strictEqual(camera.changes.length, 1)
+    assert.strictEqual(clock.timers.size, 0)
+    controller.wheel({deltaPixels: 10, timeMs: 141, anchor: {x: 0, y: 0}})
+    controller.destroy()
+    assert.strictEqual(clock.timers.size, 0)
+  } finally { global.setTimeout = originalSet; global.clearTimeout = originalClear }
+}
+
 function main() {
   testMoveDeadZoneAndFrameMerge()
   testTapDoesNotActivateInteraction()
@@ -173,6 +288,10 @@ function main() {
   testPinchAndPointerRestart()
   testLookAndCancel()
   testFiniteInertiaAndNewTouchCancellation()
+  testWheelBurstSettlement()
+  testWheelDelayedFrameAndTeardown()
+  testWheelInputDuringSettlementFlush()
+  testDefaultTimersDoNotBindController()
   console.log('Mini Program interaction controller tests passed.')
 }
 

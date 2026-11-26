@@ -28,6 +28,12 @@ module.exports = async function verifyStateNotifications(entries, FakeRuntime) {
     const viewer = await entry.TerraViewer.create(options)
     try {
       assert.strictEqual(snapshots,observing?1:0,'Creation queried full state only to update features')
+      const beforeStatus = snapshots
+      assert.strictEqual(viewer.getStatus().schema, 'terra.viewer-status.v1')
+      assert.strictEqual(viewer.getSceneState().schema, 'terra.scene-state.v1')
+      assert.strictEqual(snapshots, beforeStatus, 'Public status constructed a full diagnostic snapshot')
+      let statusChanges = 0
+      viewer.on('statechange', detail => { assert.strictEqual(detail, undefined); ++statusChanges })
       let featureUpdates = 0, changed = 0
       viewer.pois.push({altitudeMode:'surface'})
       viewer.updateFeatures = () => {++featureUpdates;++runtime.marker;events.push('features')}
@@ -38,6 +44,7 @@ module.exports = async function verifyStateNotifications(entries, FakeRuntime) {
       assert.strictEqual(featureUpdates,1);assert.strictEqual(changed,1)
       if(observing){assert.strictEqual(observations[observations.length-1],lastSnapshot);assert.strictEqual(lastSnapshot.marker,10)}
       for(let turn=0;turn<80;++turn)runtime.publishState()
+      assert.strictEqual(statusChanges,81,'Status invalidation was lost when the surface revision stayed unchanged')
       assert.strictEqual(featureUpdates,1,'Unchanged surface reran feature work')
       assert.strictEqual(snapshots,observing?82:0,'Unobserved frame/status changes allocated diagnostics')
       runtime.submitSurface(null);runtime.publishState()

@@ -8,7 +8,7 @@ const {compactRegions:reference}=require('../js/reference/compact_regions_refere
 const {TASK_WAIT}=require('../../sdk/js/runtime/cooperative_task')
 
 function drain(work){let next;do{next=work.next()}while(!next.done);return next.value}
-function wait(work){let next;do{next=work.next()}while(!next.done&&next.value!==TASK_WAIT);assert.strictEqual(next.value,TASK_WAIT)}
+function wait(work){let next,steps=0;do{assert(++steps<=100000,'Scratch producer did not reach its allocation wait');next=work.next()}while(!next.done&&next.value!==TASK_WAIT);assert.strictEqual(next.value,TASK_WAIT)}
 
 module.exports=async function verifyImageryScratch(module) {
   const abi=new TerraAbi(module),ledger=new ResourceLedger(1)

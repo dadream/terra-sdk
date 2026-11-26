@@ -1,7 +1,7 @@
 const {TimingSeries, monotonicNow} = require('../../sdk/js/diagnostics/timing')
 
 // Observed display, quality and work state; this reporter owns no scheduling.
-function rendererStats(renderer, exactTimings) {
+function rendererStats(renderer, exactTimings, statusOnly = false) {
   const {current, qualityStats, performanceStats, displaySurface, pendingSubmission, replacement} = renderer
   const textureStats = renderer.textures.stats()
   const targetCoverage = textureStats.targetDesired > 0
@@ -98,6 +98,18 @@ function rendererStats(renderer, exactTimings) {
     ready,
     settled
   })
+  // Scene readiness shares the same predicates with diagnostics, but does not
+  // materialize timing distributions, ledgers or per-resource snapshots.
+  if (statusOnly) return {quality, textures: textureStats, draws: renderer.drawStats,
+    transition: {
+      gpuSubmission: {pending: Boolean(pendingSubmission)},
+      handoff: {phase: renderer.handoff.phase},
+      partitions: {
+        queuedCells: renderer.partitionQueue.some(job => job.cells.length) ? 1 : 0,
+        uploading: renderer.partitionUploads.length,
+        activeMs: renderer.partitionActive ? 1 : 0
+      }
+    }}
   const performance = {
     textureUploads: performanceStats.textureUploads,
     partitionBuilds: performanceStats.partitionBuilds,

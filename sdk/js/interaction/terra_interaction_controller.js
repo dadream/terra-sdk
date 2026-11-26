@@ -8,6 +8,7 @@ const DEFAULT_OPTIONS = {
   inertiaMaximumDurationMs: 320,
   inertiaDecayPerFrame: 0.84
 }
+const WHEEL_SETTLE_MS = 140
 
 function finite(value, name) {
   if (!Number.isFinite(value)) {
@@ -77,12 +78,17 @@ class TerraInteractionController {
     this.pending = null
     this.frameHandle = null
     this.inertia = null
+    this.wheelActivity = null
     this.destroyed = false
     this.setOptions(options || {})
     this.requestFrame = this.options.requestFrame ||
       ((callback) => setTimeout(() => callback(this.now()), 16))
-    this.cancelFrame = this.options.cancelFrame || clearTimeout
+    this.cancelFrame = this.options.cancelFrame || (handle => clearTimeout(handle))
     this.now = this.options.now || Date.now
+    // Browser timer functions require their Window receiver. Calling a stored
+    // native function as this.setTimer would bind the controller instead.
+    this.setTimer = this.options.setTimer || ((callback, delay) => setTimeout(callback, delay))
+    this.clearTimer = this.options.clearTimer || (handle => clearTimeout(handle))
   }
 
   setOptions(options) {
@@ -119,6 +125,7 @@ class TerraInteractionController {
       throw new Error('Interaction begin requires at least one pointer')
     }
     this.cancelMotion()
+    this.finishWheel(false)
     this.pending = null
     this.cancelScheduledFrame()
     if (typeof this.camera.cancelAnimation === 'function') {
@@ -237,13 +244,13 @@ class TerraInteractionController {
       if (typeof this.options.onTap === 'function') {
         this.options.onTap({ x: point.x, y: point.y })
       }
-      this.emit('camerasettle', {})
+      this.settle()
       return
     }
     if (completed.semantic === 'move' && this.options.inertiaEnabled) {
       this.startInertia(completed.velocityX, completed.velocityY)
     } else {
-      this.emit('camerasettle', {})
+      this.settle()
     }
   }
 
@@ -254,8 +261,9 @@ class TerraInteractionController {
     this.pending = null
     this.cancelScheduledFrame()
     this.cancelMotion()
+    this.finishWheel(false)
     this.finishActive(false)
-    this.emit('camerasettle', {})
+    this.settle()
   }
 
   wheel(packet) {
@@ -266,8 +274,31 @@ class TerraInteractionController {
     if (!delta) return
     this.cancelMotion()
     if (this.camera.cancelAnimation) this.camera.cancelAnimation()
-    this.emit('interactionstart', {semantic: 'zoom'})
+    const previous = this.wheelActivity
+    if (previous) this.clearTimer(previous.timer)
+    const activity = this.wheelActivity = {timer: null}
+    if (!previous) this.emit('interactionstart', {semantic: 'zoom'})
+    if (this.destroyed || this.wheelActivity !== activity) return
     this.queue({zoomScale: Math.exp(clamp(delta * 0.001, -20, 20)), anchor}, timeMs)
+    activity.timer = this.setTimer(() => {
+      if (this.wheelActivity !== activity) return
+      // Apply a final pending input before settlement, even if rendering was
+      // delayed. Reentrant input owns a new activity and must retain its timer.
+      this.flush()
+      if (this.wheelActivity === activity) this.finishWheel(true)
+    }, WHEEL_SETTLE_MS)
+  }
+
+  finishWheel(settle) {
+    if (!this.wheelActivity) return
+    this.clearTimer(this.wheelActivity.timer)
+    this.wheelActivity = null
+    this.emit('interactionend', {semantic: 'zoom', allowInertia: false})
+    if (settle) this.settle()
+  }
+
+  settle() {
+    if (!this.active && !this.inertia && !this.wheelActivity) this.emit('camerasettle', {})
   }
 
   queue(change, timeMs = this.active && this.active.inputTimeMs) {
@@ -322,7 +353,7 @@ class TerraInteractionController {
       this.options.onInputApplied(change.inputTimeMs)
     }
     this.emit('camerachange', {})
-    if (!this.active && !this.inertia) this.emit('camerasettle', {})
+    this.settle()
     return true
   }
 
@@ -330,13 +361,13 @@ class TerraInteractionController {
     const speed = Math.hypot(velocityX, velocityY)
     if (speed < this.options.inertiaMinimumPixelsPerMs ||
       this.options.inertiaMaximumDurationMs === 0) {
-      this.emit('camerasettle', {})
+      this.settle()
       return
     }
     const startedAt = this.now()
     let previousAge = 0
     const decay = this.options.inertiaDecayPerFrame
-    if (decay === 0) { this.emit('camerasettle', {}); return }
+    if (decay === 0) { this.settle(); return }
     const rate = -Math.log(decay) / (1000 / 60)
     const duration = Math.min(this.options.inertiaMaximumDurationMs,
       this.options.inertiaMinimumPixelsPerMs > 0
@@ -358,7 +389,7 @@ class TerraInteractionController {
       if (this.inertia !== inertia) return
       if (age >= duration) {
         this.inertia = null
-        this.emit('camerasettle', {})
+        this.settle()
         return
       }
       this.inertia.frame = this.requestFrame(step)
