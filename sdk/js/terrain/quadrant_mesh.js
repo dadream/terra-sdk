@@ -1,64 +1,127 @@
 'use strict'
 
-// One immutable layout per UV pattern. Vertices on a quadrant boundary have
-// separate cell attributes, so all samples of an MSAA primitive choose the
-// same texture. This replaces per-frame imagery partitioning, not CBDAM LOD.
-// Non-template UVs retain their actual coordinates and clip only at u/v=.5.
-function* quadrantLayoutSteps(uv, strip, firstIndex = 0, indexCount = strip.length) {
+const plans = new WeakMap(), SCRATCH_BYTES = 8192
+
+function planningQuote(uv) {
+  if (!(uv instanceof Float32Array) || !uv.length || uv.length % 2 || uv.length / 2 > 65536)
+    throw Error('Invalid quadrant source UV buffer')
+  return {bytes: 0, workspaceBytes: uv.length / 2 * 4 + SCRATCH_BYTES}
+}
+function original(point) {
+  for (let i = 0; i < 3; ++i) if (point[i + 2] === 1) return i
+  return -1
+}
+function clip(input, axis, greater) {
+  const output = []
+  for (let i = 0; i < input.length; ++i) {
+    const a = input[i], b = input[(i + 1) % input.length], insideA = greater ? a[axis] >= .5 : a[axis] <= .5
+    const insideB = greater ? b[axis] >= .5 : b[axis] <= .5
+    if (insideA) output.push(a)
+    if (insideA !== insideB) {
+      const t = (.5 - a[axis]) / (b[axis] - a[axis]), point = a.map((value, j) => value + (b[j] - value) * t)
+      point[axis] = .5; output.push(point)
+    }
+  }
+  return output
+}
+
+// Clip only one triangle at a time. Persistent storage is typed and priced;
+// the small temporary polygon objects are bounded independently of cut size.
+function* walkQuadrants(uv, strip, firstIndex, indexCount, emit) {
+  let triangles = 0, splitTriangles = 0
+  for (let offset = 2; offset < indexCount; ++offset) {
+    if (offset % 64 === 0) yield // Includes degenerate input; it cannot bypass the work quantum.
+    const ids = [strip[firstIndex + offset - 2], strip[firstIndex + offset - 1], strip[firstIndex + offset]]
+    if (offset % 2) [ids[0], ids[1]] = [ids[1], ids[0]]
+    if (ids.some(id => id * 2 + 1 >= uv.length)) throw Error('Quadrant index outside vertex buffer')
+    if (ids[0] === ids[1] || ids[1] === ids[2] || ids[0] === ids[2]) continue
+    const polygon = ids.map((id, j) => [uv[id * 2], uv[id * 2 + 1], +(j === 0), +(j === 1), +(j === 2)])
+    let pieces = 0
+    for (let cell = 0; cell < 4; ++cell) {
+      const points = clip(clip(polygon, 0, Boolean(cell % 2)), 1, Boolean(cell >> 1))
+      for (let i = 2; i < points.length; ++i) {
+        const p = points[0], q = points[i - 1], r = points[i]
+        if ((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]) === 0) continue
+        const uncut = original(p) >= 0 && original(q) >= 0 && original(r) >= 0
+        emit(ids, p, q, r, cell, uncut); ++pieces
+      }
+    }
+    if (pieces > 1) ++splitTriangles
+    ++triangles
+  }
+  return {triangles, splitTriangles}
+}
+
+// One immutable layout per UV pattern. Count it before requesting output
+// credit, then fill exact arrays. There are no growing vertex/index JS lists
+// and no final whole-layout conversion/flattening allocation.
+function* planQuadrantLayoutSteps(uv, strip, firstIndex = 0, indexCount = strip.length) {
+  planningQuote(uv)
   if (!(uv instanceof Float32Array) || !(strip instanceof Uint16Array) || uv.length%2 ||
       !Number.isInteger(firstIndex) || !Number.isInteger(indexCount) || firstIndex<0 ||
       indexCount<3 || firstIndex+indexCount>strip.length) throw Error('Invalid quadrant geometry')
-  for(const value of uv) if(!Number.isFinite(value)||value<0||value>1) throw Error('UV is outside its terrain anchor')
-  const sources=[],weights=[],coordinates=[],cells=[],originals=new Map()
-  const solid=[[],[],[],[]],clipped=[[],[],[],[]]
-  function clip(input, axis, greater) {
-    const output=[]
-    for(let i=0;i<input.length;++i){
-      const a=input[i],b=input[(i+1)%input.length],insideA=greater?a[axis]>=.5:a[axis]<=.5
-      const insideB=greater?b[axis]>=.5:b[axis]<=.5
-      if(insideA)output.push(a)
-      if(insideA!==insideB){
-        const t=(.5-a[axis])/(b[axis]-a[axis]),point=a.map((v,j)=>v+(b[j]-v)*t)
-        point[axis]=.5;output.push(point)
-      }
+  for (let i = 0; i < uv.length; ++i) {
+    if (!Number.isFinite(uv[i]) || uv[i] < 0 || uv[i] > 1) throw Error('UV is outside its terrain anchor')
+    if (i % 512 === 511) yield
+  }
+  const seen = new Uint8Array(uv.length / 2 * 4), solid = [0,0,0,0], clipped = [0,0,0,0]
+  let vertices = 0
+  function vertex(ids, point, cell) {
+    const source = original(point)
+    if (source >= 0) {
+      const key = ids[source] * 4 + cell
+      if (seen[key]) return
+      seen[key] = 1
     }
-    return output
+    if (++vertices > 65536) throw Error('Quadrant layout exceeds Uint16 capacity')
+  }
+  const metrics = yield* walkQuadrants(uv, strip, firstIndex, indexCount, (ids, p, q, r, cell, uncut) => {
+    vertex(ids, p, cell); vertex(ids, q, cell); vertex(ids, r, cell)
+    ;(uncut ? solid : clipped)[cell] += 3
+  })
+  const indices = solid.reduce((sum, value, cell) => sum + value + clipped[cell], 0), bytes = vertices * 40 + indices * 2
+  const plan = Object.freeze({vertices, indices, bytes, workspaceBytes: bytes + uv.length / 2 * 16 + SCRATCH_BYTES, ...metrics})
+  plans.set(plan, {uv, strip, firstIndex, indexCount, solid, clipped})
+  return plan
+}
+
+function* buildQuadrantLayoutSteps(plan) {
+  const state = plans.get(plan)
+  if (!state) throw Error('Unknown quadrant layout plan')
+  const {uv, strip, firstIndex, indexCount} = state
+  const sources = new Uint16Array(plan.vertices * 3), weights = new Float64Array(plan.vertices * 3)
+  const coordinates = new Float32Array(plan.vertices * 2), cells = new Uint8Array(plan.vertices * 2), indices = new Uint16Array(plan.indices)
+  const originals = new Int32Array(uv.length / 2 * 4); originals.fill(-1)
+  const solid = [], clipped = [], ends = []; let cursor = 0, vertices = 0
+  for (let cell = 0; cell < 4; ++cell) {
+    solid.push(cursor); cursor += state.solid[cell]; clipped.push(cursor); cursor += state.clipped[cell]; ends.push(cursor)
   }
   function vertex(ids, point, cell) {
-    const original=point.slice(2).findIndex(value=>value===1)
-    const key=original>=0?ids[original]+'/'+cell:null
-    if(key&&originals.has(key))return originals.get(key)
-    const index=coordinates.length/2
-    if(index>=65536)throw Error('Quadrant layout exceeds Uint16 capacity')
-    sources.push(...ids);weights.push(...point.slice(2));coordinates.push(point[0],point[1])
-    cells.push(cell%2,cell>>1)
-    if(key)originals.set(key,index)
+    const source = original(point), key = source >= 0 ? ids[source] * 4 + cell : -1
+    if (key >= 0 && originals[key] >= 0) return originals[key]
+    if (vertices >= plan.vertices) throw Error('Quadrant input changed after planning')
+    const index = vertices++
+    for (let j = 0; j < 3; ++j) { sources[index * 3 + j] = ids[j]; weights[index * 3 + j] = point[j + 2] }
+    coordinates[index * 2] = point[0]; coordinates[index * 2 + 1] = point[1]
+    cells[index * 2] = cell % 2; cells[index * 2 + 1] = cell >> 1
+    if (key >= 0) originals[key] = index
     return index
   }
-  let triangles=0,splitTriangles=0
-  for(let offset=2;offset<indexCount;++offset){
-    const ids=[strip[firstIndex+offset-2],strip[firstIndex+offset-1],strip[firstIndex+offset]]
-    if(offset%2)[ids[0],ids[1]]=[ids[1],ids[0]]
-    if(ids.some(id=>id*2+1>=uv.length))throw Error('Quadrant index outside vertex buffer')
-    if(new Set(ids).size<3)continue
-    const polygon=ids.map((id,j)=>[uv[id*2],uv[id*2+1],+(j===0),+(j===1),+(j===2)])
-    let pieces=0
-    for(let cell=0;cell<4;++cell){
-      const points=clip(clip(polygon,0,Boolean(cell%2)),1,Boolean(cell>>1))
-      for(let i=2;i<points.length;++i){
-        const p=points[0],q=points[i-1],r=points[i]
-        if((q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0])===0)continue
-        const uncut=[p,q,r].every(point=>point.slice(2).includes(1))
-        const target=uncut?solid[cell]:clipped[cell]
-        target.push(vertex(ids,p,cell),vertex(ids,q,cell),vertex(ids,r,cell));++pieces
-      }
-    }
-    if(pieces>1)++splitTriangles
-    if(++triangles%128===0)yield
-  }
-  return {sources:new Uint16Array(sources),weights:new Float64Array(weights),
-    uv:new Float32Array(coordinates),cells:new Uint8Array(cells),
-    indices:new Uint16Array(solid.flatMap((part,i)=>part.concat(clipped[i]))),triangles,splitTriangles}
+  yield* walkQuadrants(uv, strip, firstIndex, indexCount, (ids, p, q, r, cell, uncut) => {
+    const positions = uncut ? solid : clipped, end = uncut ? ends[cell] - state.clipped[cell] : ends[cell]
+    if (positions[cell] + 3 > end) throw Error('Quadrant input changed after planning')
+    indices[positions[cell]++] = vertex(ids, p, cell)
+    indices[positions[cell]++] = vertex(ids, q, cell)
+    indices[positions[cell]++] = vertex(ids, r, cell)
+  })
+  if (vertices !== plan.vertices || solid.some((value, cell) => value !== ends[cell] - state.clipped[cell]) ||
+      clipped.some((value, cell) => value !== ends[cell])) throw Error('Quadrant input changed after planning')
+  return {sources, weights, uv: coordinates, cells, indices, triangles: plan.triangles, splitTriangles: plan.splitTriangles}
+}
+
+function* quadrantLayoutSteps(uv, strip, firstIndex = 0, indexCount = strip.length) {
+  const plan = yield* planQuadrantLayoutSteps(uv, strip, firstIndex, indexCount)
+  return yield* buildQuadrantLayoutSteps(plan)
 }
 
 function* remapPositionSteps(layout, positions, maximumVertices = 256) {
@@ -87,4 +150,4 @@ function remapPositions(layout, positions) {
   return step.value
 }
 
-module.exports={quadrantLayoutSteps,remapPositionSteps,remapPositions}
+module.exports={planningQuote,planQuadrantLayoutSteps,buildQuadrantLayoutSteps,quadrantLayoutSteps,remapPositionSteps,remapPositions}

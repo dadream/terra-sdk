@@ -30,7 +30,7 @@
 |---|---|---|---|
 | Phase 0 | B0 原交付/清洁重建指纹、B1 wheel/HUD 修复、固定路线/数据/质量、Wasm 体积分解 | 可复现报告、版本指纹、B0/B1 对照、实际 symbol/section 字节 | 基线与 B1 已验证、提交并本地部署 |
 | Phase 1 | 真实 WebGL1/2 单 Pass 覆盖、双闭合切面原子交接、多原因 Pin、预算进展与迟到复用原型 | 深层/非模板 UV/MSAA/深度像素、同画质 CPU/GPU、低预算交接、失败/取消/context loss/销毁 | 真实切面功能与组件成本已验证；生产集成门禁仍待完成 |
-| Phase 2 | 增量 LOD 与约 20 个批量 ABI、四 HAL、单一 FramePipeline、安全近地摘要、原子暂存 | Native/Direct/Worker 契约，Layer 0/1/2，编译零警告，baseline/release/Web 全门禁，移除被替换生产实现 | 隔离批量核心、TaskRunner、传输 HAL 与管线输入生命周期通过专项验证；生产 ABI/管线尚未替换 |
+| Phase 2 | 增量 LOD 与约 20 个批量 ABI、四 HAL、单一 FramePipeline、安全近地摘要、原子暂存 | Native/Direct/Worker 契约，Layer 0/1/2，编译零警告，baseline/release/Web 全门禁，移除被替换生产实现 | 隔离 Core/Worker、输入/图像/完整切面与受管 CPU/GPU 准入已接通；持续 LOD、安全查询及生产替换仍待完成 |
 | Phase 3 | 公共 API Web/H5/小程序 Demo，S1–S6、分档标定、法线/大气/星空/3857 | 浏览器全场景、实际 WX/Android/iOS 遥测、文档/版本/产物一致、提交与本地服务有界验收 | 未开始 |
 
 Layer 1 的虚拟时钟只证明顺序与资源不变量。Input-to-Submit 不冒充实际上屏延迟。逐像素覆盖和边界检查不被 SSIM 替代；质量不足、硬件能力不足及未测试必须单独记录，不能计为通过。
@@ -256,3 +256,31 @@ Worker job 的 Promise 表示该项工作已经停止使用借用输入或准备
 最终 Web 汇总 `lightweight_runtime_core_web_sdk_20261126/summary.json` 为 `passed=true`；其中图像、冻结完整切面和实时 Core/Worker 三组专项各四个场景均通过。实时根场景的四组像素仍为上述相同 SHA-256，GPU 峰值 873400 B，输入峰值 1732637–2034813 B。**最终门禁中的任务原子步骤最大为 2.0–4.3 ms，存在超过 2.5 ms 的记录**；不能以之前单独运行的较小数值宣布延迟目标达标，后续还需定位原子步骤并验证完整导航性能。销毁后的管线受管载荷、GPU 句柄、捕获引用、任务与帧回调归零；Wasm 高水位仍按最后快照保留报告。浏览器/profile、夹具服务和专用 Xvfb 已停止，Docker 与进程控制面无测试残留。
 
 `lightweight_runtime_core_production_graphs_20261126.json` 确认 Browser/Worker/Mini Program 依赖图仍为 156/68/142 个模块，本轮进入生产图的只有 `terrain_record.js` 的有界 NoData 解析修正。生产仍使用 ABI 49，新 Core/Worker/FramePipeline 尚未替换入口；完整门禁同时覆盖现有生产路径和私有集成路径，不能混称两者已经完成迁移。提交及 18766 本地服务重建、有限静态请求与进程退出核验记录于 `viewer_verify_output/workstation_web/deployment/runtime-core-20261126.json`。整体目标保持进行中。
+
+## Phase 2：Wasm 容量与共享 CPU 资产归入统一准入
+
+隔离数值 ABI 升为 51，Worker 协议升为 2。固定 Emscripten 3.1.5 构建使用 `IMPORTED_MEMORY=1`，由宿主提供带 `maximum` 的 WebAssembly.Memory。初始值默认 16 MiB、增长上限默认 48 MiB；可配置范围为 16–256 MiB，必须按 64 KiB 页对齐。构建允许的 256 MiB 最大值不再被误当成每个实例的实际配额。宿主和 Wasm 内的增长都受传入内存对象约束，显式 `terra_alloc()` 分配失败返回空指针，释放 malloc 块不被解释为线性内存收缩。固定工具链默认栈为 5 MiB，与新版工具链文档的默认值不同。
+
+必须区分存储预算拒绝、显式 malloc 拒绝和 C++ 容器分配耗尽。当前 Wasm 禁用 C++ 异常，`ABORTING_MALLOC=0` 并不使所有 `operator new` 失败都可恢复；该限制也见 [Emscripten 内存设置说明](https://emscripten.org/docs/tools_reference/settings_reference.html#aborting-malloc)。本轮硬上限测试只证明显式分配拒绝后的上下文可用，不能据此保证任意堆耗尽后仍能继续运行。进入完整导航与生产替换前，还需按同画质工作集标定记录/高程/元数据余量，并验证极限压力下的实例失败隔离和清理。
+
+`FramePipeline.maximumCpuBytes` 默认 64 MiB，包含数值实例完整增长额度、驻留共享 CPU 资产和输入/解码/准备工作区。局部 `maximumInputBytes` 继续限制短期工作；所有入口同时服从剩余总 CPU 容量。CoreFacade 的 `memoryBudget()` 区分增长上限、最后高水位和所有者释放状态。正常销毁才归还数值额度；仅设置 `closed` 或拒绝销毁 Promise 不能证明内存所有权已释放。计数描述受管载荷与保守预留，不是浏览器/Worker/驱动/GC 的物理峰值或即时回收证明。
+
+共享数值表、布局计划和最终布局通过同一实例的 `requestCpuAsset()` 准入，无新增调度器或独立账本。至多 64 个资产条目；每项最多 32 个缓冲区和 32 个依赖。按唯一底层 ArrayBuffer 的完整大小计费，小子视图不能隐藏大 Buffer 池；元数据只允许有界扁平值。不可变内容同键复用，每个消费者持有租约。准备前保留依赖，排队和物理任务取消均不能提前丢弃借用的数组；准备及其必须持有的依赖总量超额时直接拒绝。共享依赖在下游资产仍存活时继续计费。失败或销毁需排空实际准备，缺少 cancel 方法也不能提前结算已经返回的物理 Promise。
+
+`quadrant_mesh.js` 改为先计算精确数量，再一次分配定长数组填充；不再积累随网格增长的 JS 顶点列表、索引列表或 Map，也不在末尾额外 flatten/copy。计划阶段按顶点计入去重标记，构建阶段计入最终数组、原顶点索引表和固定临时多边形余量。每 64 个原 strip 位置让出，退化三角形也消耗工作量。两遍之间输入由依赖租约保持不可变；输出顺序、浮点权重和几何语义保持一致。固定的 8 KiB 临时工作余量是受管准入包络，不能当作 JS 引擎对象开销的物理测量。
+
+完整切面接受 `cpuAssets` 依赖并同步保留内部租约。取消切面后，准备任务与上传完成凭证均到达，才释放计划引用；换源和销毁不会让旧 GPU 上传仍借用的布局提前退出 CPU 计费。`layout_assets.js` 仅组合这些接口，没有后台线程、自己的预算或隐藏缓存。
+
+本阶段定向证据：
+
+- `terrain_core_memory_test.js` 用实际 Wasm 验证 16/24/48 MiB 上限、原生 malloc 和宿主 grow 超限拒绝、旧视图失效、失败后上下文继续可用及高水位保留。注入的平台/path 测试使用真实 WebAssembly 引擎，尚不证明 WXWebAssembly.Memory 在目标小程序设备可用。
+- `frame_cpu_assets_test.js` 覆盖网络与资产共同准入、同键共享、完整底层缓冲计费、依赖生命期、计划/构建、物理取消及销毁排空；`frame_surface_pipeline_test.js` 增加布局跨采样与 GPU 上传的保留证明；`frame_core_pipeline_test.js` 验证没有内存释放凭证时继续保留整个数值额度。宿主及仓库 Node 12 均通过定向验证。
+- `lightweight_memory_probe_20261126/layout_before.json` 与 `layout_after.json` 的 8 组实际 Wasm 布局逐字节哈希一致。独立面积、绕序、覆盖与非模板 UV 单元测试仍通过。
+- `lightweight_core/run.TVFzZ9/verify.log` 的 Native/Wasm ABI 51、Worker 和完整切面回放通过；324/400/986 个片段的成员及几何不变，最大场景的 Wasm 高水位为 28 MiB，小于 48 MiB 硬上限。该回放显式使用较大的记录/高程逻辑缓存，不能据此断言所有默认缓存均已标定。
+- `lightweight_cpu_assets_20261126_1/report.json` 的 Direct/Worker × WebGL1/2 四组通过，根场景及恢复后的像素哈希仍为 `be84cafae7912405894f0d0e64a60ed85ee0204038b8dc8b650d3cb9e6e372c8`。CPU 预留峰值为 52662455–52964631 B，其中 Wasm 增长额度 50331648 B、共享表 146106 B、布局 452064 B。GPU 峰值仍为 873400 B；销毁后受管 CPU/GPU 归零，测试浏览器/profile/夹具服务已清理。
+
+上述浏览器定向测试最大原子步骤为 1.7–6.5 ms，仍有超过 2.5 ms 的记录；没有新的主线程延迟达标结论。Wasm 原始产物为 91501 B，SHA-256 `3ebafa92931735da1e0cffc28923cf4a184b428435cd144062a3b7f9c9df1286`。48 MiB Wasm、64 MiB 总 CPU 与独立 GPU 配额仍是待完整导航标定的配置，不能据根场景宣布 96 MiB 平台档位验收。持续 LOD/请求驱动、自动恢复、完整同画质导航、安全高程、生产入口替换和 Phase 3 尚未完成。
+
+本阶段完整 `verify_baseline.sh` 与 `verify_sdk_release.sh` 均通过，日志为 `lightweight_cpu_assets_baseline_20261126.log`、`lightweight_cpu_assets_release_20261126.log`，编译零警告。`lightweight_cpu_assets_inputs_20261126.json` 的 20 个代码/测试指纹在门禁前后完全一致。Web 汇总为 `lightweight_cpu_assets_web_sdk_20261126/summary.json: passed=true`，图像、完整切面及实时 Core/Worker 三项各四组通过。最终实时根场景的 CPU/GPU 峰值与上述定向测试一致，原子步骤最大为 1.6–3.3 ms，仍含超出 2.5 ms 的记录；之前单独运行的 6.5 ms 结果保留，不以更小的一次结果替代。所有测试浏览器、profile、临时服务及专用 Xvfb 已退出，宿主与 Docker 控制面复核无残留。
+
+`lightweight_cpu_assets_production_graphs_20261126.json` 确认 Browser/Worker/Mini Program 仍为 156/68/142 个模块，本阶段没有修改生产可达模块，生产 ABI 49 尚未切换。阶段提交、本地服务重建及有限静态核验记录于 `viewer_verify_output/workstation_web/deployment/cpu-assets-20261126.json`。后续继续实现实例失败隔离、持续 LOD 与自动恢复；本节不作为整体重构完成声明。

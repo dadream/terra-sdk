@@ -26,7 +26,7 @@ set_source_files_properties(
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/surface_mesh.cpp"
     PROPERTIES COMPILE_OPTIONS "-O2")
 target_link_options(terra_batch PRIVATE -Oz -flto --no-entry
-    "-sSTANDALONE_WASM=1" "-sFILESYSTEM=0" "-sALLOW_MEMORY_GROWTH=1" "-sABORTING_MALLOC=0"
+    "-sSTANDALONE_WASM=1" "-sFILESYSTEM=0" "-sALLOW_MEMORY_GROWTH=1" "-sABORTING_MALLOC=0" "-sIMPORTED_MEMORY=1"
     "-sINITIAL_MEMORY=16777216" "-sMAXIMUM_MEMORY=268435456" "-sERROR_ON_UNDEFINED_SYMBOLS=1"
     "--js-library=${TERRA_SDK_SOURCE_ROOT}/adapters/wasm/clock.js"
     "-sEXPORTED_FUNCTIONS=_terra_abi_version,_terra_layout,_terra_create,_terra_destroy,_terra_set_camera,_terra_get_camera_snapshot,_terra_step,_terra_get_pending_requests,_terra_submit_records,_terra_begin_cut,_terra_capture_cut,_terra_read_draws,_terra_sample_surface,_terra_get_shared_buffer,_terra_release_cut,_terra_evict,_terra_get_stats,_terra_alloc,_terra_free")

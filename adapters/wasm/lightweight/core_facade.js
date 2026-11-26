@@ -225,6 +225,11 @@ class TerrainCoreFacade {
     this.closed = true
     if (this.failure) this.rejectDrained(this.failure); else this.resolveDrained()
   }
+  memoryBudget() {
+    return {maximumBytes: this.lastCoreStats.wasmMaximumBytes,
+      highWaterBytes: this.core && this.core.memory ? this.core.memory.buffer.byteLength : this.lastCoreStats.wasmMemoryBytes,
+      released: this.core === null}
+  }
   stats() {
     return {...this.metrics, jobs: this.jobs.size, geometryJobs: this.geometryJobs, captures: this.captures.size,
       queuedControls: this.controls.length, activeControl: !!this.activeControl, destroyed: this.destroyed, closed: this.closed,

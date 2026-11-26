@@ -48,7 +48,7 @@ if (caseName === 'frame_pipeline' || caseName === 'core_worker') {
 }
 if (caseName === 'core_worker') {
   Object.assign(entries, {core: 'adapters/wasm/lightweight/core_facade.js', workerCore: 'adapters/wasm/lightweight/core_worker_facade.js',
-    batchWasm: 'adapters/wasm/lightweight/terra_abi.js', quadrantMesh: 'sdk/js/terrain/quadrant_mesh.js',
+    batchWasm: 'adapters/wasm/lightweight/terra_abi.js', layoutAssets: 'sdk/js/terrain/layout_assets.js',
     depth: 'sdk/js/camera/depth_encoding.js'})
   const wasm = path.join(root, 'viewer_verify_output/lightweight_batch/build/terra_batch.wasm')
   fs.copyFileSync(wasm, path.join(output, 'terra_batch.wasm'))

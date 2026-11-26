@@ -302,6 +302,11 @@ class TerrainCoreWorkerFacade {
     if (this.unsubscribe) { this.unsubscribe(); this.unsubscribe = null }
     if (this.failure) this.rejectDrained(this.failure); else this.resolveDrained()
   }
+  memoryBudget() {
+    if (!this.initialized) throw Error('Numeric worker is not ready')
+    return {maximumBytes: this.lastCoreStats.wasmMaximumBytes, highWaterBytes: this.lastCoreStats.wasmMemoryBytes,
+      released: this.remoteStopped}
+  }
   stats() {
     return {...this.metrics, jobs: this.jobs.size, geometryJobs: this.geometryJobs, captures: this.captures.size,
       controlJobs: this.controlJobs, destroyed: this.destroyed, closed: this.closed,

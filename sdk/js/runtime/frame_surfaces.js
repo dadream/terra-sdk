@@ -41,9 +41,10 @@ const surfaceMethods = {
     if (!spec || !named(spec.id) || !this.sources.has(spec.source) || !Array.isArray(spec.resources) ||
         !spec.resources.length || spec.resources.length > this.maximumSurfaceEntries || !Array.isArray(spec.draws) ||
         spec.draws.length > 32768 || !Number.isFinite(priority) || !this.validateCut(spec)) throw Error('A complete closed cut is required')
+    const cpuAssets = this.borrowCpuAssets(spec.cpuAssets || [])
     if (this.surfaceStage) this.cancelSurfacePlan(this.surfaceStage)
     const plan = {spec, root, priority, state: 'planning', rows: [], draws: [], pending: 0, activePreparations: 0,
-      held: new Set(), releaseCalled: false, referenceCleanup: false, version: -1}
+      cpuAssets, activePayloads: 0, held: new Set(), releaseCalled: false, referenceCleanup: false, version: -1}
     plan.promise = new Promise((resolve, reject) => { plan.resolve = resolve; plan.reject = reject })
     this.surfacePlans.add(plan); this.surfaceStage = plan
     const pipeline = this
@@ -58,7 +59,7 @@ const surfaceMethods = {
         if (value.kind === 'texture' && (!Number.isInteger(value.width) || !Number.isInteger(value.height) ||
             value.width < 1 || value.height < 1 || value.bytes !== value.width * value.height * 4)) throw Error('Invalid surface texture shape')
         const workspace = value.workspaceBytes === undefined ? value.bytes * 2 : value.workspaceBytes
-        if (!Number.isSafeInteger(workspace) || workspace < value.bytes * 2 || workspace > pipeline.maximumInputBytes - pipeline.decoderBaseBytes)
+        if (!Number.isSafeInteger(workspace) || workspace < value.bytes * 2 || workspace > pipeline.inputCapacity() - pipeline.decoderBaseBytes)
           throw capacity('Surface preparation and driver workspace exceed the input budget')
         let imageRequest = null, imageSignature = null
         if (value.imageRequest) {
@@ -67,7 +68,7 @@ const surfaceMethods = {
           if (limits.maximumBytes !== input.options.maxBytes || limits.expectedWidth !== value.width || limits.expectedHeight !== value.height)
             throw Error('Texture shape differs from image admission limits')
           const quote = pipeline.checkedQuote(pipeline.imageDecoder.maximumQuote(limits))
-          if (workspace + quote.workBytes + input.workspaceBytes > pipeline.maximumInputBytes - pipeline.decoderBaseBytes)
+          if (workspace + quote.workBytes + input.workspaceBytes > pipeline.inputCapacity() - pipeline.decoderBaseBytes)
             throw capacity('Image input, decode and upload continuation do not fit together')
           imageRequest = Object.freeze({...value.imageRequest, ...input.options, limits})
           imageSignature = [imageRequest.source.id, imageRequest.key, input.signature, limits]
@@ -149,7 +150,7 @@ const surfaceMethods = {
     const queued = this.surfaceWork.peek()
     if (queued) {
       const cost = this.surfacePreparationCost(queued)
-      if (cost !== null && this.inputBytes() + cost <= this.maximumInputBytes) return {kind: 'surface-prepare', entry: queued}
+      if (cost !== null && this.inputBytes() + cost <= this.inputCapacity()) return {kind: 'surface-prepare', entry: queued}
       if (this.lruHead) return {kind: 'evict', entry: this.lruHead}
     }
     const plan = this.surfaceStage
@@ -215,6 +216,7 @@ const surfaceMethods = {
     entry.workspace = entry.descriptor.workspaceBytes; this.surfaceWorkBytes += entry.workspace; this.observeBytes()
     this.surfaceMetrics.peakSurfaceWorkBytes = Math.max(this.surfaceMetrics.peakSurfaceWorkBytes, this.surfaceWorkBytes)
     const plan = entry.pins.values().next().value; entry.preparingPlan = plan; ++plan.activePreparations; ++this.surfacePreparing
+    entry.payloadPlan = plan; ++plan.activePayloads
     try {
       if (entry.descriptor.imageRequest) {
         const request = entry.descriptor.imageRequest
@@ -315,6 +317,9 @@ const surfaceMethods = {
     this.surfaceWorkBytes -= entry.workspace; entry.workspace = 0
     if (entry.payload && typeof entry.payload.release === 'function') entry.payload.release()
     entry.payload = null
+    if (entry.payloadPlan) {
+      const plan = entry.payloadPlan; entry.payloadPlan = null; --plan.activePayloads; this.closeSurfacePlan(plan)
+    }
   },
   dropSurfaceEntry(entry) {
     if (entry.producer || entry.uploadPending || entry.handle) return
@@ -432,13 +437,16 @@ const surfaceMethods = {
     task.promise.then(() => finished(), finished)
   },
   closeSurfacePlan(plan) {
-    if (!plan.referenceCleanup || plan.activePreparations || plan.task || plan.audit || plan.releaseCalled) return
+    if (!plan.referenceCleanup || plan.activePreparations || plan.activePayloads || plan.task || plan.audit || plan.releaseCalled) return
     plan.releaseCalled = true; plan.state = 'closed'
     if (this.destroyed) this.flushSurfaceDestroy()
     ++this.surfaceClosures
-    Promise.resolve().then(() => { if (typeof plan.spec.release === 'function') return plan.spec.release() }).then(() => {
-      --this.surfaceClosures; this.surfacePlans.delete(plan); this.finishDestroy()
-    }, error => { --this.surfaceClosures; this.failure = error; this.surfacePlans.delete(plan); this.finishDestroy() })
+    const finished = error => {
+      if (error) this.failure = error
+      for (const lease of plan.cpuAssets) lease.release()
+      plan.cpuAssets = []; --this.surfaceClosures; this.surfacePlans.delete(plan); this.finishDestroy()
+    }
+    Promise.resolve().then(() => { if (typeof plan.spec.release === 'function') return plan.spec.release() }).then(() => finished(), finished)
   },
   releaseSurfaceSource(source) {
     if (this.surfaceStage && (this.surfaceStage.spec.source === source ||

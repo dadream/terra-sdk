@@ -3,7 +3,8 @@
 // Migration client for the isolated batch target. Production staging still
 // selects one ABI atomically; this module is not a fallback to the old runtime.
 const {createTerraImports} = require('../terra_wasm')
-const VERSION = 50
+const VERSION = 51
+const MINIMUM_MEMORY_BYTES = 16 * 1024 * 1024, MAXIMUM_MEMORY_BYTES = 256 * 1024 * 1024
 const SIZES = [48, 72, 176, 56, 64, 32, 36, 16, 24, 96, 24, 8, 24, 40]
 const STATUS = Object.freeze({ok: 0, waiting: 1, capacity: 2, invalid: 3, badRecord: 4})
 
@@ -15,10 +16,12 @@ function revisionWords(value) {
 }
 
 class TerrainBatchCore {
-  constructor(instance, config) {
+  constructor(instance, config, allocation) {
     this.exports = instance.exports
-    this.memory = this.exports.memory
-    requireValue(this.memory && this.exports.terra_abi_version() === VERSION, 'Unsupported terrain batch ABI')
+    requireValue(typeof this.exports.terra_abi_version === 'function' && this.exports.terra_abi_version() === VERSION,
+      'Unsupported terrain batch ABI')
+    requireValue(allocation && allocation.memory && allocation.memory.buffer, 'Terrain core requires bounded imported memory')
+    this.memory = allocation.memory; this.maximumMemoryBytes = allocation.maximumMemoryBytes
     const layout = this.exports.terra_layout()
     this.refresh()
     const sizes = Array.from(new Uint32Array(this.memory.buffer, layout, SIZES.length))
@@ -183,7 +186,8 @@ class TerrainBatchCore {
     const p = this.workspace(); this.ok('terra_get_stats', p)
     const names = ['nodes', 'recordBytes', 'heightBytes', 'workBytes', 'recordPeak', 'heightPeak',
       'captureMetadataBytes', 'sharedBytes', 'sampleWorkspaceBytes', 'captures']
-    const result = {transferWorkspaceBytes: this.scratchBytes, wasmMemoryBytes: this.memory.buffer.byteLength}
+    const result = {transferWorkspaceBytes: this.scratchBytes, wasmMemoryBytes: this.memory.buffer.byteLength,
+      wasmMaximumBytes: this.maximumMemoryBytes}
     names.forEach((name, i) => { result[name] = this.get32(p + 4 * i) })
     return result
   }
@@ -195,12 +199,26 @@ class TerrainBatchCore {
   }
 }
 
-async function instantiate(bytes, config) {
-  const imports = createTerraImports(), loaded = await WebAssembly.instantiate(bytes, imports)
-  const instance = loaded.instance || loaded
-  imports.bindMemory(instance.exports.memory)
-  if (instance.exports._initialize) instance.exports._initialize()
-  return new TerrainBatchCore(instance, config)
+function memoryConfiguration(config = {}) {
+  const initialMemoryBytes = option(config, 'initialMemoryBytes', MINIMUM_MEMORY_BYTES)
+  const maximumMemoryBytes = option(config, 'maximumMemoryBytes', 48 * 1024 * 1024)
+  requireValue([initialMemoryBytes, maximumMemoryBytes].every(value => Number.isSafeInteger(value) && value % 65536 === 0 &&
+    value >= MINIMUM_MEMORY_BYTES && value <= MAXIMUM_MEMORY_BYTES) && initialMemoryBytes <= maximumMemoryBytes,
+  'Invalid terrain linear memory capacity')
+  return {initialMemoryBytes, maximumMemoryBytes}
 }
 
-module.exports = {TerrainBatchCore, instantiate, VERSION, STATUS}
+async function instantiate(bytes, config, {webAssembly = WebAssembly} = {}) {
+  requireValue(webAssembly && typeof webAssembly.Memory === 'function' && typeof webAssembly.instantiate === 'function',
+    'Terrain platform needs Memory and instantiate')
+  const allocation = memoryConfiguration(config)
+  allocation.memory = new webAssembly.Memory({initial: allocation.initialMemoryBytes / 65536, maximum: allocation.maximumMemoryBytes / 65536})
+  const imports = createTerraImports()
+  imports.env.memory = allocation.memory; imports.bindMemory(allocation.memory)
+  const loaded = await webAssembly.instantiate(bytes, imports)
+  const instance = loaded.instance || loaded
+  if (instance.exports._initialize) instance.exports._initialize()
+  return new TerrainBatchCore(instance, config, allocation)
+}
+
+module.exports = {TerrainBatchCore, instantiate, memoryConfiguration, VERSION, STATUS}

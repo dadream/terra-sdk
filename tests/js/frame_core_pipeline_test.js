@@ -12,7 +12,7 @@ function observe(promise) {
 }
 async function microtasks() { for (let i = 0; i < 20; ++i) await Promise.resolve() }
 
-function environment(maximumInputBytes = 256) {
+function environment(maximumInputBytes = 256, {arenaBytes = 0, maximumCpuBytes} = {}) {
   const timers = new Map(), inputs = [], jobs = []; let serial = 0, stopping = false, closed = false
   const tasks = new TaskRunner({nowMs: () => 0,
     setTimer(fn) { const id = ++serial; timers.set(id, fn); return id }, clearTimer(id) { timers.delete(id) },
@@ -29,8 +29,9 @@ function environment(maximumInputBytes = 256) {
       return job
     },
     destroy() { stopping = true; if (!jobs.length) { closed = true; stopped.resolve() }; return stopped.promise },
+    memoryBudget: () => ({maximumBytes: arenaBytes, highWaterBytes: Math.floor(arenaBytes / 2), released: closed}),
     stats: () => ({closed, jobs: jobs.length})}
-  const pipeline = new FramePipeline({tasks, core, maximumInputBytes, maximumConcurrentRequests: 2,
+  const pipeline = new FramePipeline({tasks, core, maximumInputBytes, maximumCpuBytes, maximumConcurrentRequests: 2,
     transport: {fetch(url) {
       const result = deferred(), input = {url, ...result, aborted: 0}; inputs.push(input)
       return {promise: result.promise, supportsPhysicalAbort: false, abort() { ++input.aborted; return false }}
@@ -49,6 +50,7 @@ function environment(maximumInputBytes = 256) {
     const done = observe(pipeline.destroy()); await drain(); assert(done.settled && !done.error)
     const stats = pipeline.stats()
     assert.strictEqual(stats.inputBytes, 0); assert.strictEqual(stats.entries, 0); assert.strictEqual(stats.coreJobs, 0)
+    assert.strictEqual(stats.cpuBytes, 0); assert.strictEqual(stats.coreArenaBytes, 0)
     assert.strictEqual(stats.coreContinuationBytes, 0); assert.strictEqual(stats.corePhysicalJobs, 0)
     assert.strictEqual(tasks.stats().pendingTasks, 0); assert.strictEqual(timers.size, 0)
   }
@@ -56,7 +58,8 @@ function environment(maximumInputBytes = 256) {
 }
 
 async function jointAdmissionAndPhysicalCancellation() {
-  const env = environment(), {pipeline, source, rows, inputs, jobs} = env
+  const env = environment(256, {arenaBytes: 256, maximumCpuBytes: 512}), {pipeline, source, rows, inputs, jobs} = env
+  assert.strictEqual(pipeline.stats().coreArenaBytes, 256, 'Only the current heap size was reserved instead of its growth limit')
   const raw = pipeline.request({source, key: 'held', url: '/held', maxBytes: 64})
   await env.drain(); inputs[0].resolve({status: 200, headers: {}, data: new Uint8Array(64)}); await env.drain()
   const lease = await raw.promise
@@ -65,6 +68,7 @@ async function jointAdmissionAndPhysicalCancellation() {
   assert.strictEqual(inputs.length, 1, 'Terrain requests started without funded transfer continuation')
   lease.release(); await env.drain()
   assert.strictEqual(inputs.length, 3); assert.strictEqual(pipeline.stats().inputBytes, 256)
+  assert.strictEqual(pipeline.stats().cpuBytes, 512)
   assert.strictEqual(pipeline.stats().coreContinuationBytes, 128)
   inputs[1].resolve({status: 200, headers: {}, data: new Uint8Array(8)})
   inputs[2].resolve({status: 200, headers: {}, data: new Uint8Array(12)})
@@ -79,6 +83,7 @@ async function jointAdmissionAndPhysicalCancellation() {
   jobs[0].resolve({capture: {release() { ++captureReleased }}}); await env.drain()
   assert(result.error && result.error.name === 'AbortError'); assert.strictEqual(captureReleased, 1)
   assert.strictEqual(pipeline.stats().inputBytes, 0); assert.strictEqual(pipeline.stats().peakInputBytes, 256)
+  assert.strictEqual(pipeline.stats().peakCpuBytes, 512)
   await env.close()
 }
 
@@ -126,8 +131,29 @@ async function unprovenCoreStop() {
   assert.strictEqual(env.tasks.stats().pendingTasks, 0)
 }
 
+async function unprovenArenaRelease() {
+  for (const rejects of [false, true]) {
+    const env = environment(256, {arenaBytes: 256, maximumCpuBytes: 512})
+    env.core.destroy = () => rejects ? Promise.reject(Error('Native destroy failed')) : Promise.resolve()
+    env.core.stats = () => ({closed: true, jobs: 0})
+    const stopped = observe(env.pipeline.destroy()); await env.drain()
+    assert(stopped.error, 'A closed flag was accepted as proof that the numeric arena was released')
+    assert.strictEqual(env.pipeline.stats().coreArenaBytes, 256)
+    assert.strictEqual(env.pipeline.stats().cpuBytes, 256)
+    assert.strictEqual(env.tasks.stats().pendingTasks, 0)
+  }
+}
+
 async function main() {
+  const limited = environment(256, {arenaBytes: 256, maximumCpuBytes: 320})
+  assert.throws(() => limited.pipeline.exchangeCore({threshold: 1}, limited.rows), error => error.code === 'core_capacity')
+  assert.throws(() => limited.pipeline.request({source: limited.source, key: 'large', url: '/large', maxBytes: 64}),
+    error => error.code === 'input_capacity')
+  assert.throws(() => new FramePipeline({tasks: limited.tasks, core: limited.core, transport: {fetch() {}},
+    maximumCpuBytes: 128, renderHAL: {onContextChange() { throw Error('Installed an unowned listener') }}}), /arena/)
+  await limited.drain(); assert.strictEqual(limited.inputs.length, 0); await limited.close()
   await jointAdmissionAndPhysicalCancellation(); await nonAbortableInputs(); await missingRecordSemantics(); await unprovenCoreStop()
+  await unprovenArenaRelease()
   console.log('FramePipeline core: joint input/transfer admission, protected record leases, physical cancellation, strict local NoData and failed-stop retention passed')
 }
 main().catch(error => { console.error(error.stack || error); process.exitCode = 1 })

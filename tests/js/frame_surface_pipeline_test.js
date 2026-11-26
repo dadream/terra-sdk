@@ -118,7 +118,8 @@ function setup({maximumGpuBytes = 220, maximumInputBytes = 160, maximumCompletio
     const done = p.destroy(); await drain(); await done
     const stats = p.stats()
     for (const name of ['gpuBytes', 'gpuEntries', 'surfaceWorkBytes', 'surfacePreparing', 'surfacePlanning', 'surfaceClosures',
-      'surfacePendingUploads', 'surfacePendingRetirements', 'inputBytes', 'internalImageDemand', 'imageEntries']) assert.strictEqual(stats[name], 0, name + ' leaked')
+      'surfacePendingUploads', 'surfacePendingRetirements', 'inputBytes', 'internalImageDemand', 'imageEntries',
+      'cpuBytes', 'cpuResidentBytes', 'cpuAssets', 'internalCpuDemand']) assert.strictEqual(stats[name], 0, name + ' leaked')
     assert(stats.peakGpuBytes <= maximumGpuBytes); assert(stats.peakInputBytes <= maximumInputBytes)
     assert.strictEqual(timers.size, 0); assert.strictEqual(frames.size, 0); assert(stopped)
   }
@@ -255,8 +256,12 @@ async function physicalGeometryPreparation() {
     const t = setup({maximumGpuBytes: 1024, maximumInputBytes: 1024}), native = deferred()
     let cancelled = 0, payloadReleased = 0
     const cut = t.cut('worker-geometry', 1)
+    const input = t.p.requestCpuAsset({source: cut.spec.source, key: 'layout', footprint: {bytes: 36, workspaceBytes: 36},
+      *prepare() { return {buffers: {data: new Float32Array(9)}} }})
+    await t.drain(); const asset = await input.promise
+    cut.spec.cpuAssets = [asset]
     cut.spec.resources[4].prepare = () => ({promise: native.promise, cancel() { ++cancelled }})
-    const handle = cut.start(true); await t.drain()
+    const handle = cut.start(true); asset.release(); await t.drain()
     assert.strictEqual(t.p.stats().surfacePreparing, 1)
     let stopped
     if (destroy) stopped = observe(t.p.destroy())
@@ -265,10 +270,17 @@ async function physicalGeometryPreparation() {
     assert(handle.result.error && cancelled === 1)
     assert.strictEqual(t.p.stats().surfaceWorkBytes >= 72, true, 'Logical cancellation refunded physical geometry work')
     assert.strictEqual(t.released.length, 0, 'Core capture released before its sampling job completed')
+    assert.strictEqual(t.p.stats().cpuResidentBytes, 36, 'Cut cancellation released its borrowed CPU layout')
     if (destroy) assert(!stopped.settled, 'Destroy ignored a Worker preparation job')
     native.resolve({data: new Float32Array(9), release() { ++payloadReleased }})
     await t.drain()
+    if (!destroy) {
+      assert.strictEqual(t.released.length, 0, 'Cut released CPU dependencies before earlier GPU uploads completed')
+      assert.strictEqual(t.p.stats().cpuResidentBytes, 36)
+      for (let i = 0; i < 20 && t.jobs.length; ++i) await t.gpu()
+    }
     assert.strictEqual(payloadReleased, 1); assert.deepStrictEqual(t.released, ['worker-geometry'])
+    assert.strictEqual(t.p.stats().cpuResidentBytes, 0)
     await t.clean()
     if (destroy) assert(stopped.settled && !stopped.error)
   }

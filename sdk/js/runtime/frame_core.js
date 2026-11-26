@@ -12,11 +12,16 @@ function capacity(message) { return Object.assign(Error(message), {code: 'core_c
 const coreMethods = {
   initializeCore({core = null, maximumCoreJobs = 16} = {}) {
     if (!Number.isInteger(maximumCoreJobs) || maximumCoreJobs < 1 || maximumCoreJobs > 256) throw Error('Invalid core job capacity')
-    if (core) for (const name of ['exchange', 'exchangeQuote', 'recordWorkspaceBytes', 'destroy', 'stats'])
+    if (core) for (const name of ['exchange', 'exchangeQuote', 'recordWorkspaceBytes', 'destroy', 'stats', 'memoryBudget'])
       if (typeof core[name] !== 'function') throw Error('Invalid CoreFacade ' + name)
     this.core = core; this.maximumCoreJobs = Math.min(maximumCoreJobs, core && core.maximumControlJobs || maximumCoreJobs)
     this.coreEntries = new Set(); this.coreQueue = new RequestQueue(); this.coreContinuationBytes = 0
     this.coreLogicalDemand = 0; this.corePhysicalJobs = 0; this.coreDrained = !core; this.coreStopFailure = null
+    const memory = core ? core.memoryBudget() : {maximumBytes: 0}
+    if (!memory || !Number.isSafeInteger(memory.maximumBytes) || memory.maximumBytes < 0 || memory.released ||
+        memory.maximumBytes + this.decoderBaseBytes >= this.maximumCpuBytes)
+      throw capacity('Numeric memory arena exceeds the supplied CPU budget')
+    this.coreArenaBytes = memory.maximumBytes
   },
   exchangeCore(request, records = [], priority = 0) {
     if (this.destroyed || !this.core) throw Error('Numeric pipeline is unavailable')
@@ -40,7 +45,7 @@ const coreMethods = {
     })
     const continuation = rows.reduce((sum, row) => sum + this.core.recordWorkspaceBytes(row.prepared.options.maxBytes), 0)
     if (!Number.isSafeInteger(continuation) || continuation < 0 ||
-        continuation + rows.reduce((sum, row) => sum + row.prepared.workspaceBytes, 0) > this.maximumInputBytes - this.decoderBaseBytes)
+        continuation + rows.reduce((sum, row) => sum + row.prepared.workspaceBytes, 0) > this.inputCapacity() - this.decoderBaseBytes)
       throw capacity('Terrain inputs and their continuation exceed the input budget')
     const entry = {request: {...request, camera: request.camera && {...request.camera}, budget: {...request.budget}}, rows,
       continuation, charge: 0, priority, serial: this.nextSerial(), queueIndex: -1, state: 'queued',
@@ -141,12 +146,19 @@ const coreMethods = {
   async destroyCore() {
     for (const entry of this.coreEntries) this.cancelCoreEntry(entry)
     if (!this.core) return
-    try { await this.core.destroy(); this.coreDrained = true }
-    catch (error) { this.coreStopFailure = error; this.failure = this.failure || error; this.coreDrained = !!this.core.stats().closed }
+    const failed = error => { this.coreStopFailure = this.coreStopFailure || error; this.failure = this.failure || error }
+    let stopped = false
+    try { await this.core.destroy(); stopped = true }
+    catch (error) { failed(error) }
+    try {
+      if (this.core.memoryBudget().released) {
+        this.coreArenaBytes = 0; this.coreDrained = stopped || !!this.core.stats().closed
+      } else failed(Error('Numeric arena has no release receipt'))
+    } catch (error) { failed(error) }
   },
   coreStats() {
     return {coreJobs: this.coreEntries.size, coreLogicalDemand: this.coreLogicalDemand, corePhysicalJobs: this.corePhysicalJobs,
-      coreContinuationBytes: this.coreContinuationBytes, coreDrained: this.coreDrained,
+      coreContinuationBytes: this.coreContinuationBytes, coreArenaBytes: this.coreArenaBytes, coreDrained: this.coreDrained,
       core: this.core && this.core.stats()}
   }
 }

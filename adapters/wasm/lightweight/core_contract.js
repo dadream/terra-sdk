@@ -2,7 +2,7 @@
 
 const {maximumEncodedRecordBytes} = require('../../../sdk/js/terrain/terrain_record')
 
-const WORKER_PROTOCOL = 1, MAXIMUM_BATCH = 4
+const WORKER_PROTOCOL = 2, MAXIMUM_BATCH = 4
 
 function limit(value, maximum, name) {
   if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw Error('Invalid ' + name)
