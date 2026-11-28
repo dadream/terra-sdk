@@ -75,6 +75,16 @@ module.exports = async function ({evaluate, call, deadline}) {
       })()`)
       await screenshot('initial')
       await fullFrame('initial')
+      if (name === 'globe-worker' || name === 'deployed-globe') {
+        const panel = "document.getElementById('debug-panel')"
+        assert(await evaluate(panel+'.hidden'), 'Diagnostics must start collapsed')
+        await click('debug-toggle')
+        report.hud = await evaluate(panel+'.textContent')
+        assert(await evaluate('!'+panel+'.hidden') && report.hud.includes('CPU') && report.hud.includes('GPU'),
+          'Expanded diagnostics did not report the managed pools')
+        await click('debug-toggle')
+        assert(await evaluate(panel+'.hidden'))
+      }
       await evaluate(`(() => {
         const sample = {frames:0, gaps:0}
         function observe() {
