@@ -1,6 +1,8 @@
-# 轻量级 SDK 初版发布目标（v1.0-web）
+# 轻量级 SDK 初版发布目标（桌面 Web）
 
 **首版交付一个能独立接入的桌面 Web SDK。** 用户可以打开地球或平面地图，操作相机，飞到指定地点后看到当地地形和影像，并在切换图源或恢复 WebGL 上下文后继续操作。放行以同一发行包在真实产品页面上的结果为准。
+
+“初版”指本次桌面 Web 交付范围。发行版本取自根 CMake 工程，当前为 `0.1.0`。下载文件、Web 清单和产品站须使用相同版本号；验收记录同时标明发行包 ID，以区分同一版本的多次候选构建。
 
 实现基线为 `feature/lightweight-sdk` 的 `703dc82`。Web Wasm ABI 52、Worker 协议 3 已有隔离候选包。北京斜视飞行仍有目的地画面未更新的记录，最近一次本机部署回执为 ABI 49。本文第三节规定 Web 功能放行条件，第五节跟踪性能与多端目标。[实施与验收记录](SDK_LIGHTWEIGHT_IMPLEMENTATION.md) · [本机部署回执](../viewer_verify_output/workstation_web/deployment/lightweight-public-703dc8207672.json)
 
@@ -25,7 +27,7 @@
 
 ## 二、架构约束
 
-1. **核心与平台分离。** `sdk/src/**`、`adapters/wasm/lightweight/**`、`sdk/js/**` 的平台能力经 `TaskRunner`、`TransportHAL`、`ImageDecodeHAL`、`RenderHAL` 注入。浏览器或 WebGL 适配器负责访问 `window`、`document`、全局 `fetch`、`Image`、`Worker` 等宿主对象。共享相机模块的默认时钟仍直接引用 `requestAnimationFrame` 和 `cancelAnimationFrame`，本次迁移须修正实现并加入静态回归，检查直接引用时区分已注入的 `transport.fetch` 等方法。[相机时钟](../sdk/js/camera/terra_camera_motion.js#L156)
+1. **核心与平台分离。** `sdk/src/**`、`adapters/wasm/lightweight/**`、`sdk/js/**` 的平台能力经 `TaskRunner`、`TransportHAL`、`ImageDecodeHAL`、`RenderHAL` 注入。浏览器或 WebGL 适配器负责访问 `window`、`document`、全局 `fetch`、`Image`、`Worker` 等宿主对象。实现基线的共享相机模块直接引用 `requestAnimationFrame` 和 `cancelAnimationFrame`，本次迁移须修正实现并加入静态回归，检查直接引用时区分已注入的 `transport.fetch` 等方法。[相机时钟](../sdk/js/camera/terra_camera_motion.js#L156)
 2. **调度、取消与容量有界。** 保留 Direct 协作式时间片、`logicalDemand` 与 `physicalInFlight` 双记账。取消逻辑需求时立即撤销排队任务，已发出的不可中断请求在底层 Promise 结算后释放槽位和字节。保留 `-sIMPORTED_MEMORY=1` 的宿主内存上限，以及 `mini`、`mobile`、`desktop` 三档对 Wasm、共享 CPU 资产、输入/解码、GPU 和帧缓冲的预算。[TaskRunner](../sdk/js/runtime/task_runner.js) · [Wasm 构建](../adapters/wasm/lightweight/CMakeLists.txt) · [档位配置](../sdk/js/runtime/lightweight_profile.js)
 3. **资源归属与生命周期。** `FramePipeline` 统一负责请求、解码、CPU/Wasm 和 GPU 资源准入。`surfaceStage` 的整套资源就绪后原子替换 `displayedCut`，容量紧张时用 `rootCut` 过渡。保留引用计数 Pin 和 `contextEpoch` 隔离。WebGL 上下文恢复后重建所需资源，`destroy()` 完成后自有句柄、在途任务和受管字节归零。[FramePipeline](../sdk/js/runtime/frame_pipeline.js) · [切面交接](../sdk/js/runtime/frame_surfaces.js)
 4. **WebGL 双路径。** 保持 WebGL 1.0 和 2.0 的单 Pass、零 `discard` 四象限着色器，热绘制循环保持零 `gl.getError()` 调用。[着色器](../adapters/webgl/lightweight_surface.js) · [象限几何](../sdk/js/terrain/quadrant_mesh.js) · [渲染 HAL](../adapters/webgl/render_hal.js)
@@ -46,7 +48,7 @@
 | 切换图源与上下文恢复（S5） | 使用两套可区分的图源，其中一套由 `EPSG:3857` 离线转换。换源后画面应显示新源的对应瓦片。触发 WebGL 上下文丢失和恢复，核对恢复后的地形、图源及位置，并再次操作相机。 |
 | 暂停、恢复与销毁 | 恢复后地图可以继续操作。等待 `destroy()` 完成，确认自有句柄、请求、Worker 和受管资源已释放，再清理测试浏览器及临时服务。 |
 
-功能门禁须记录实际页面、发行包 ID、浏览器与执行模式、目标视图和画面证据。当前 S2 在相机进入 `idle` 后即可记录 `completed`。须按上表逐项断言。必验项缺失、相机未到达、超时、过期视图、错误图源、空白画面或清理失败都应写入 JSON，并使门禁以非零状态退出。[现有场景回放](../apps/miniprogram/utils/lightweight_scenarios.js#L62)
+功能门禁须记录实际页面、发行包 ID、浏览器与执行模式、目标视图和画面证据。实现基线的 S2 在相机进入 `idle` 后即可记录 `completed`。须按上表逐项断言。必验项缺失、相机未到达、超时、过期视图、错误图源、空白画面或清理失败都应写入 JSON，并使门禁以非零状态退出。[现有场景回放](../apps/miniprogram/utils/lightweight_scenarios.js#L62)
 
 ### 3.2 工程、发行与部署
 
@@ -57,6 +59,12 @@
 | 产品功能 | 第 3.1 节的页面操作逐项通过。 | 已有用例覆盖两种 WebGL、Direct / Worker、平面出图、换源、查询及上下文恢复。北京固定画质回放的两条执行路径都到达终点，最终均为 `capacity-limited`、`coverage.current=false`。每 100 ms 采样未见空白，所有影像键共用一张 256 像素图片。默认产品页仍需用可识别的目的地画面验收。[入口回放](../viewer_verify_output/candidate-gates.VwkX8R/web/lightweight_viewer/report.json) · [北京飞行报告](../viewer_verify_output/candidate-b2.UMt2eP/suite/report.json) |
 | 独立 Web 接入 | 从 Web 下载入口取得发行包，在仓库外的空项目按接入说明校验清单、加载三件套，用公共 API 创建 Viewer 并显示地图。类型声明随包可用。 | 三件套摘要已与候选站点对齐，类型声明目前仅写入小程序相关目录，下载页的 Web 按钮仍指向小程序归档。[暂存实现](../scripts/stage_lightweight_sdk.js#L45) · [下载页](../apps/site/downloads/index.html) |
 | 本机交付 | `18766` 默认提供同一发行包的 Globe、Planar 页面和下载入口。服务重建后复核资产 SHA-256、页面出图和基本操作，测试自有进程与上游请求归零。 | 候选站点已暂存 ABI 52，最近一次服务回执为 ABI 49。只有显式设置 `TERRA_LIGHTWEIGHT_RELEASE` 才会构建候选站点。[站点构建](../scripts/build_product_site.js#L45) · [部署回执](../viewer_verify_output/workstation_web/deployment/lightweight-public-703dc8207672.json) |
+
+### 3.3 放行判定与当前记录
+
+真实浏览器自动化可以作为页面操作的验收证据。记录应能关联候选包 ID、页面、浏览器及渲染模式、实际输入、目的地参考值、画面断言和清理结果。缺少画面证据时须补测。人工复核可用于定位视觉异常，不能将失败或缺失的必验项改记为通过。
+
+截至 2026-11-28，**仍待放行**。候选 `ebcf1d64` 的数据采集轮通过 Globe 默认路径、Planar、Globe Direct 和 Globe WebGL1 四个页面用例。北京样点的公共查询值为 507.98 m，三个 Globe 用例均识别到目的地影像标记。独立示例的中心截图为单一颜色，未通过出图断言，整轮结果为失败。该轮用于补齐冻结数据。正式放行仍须由同一候选包通过离线产品页、独立接入、工程回归及本机服务复核。[采集轮报告](../viewer_verify_output/web-product-_yr4uknr/report.json)
 
 ## 四、达到首版放行条件的实施顺序
 
