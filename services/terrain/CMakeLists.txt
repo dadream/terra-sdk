@@ -35,9 +35,9 @@ if(TERRA_SDK_ENABLE_TERRAIN_SERVICE)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
     if(BUILD_TESTING)
-        terra_sdk_add_executable(terra_web_fixture_repository
-            SOURCES tests/frozen_repository.cpp
-            PUBLIC_DEPS vic_core_vfs)
+        add_executable(terra_web_fixture_repository tests/frozen_repository.cpp)
+        target_link_libraries(terra_web_fixture_repository
+            PRIVATE terra_sdk_project_options vic_core_vfs)
         set_target_properties(terra_web_fixture_repository PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
