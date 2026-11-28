@@ -4,7 +4,7 @@
 
 “初版”指本次桌面 Web 交付范围。发行版本取自根 CMake 工程，当前为 `0.1.0`。下载文件、Web 清单和产品站须使用相同版本号；验收记录同时标明发行包 ID，以区分同一版本的多次候选构建。
 
-实现基线为 `feature/lightweight-sdk` 的 `703dc82`。Web Wasm ABI 52、Worker 协议 3 已有隔离候选包。北京斜视飞行仍有目的地画面未更新的记录，最近一次本机部署回执为 ABI 49。本文第三节规定 Web 功能放行条件，第五节跟踪性能与多端目标。[实施与验收记录](SDK_LIGHTWEIGHT_IMPLEMENTATION.md) · [本机部署回执](../viewer_verify_output/workstation_web/deployment/lightweight-public-703dc8207672.json)
+第三节规定 Web 功能放行条件，历史缺口以 `703dc82` 为基线。2026-11-28，桌面 Web `0.1.0` 完成本机交付，Web Wasm ABI 为 52，Worker 协议为 3。当前证据见第 3.3 节，性能与后续平台状态见第五节。[实施与验收记录](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#桌面-web-初版交付2026-11-28)
 
 设计与工程基线见[轻量级架构设计](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN.md)、[架构复审](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN_GPT_REVIEW.md)和[SDK 发布与验证规范](SDK_RELEASE.md)。
 
@@ -64,7 +64,9 @@
 
 真实浏览器自动化可以作为页面操作的验收证据。记录应能关联候选包 ID、页面、浏览器及渲染模式、实际输入、目的地参考值、画面断言和清理结果。缺少画面证据时须补测。人工复核可用于定位视觉异常，不能将失败或缺失的必验项改记为通过。
 
-截至 2026-11-28，**仍待放行**。候选 `ebcf1d64` 的数据采集轮通过 Globe 默认路径、Planar、Globe Direct 和 Globe WebGL1 四个页面用例。北京样点的公共查询值为 507.98 m，三个 Globe 用例均识别到目的地影像标记。独立示例的中心截图为单一颜色，未通过出图断言，整轮结果为失败。该轮用于补齐冻结数据。正式放行仍须由同一候选包通过离线产品页、独立接入、工程回归及本机服务复核。[采集轮报告](../viewer_verify_output/web-product-_yr4uknr/report.json)
+**2026-11-28 放行桌面 Web `0.1.0`，范围为本机桌面 Chromium。** 发行包 ID 为 `8cfaad7217fd9261eb2553e23485458219a6f559647cfbd221607aa097e89ebc`。五项离线产品用例全部通过，默认 Globe 在相机到达后 1.517 秒同时满足地形、已提交视图和目的地影像条件。Globe Direct 与 WebGL1 分别为 2.033 秒和 1.515 秒。独立接入示例从产品下载归档创建地图并释放资源。[产品页与独立接入报告](../viewer_verify_output/web-product-1zetnbpq/report.json)
+
+发布回归和基础回归均已完成。本机 `18766` 提供同一发行包。部署后 Globe 和 Planar 均完成出图与操作核验，归档 SHA-256 与发行清单一致，测试页面和浏览器均已关闭。版本支持范围和独立性能目标沿用第一节、第五节。[发布回归日志](../viewer_verify_output/v1-sdk-release-serial.log) · [部署回执](../viewer_verify_output/web-deployment-5mm7bm7e/report.json)
 
 ## 四、达到首版放行条件的实施顺序
 

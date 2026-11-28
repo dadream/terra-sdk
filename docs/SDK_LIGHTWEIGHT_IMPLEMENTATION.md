@@ -325,3 +325,17 @@ LIGHTWEIGHT_FROZEN_NAVIGATION="$PWD/viewer_verify_output/baseline/20261126-b1-na
 LIGHTWEIGHT_B2_RECORDS="$PWD/viewer_verify_output/candidate-b2.pcZIZo/suite/records.json" \
 LIGHTWEIGHT_TEST_TIMEOUT=200 bash scripts/verify_lightweight_surface.sh
 ```
+
+## 桌面 Web 初版交付（2026-11-28）
+
+工作树 `feature/lightweight-sdk` 的 `751c4b9` 已部署至本机后台服务 `terra-sdk-web-local.service`。Web 发行版本为 `0.1.0`，Web Wasm ABI 为 52，Worker 协议为 3。发行包 ID 为 `8cfaad7217fd9261eb2553e23485458219a6f559647cfbd221607aa097e89ebc`。[发布目标](SDK_LIGHTWEIGHT_V1_RELEASE_TARGET.md#33-放行判定与当前记录)
+
+| 验收项 | 放行证据 |
+| --- | --- |
+| SDK 与资源边界 | 宿主注入相机时钟。Desktop 使用 384 MiB 总预算，几何配额为 64 MiB，原生高程配额为 80 MiB。原生选择按实际根几何和顶点膨胀估算可用预算，已提交的中间视图可继续细化影像。临时无法驱逐的记录保留到后续视图重试。平台依赖静态检查、Native / Wasm 几何与生命周期契约通过。[轻量核心日志](../viewer_verify_output/lightweight_core/run.T691tG/verify.log) |
+| 真实产品页 | 在硬件加速的 Chromium 155 上验证默认 Globe Worker / WebGL2、Planar、Globe Direct 与 WebGL1。北京目的地公共高程查询为 507.98 m。三个 Globe 用例均在 30 秒内提交目的地视图并识别红色影像标记。默认路径还验证普通 404、5xx、真实缺失细节、重试、转投影图源、上下文恢复及恢复后的操作。所有用例销毁后 CPU、GPU 受管字节和在途请求均为零。[逐项报告与画面目录](../viewer_verify_output/web-product-1zetnbpq/report.json) |
+| Web 归档 | 浏览器 JS 为 479,004 B，Worker 为 80,315 B，Wasm 为 115,810 B，共 675,129 B，数值 ABI 有 23 个 `terra_*` 导出。空目录接入通过，独立 TypeScript 示例在 6.0.3 的严格模式下通过类型检查。归档大小为 235,333 B，SHA-256 为 `7e201c1a6f6a493699da907e0d1f9db5dd45fa654eb67fc0e3a3e4a141b6c7c7`。[发行清单](../workspace_old/package/release/release_manifest.json) |
+| 工程回归 | 基础回归完成构建、SDK、服务、构建器和安装清单核验。工作站默认显示器 `:0` 不可用，余下四项在独立 Xvfb `:196` 上完成。完整 SDK 发布回归在基础回归之后串行执行，通过参考浏览器场景、轻量组件回归、发行包核验和产品页验收。[基础日志](../viewer_verify_output/v1-baseline-final.log) · [四项桌面续验](../viewer_verify_output/v1-baseline-gui.log) · [发布日志](../viewer_verify_output/v1-sdk-release-serial.log) |
+| 本机交付 | 重启后台服务后复核三件套和下载归档的摘要。部署后的 Globe 和 Planar 分别在 20、21 个交互采样帧内保持覆盖。测试浏览器与配置目录已清理，本机服务至 49 上游的已建立套接字为零。[本机部署回执](../viewer_verify_output/web-deployment-5mm7bm7e/report.json) |
+
+固定 B2 同画质和 60 Hz 输入性能仍沿用上节实测状态。此次桌面 Web 放行的验收条件见发布目标第三节。
