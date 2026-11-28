@@ -82,6 +82,7 @@ def main():
         raise SystemExit("Release manifest schema or version does not match the tag")
 
     archives = (
+        ("web", manifest["web_archive"], manifest["web_sha256"]),
         ("native", manifest["native_archive"], manifest["native_sha256"]),
         (
             "miniprogram",
@@ -96,7 +97,18 @@ def main():
         archive = release_dir / filename
         if checksum(archive) != expected:
             raise SystemExit(f"SHA256 mismatch for {filename}")
-        validate_archive(archive, filename.removesuffix(".tar.gz"))
+        if kind == "web":
+            with tarfile.open(archive) as package:
+                web = json.load(package.extractfile("manifest.json"))
+                if (web["version"],web["abi"],web["protocol"]) != (version,manifest["web_abi"],manifest["web_worker_protocol"]):
+                    raise SystemExit("Standalone Web manifest differs from release")
+                if sorted(package.getnames()) != sorted(["manifest.json", *web["files"]]):
+                    raise SystemExit("Standalone Web archive differs from its file list")
+                for member, expected in web["files"].items():
+                    if hashlib.sha256(package.extractfile(member).read()).hexdigest() != expected:
+                        raise SystemExit(f"Standalone Web file checksum mismatch: {member}")
+        else:
+            validate_archive(archive, filename.removesuffix(".tar.gz"))
 
     sums_path = release_dir / "SHA256SUMS"
     sums = {

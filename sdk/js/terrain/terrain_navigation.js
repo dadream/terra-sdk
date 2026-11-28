@@ -89,11 +89,19 @@ class TerrainNavigation {
         if (this.requested || !this.root) continue
         this.state('refining')
         // Coherent intermediate cuts also cover a cold long-distance jump.
-        const thresholds = this.display ? [view.threshold] :
+        const previous = this.displayCamera, camera = view.camera
+        const jump = !previous || Math.abs(camera.longitude - previous.longitude) > 1 ||
+          Math.abs(camera.latitude - previous.latitude) > 1 || Math.abs(camera.yaw - previous.yaw) > .5 ||
+          Math.max(camera.range / previous.range, previous.range / camera.range) > 2
+        const thresholds = this.display && !jump ? [view.threshold] :
           new Set([Math.max(.02, view.threshold), Math.max(.006, view.threshold), view.threshold])
         for (const threshold of thresholds) {
           work.check()
-          const complete = await this.converge({...view, threshold}, version, work, false)
+          const budget = {...view.budget}
+          const available = this.nativeMeshBudget
+          if (available) budget.meshBytes = Math.min(available, budget.meshBytes || available)
+          if (budget.imageryAnchorSpan) budget.imageryAnchorSpan *= threshold / view.threshold
+          const complete = await this.converge({...view, threshold, budget}, version, work, false)
           if (!complete) break
         }
         if (!this.requested && this.phase === 'refining') this.state('settled')
@@ -170,15 +178,18 @@ class TerrainNavigation {
       const state = current.state
       if (limited || state.capacityPending && state.pendingHeights && !state.heightsBuilt) {
         const evictions = []
-        for (const [key, item] of this.known) {
+        for (const item of this.known.values()) {
           if (item.version === version || !item.row.level) continue
-          evictions.push({level: item.row.level, id: item.row.id, node: true})
-          this.known.delete(key)
+          evictions.push({...item.row, node: true})
+          // A pinned record remains eligible on a later view.
+          item.version = version
           if (evictions.length === 32) break
         }
         if (evictions.length) {
           current = await this.exchange(work, {...request, evictions})
-          this.metrics.evictions += current.evicted.filter(status => !status).length
+          current.evicted.forEach((status, index) => {
+            if (!status) { this.known.delete(identity(evictions[index])); ++this.metrics.evictions }
+          })
           continue
         }
         ++this.metrics.capacityStops
@@ -209,7 +220,7 @@ class TerrainNavigation {
           work.check()
           const held = capture.retain()
           if (root) this.root = held
-          else { if (this.display) this.display.release(); this.display = held; this.displayVersion = version }
+          else { if (this.display) this.display.release(); this.display = held; this.displayVersion = version; this.displayCamera = view.camera }
           ++this.metrics.captures
         } finally { capture.release() }
         return true

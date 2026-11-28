@@ -153,26 +153,6 @@ function coordinateAtDistance(route, distance) {
     route.coordinates[index], t)
 }
 
-function defaultRequestFrame(callback) {
-  if (typeof requestAnimationFrame === 'function') {
-    return requestAnimationFrame(callback)
-  }
-  return setTimeout(callback, 16)
-}
-
-function defaultCancelFrame(id) {
-  if (typeof cancelAnimationFrame === 'function') {
-    cancelAnimationFrame(id)
-  } else {
-    clearTimeout(id)
-  }
-}
-
-function defaultNow() {
-  return typeof performance !== 'undefined' &&
-    typeof performance.now === 'function' ? performance.now() : Date.now()
-}
-
 class TerraCameraMotionController {
   constructor(camera, options) {
     const value = options || {}
@@ -188,9 +168,12 @@ class TerraCameraMotionController {
     invariant(this.verticalFovRadians > 0 &&
       this.verticalFovRadians < Math.PI,
     'Vertical field of view must be in (0, PI)')
-    this.requestFrame = value.requestFrame || defaultRequestFrame
-    this.cancelFrame = value.cancelFrame || defaultCancelFrame
-    this.now = value.now || defaultNow
+    invariant(typeof value.requestFrame === 'function' &&
+      typeof value.cancelFrame === 'function' && typeof value.now === 'function',
+    'Camera motion requires an injected frame clock')
+    this.requestFrame = value.requestFrame
+    this.cancelFrame = value.cancelFrame
+    this.now = value.now
     this.onState = typeof value.onState === 'function' ? value.onState : null
     this.motion = null
     this.frameId = null

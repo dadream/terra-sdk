@@ -1,14 +1,14 @@
 # Terra SDK Release Guide
 
-The current package version is0.1.0, with C ABI47 and Worker protocol48.
-The authoritative versions are in `CMakeLists.txt`,
-`sdk/include/terra/c_api/terra.h` and `adapters/wasm/worker_protocol.js`.
-Development replaces incompatible interfaces directly; callers must ship matching
-JS, Worker and Wasm assets. This is a developer preview, not a declaration of
-industrial navigation or mobile-device acceptance.
+The current package version is 0.1.0. Desktop Web uses Wasm ABI 52 and
+numeric Worker protocol 3. The native C ABI is 49. Each archive records the
+versions of the components it ships. Desktop Web acceptance is specified in
+[the initial Web release target](SDK_LIGHTWEIGHT_V1_RELEASE_TARGET.md).
 
 ## Release surfaces
 
+- `terra-sdk-<version>-web.tar.gz` contains the browser bundle, Worker, Wasm,
+  TypeScript declarations, manifest, licenses and a standalone example.
 - `terra-sdk-<version>-native.tar.gz`: C++14 static libraries, C ABI, public
   headers, CMake package metadata, installed-consumer examples and licenses.
 - `terra-sdk-<version>-miniprogram.tar.gz`: Wasm, CommonJS SDK and host modules,
@@ -17,14 +17,13 @@ industrial navigation or mobile-device acceptance.
 Native consumers link `Terra::core`, `Terra::codec`, `Terra::frame` or
 `Terra::c_api`. Versioned C structures initialize `struct_size` and `api_version`
 where present. Native exports must not reference desktop-only dependencies.
-Terrain repositories and provider credentials must not enter either archive.
+Terrain repositories and provider credentials must not enter any archive.
 
-The CommonJS default entry is the Mini Program facade; browser consumers use
-`adapters/browser/terra_viewer.js` or the generated browser bundle. The graph is
-owned by `scripts/sdk_modules.js`. Mini Program staging excludes browser/Worker
-modules. Every restage reconciles generated module directories with the current
-graph, including removed modules; separately built Wasm and licenses are retained.
-The public types are `sdk/js/api/terra_viewer.d.ts`.
+Desktop Web consumers extract the Web archive, serve it over HTTP and create
+a viewer with `TerraWebSdk.viewer.TerraViewer.create()`. The local downloads
+page serves the exact browser, Worker and Wasm used by the product demos.
+The CommonJS default entry of the Mini Program archive is its Mini Program
+facade. Its existing reference harness remains part of regression testing.
 
 Minification preserves public properties and explicit error identities. Internal
 function names and stack-frame spelling are not public API. Source contracts run
@@ -51,6 +50,14 @@ When these gates share an identical candidate, a recorded orchestration may reus
 already passed identical stages; preserve input hashes and every remaining stage.
 A failed or modified stage must run again. Do not call packaging alone a release
 pass. No preflight is used.
+
+Run the baseline and SDK release scripts sequentially. Both rebuild the same
+Wasm package directory. Set `WEB_SDK_BROWSER_BIN` to the workstation Chromium
+executable. Set `WEB_PRODUCT_BROWSER_BIN` when the hardware browser for the
+product demos differs from the reference harness browser. The product gate runs both native fixture services, validates the
+download and exercises the product pages and unpacked example. After restarting
+the workstation service, run `python3 -B scripts/verify_web_product.py --deployed`
+with the same browser setting to verify the served hashes, map input and cleanup.
 
 The Web evidence runner allows600 seconds for the complete suite by default
 (`WEB_SDK_BROWSER_TIMEOUT_SECONDS`). This includes all scenarios and browser
@@ -104,7 +111,7 @@ bind mount to the data disk. Before producing outputs:
 mountpoint -q viewer_verify_output
 ```
 
-`package_sdk_release.sh` writes the two archives, checksums, release manifest and
+`package_sdk_release.sh` writes the three archives, checksums, release manifest and
 SPDX inventory under`workspace_old/package/release/`. SPDX records the current
 commit; after the final commit, refresh the package and verify those identities.
 The same accepted JS/Worker/Wasm hashes must reach the deployed site.

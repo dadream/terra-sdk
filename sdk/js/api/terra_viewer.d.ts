@@ -265,43 +265,14 @@ export interface ViewerCreateOptions {
   atmosphere?: AtmosphereOptions
   terrainNavigation?: TerrainNavigationOptions
   minimumTerrainClearanceMeters?: number
-  /** Concurrent imagery requests, clamped to 1..8; defaults to 8. Independent
-   * of terrain request concurrency and viewport size. The browser encoded-body
-   * workspace scales with this count, but each allocation still requires
-   * admission inside maximumResourceBytes. Does not change GPU upload timing. */
+  /** Limit concurrent transport tasks inside the selected profile. */
   maximumTextureRequests?: number
-  /** Shared managed-payload limit in bytes. The lightweight runtime caps its
-   * selected profile at this value and requires room for initial Wasm and framebuffers.
-   * The reference ABI 49 runtime defaults
-   * to 768 MiB for every initial viewport. Fixed at creation;
-   * resizing and cache share changes do not enlarge it. Not a process/GPU-driver
-   * memory ceiling. Enabled globe terrain navigation reserves one reusable
-   * default query workspace inside this total. Insufficient capacity is
-   * reported as limited quality. */
+  /** Upper limits on the selected profile, in managed bytes. */
   maximumResourceBytes?: number
-  /** Positive safe integer ceiling for the imagery target share, in bytes;
-   * defaults to maximumResourceBytes. Starts with an initial-viewport preferred
-   * share (unchanged on resize), then may obtain credit inside the fixed global envelope. Temporary
-   * replacement overlap also requires global admission. Lowering the target
-   * share never refunds displayed images before their replacement receipts. */
   maximumImageryBytes?: number
-  /** The lightweight runtime applies this ceiling to resident terrain geometry.
-   * The reference ABI 49 runtime limits selected terrain positions and unique UV
-   * layouts. Defaults to 64 MiB for every initial viewport;
-   * at most 2147483647 bytes. Must hold the manifest's root coverage. Fixed at
-   * creation. Also sets the native decoded-record ceiling; the height and
-   * retained geometry ceilings are twice this amount; the native publication
-   * ceiling is four times this amount, capped at uint32. These are local ceilings,
-   * not reservations or an increase of maximumResourceBytes. A handoff can
-   * temporarily retain its exact outgoing display beyond that local quota;
-   * all old and new native/host/GPU allocations remain charged inside
-   * maximumResourceBytes until their ownership receipts release them.
-   * Raising this limit does not guarantee terrain precision or convergence. */
   maximumTerrainMeshBytes?: number
-  /** Positive safe integer capacity for terrain/imagery partition payloads.
-   * Defaults to 16 MiB, or 32 MiB above 700,000 initial CSS pixels. Fixed at
-   * creation; actual allocations still require shared global admission. */
-  maximumPartitionBytes?: number
+  /** Force the WebGL 1 rendering path. */
+  webgl1?: boolean
   serviceOrigin?: string
   manifestPath?: string
   request?(options: TerrainRequestOptions): TerrainRequestTask
@@ -405,70 +376,18 @@ export interface FrameStatistics {
 }
 
 export interface PerformanceSnapshot {
-  schema: 'terra.performance.v3'
-  runtime: {
-    frameCoordinator: FrameStatistics
-    wasmMemoryBytes: number
-    /** Native planner payload and live Wasm packing; not all of this is budgeted. */
-    nativeImageryBytes: number
-    /** Funded input/packing subset; do not add it to nativeImageryBytes again. */
-    imageryInput: null | { residentBytes: number; creditedBytes: number; waiting: number }
-    /** Funded index subset; independent from input and output. */
-    imageryReferences: null | { residentBytes: number; creditedBytes: number; waiting: number }
-    /** Funded immutable draws/range scratch; a subset of nativeImageryBytes. */
-    imageryOutput: null | { residentBytes: number; creditedBytes: number; waiting: number }
-    imageryInputCapacity: boolean
-    /** Worker planning observation; age includes cooperative scheduling waits. */
-    workerImageryPlanning: null | {
-      viewRevision: number
-      modelRevision: number
-      ageMs: number
-      settledRebases: number
-      stage: 'projection' | 'coverage' | 'measurement' | 'input' | 'partition-budget' | 'refinement' | 'planning' | 'complete'
-      work?: {
-        slices: number
-        /** Entry plus planning-body observations; not compositor latency. */
-        cpuMs: number
-        stages: Record<string, number>
-        entrySlices?: number
-        entryMaximumMs?: number
-        projectionStarts?: number
-        projectionSlices?: number
-        /** Detail within stages.entry; do not add it to cpuMs again. */
-        projectionCpuMs?: number
-        projectionMaximumMs?: number
-        projectionCompleted?: number
-        projectionCancelled?: number
-        [metric: string]: unknown
-      }
-    }
-    fullUpdate: TimingStatistics
-    modelAdvance: TimingStatistics
-    lodUpdate: TimingStatistics
-    frameRead: TimingStatistics
-    rendererSetFrame: TimingStatistics
-    cameraPreview: TimingStatistics
+  frameCoordinator: FrameStatistics
+  tasks: {turns: number; steps: number; maximumAtomicMs: number; overruns: number}
+  navigation: {requests: number; exchanges: number; captures: number; capacityStops: number; evictions: number}
+  resources: {
+    cpuBytes: number
+    gpuBytes: number
+    physicalInFlight: number
+    coreArenaBytes: number
+    coreDrained: boolean
+    [key: string]: unknown
   }
-  renderer: null | {
-    render: TimingStatistics
-    drawPlan: TimingStatistics
-    /** CPU command issue time, not GPU execution duration. */
-    drawCommands: TimingStatistics
-    drawCommit: TimingStatistics
-    allocationValidation: TimingStatistics
-    /** Completion observation of submissions containing draws (possibly also uploads).
-     * Includes host scheduling; neither this nor resourceSubmissionWait is GPU execution time. */
-    drawSubmissionWait: TimingStatistics
-    /** Completion observation of uploads and retained-depth queries without a display redraw. */
-    resourceSubmissionWait: TimingStatistics
-    geometryPrepare: TimingStatistics
-    imageryRebuild: TimingStatistics
-    partitionQueueWait: TimingStatistics
-    partitionTask: TimingStatistics
-    geometryCapacityBytes: number
-    textureCapacityBytes: number
-    partitionCapacityBytes: number
-  }
+  renderer: {resources: number; epoch: number; lost: boolean; destroyed: boolean; retirementMode: string}
 }
 
 export class TerraViewer {
@@ -570,77 +489,13 @@ export interface SceneState {
   error: string | null
 }
 /** SHA-256 of sorted unique CBDAM spatial members, not mesh/sample bytes. */
-export interface TerrainMembershipDigest {
-  digest: string
-  count: number
-}
-export interface TerrainSelectionReceipt {
-  schema: 'terra.terrain-selection.v1'
-  ownerGeneration: number
-  controllerGeneration: number
-  selectionCallId: number
-  recordRevision: number
-  heightRevision: number
-  selectionViewRevision: number | null
-  requestedThreshold: number
-  planar: boolean
-  /** Null for planar or invalid input diagnostics; never a content identity. */
-  input: {
-    schema: 'terra.lod-input.v2'
-    digestAlgorithm: 'sha256'
-    digest: string
-    counts: {roots: number; details: number; unavailable: number; heightRanges: number}
-  } | null
-  coreAll: TerrainMembershipDigest | null
-  coreVisible: TerrainMembershipDigest | null
-}
-export interface TerrainPacketReceipt {
-  schema: 'terra.terrain-packet.v1'
-  selection: TerrainSelectionReceipt
-  planId: number
-  planSelectionRevision: number
-  sequence: number
-  pendingMeshGroups: number
-  mixed: boolean
-  terrain: TerrainMembershipDigest
-  coverage: TerrainMembershipDigest
-}
-export interface TerrainDisplayReceipt {
-  schema: 'terra.terrain-display.v1'
-  targetSelection: TerrainSelectionReceipt
-  sequence: number
-  planSelectionRevision: number
-  displayRevision: number
-  submittedCameraVersion: number
-  coverageOnly: boolean
-  terrainSubmitted: number
-  geometryCoverageSubmitted: number
-  /** True when an identical source/camera reuses earlier successful commands. */
-  reusedCommands: boolean
-  terrain: TerrainMembershipDigest
-  coverage: TerrainMembershipDigest
-  mixed: boolean
-  /** Null for mixed/retained sources or selection without globe inputs. */
-  singleInputIdentity: string | null
-}
-export interface TerrainInputDiagnostics {
-  schema: 'terra.terrain-input-diagnostics.v1'
-  /** An owner lifetime is not proof of immutable dataset content. */
-  source: {generation: number; contentIdentityStatus: 'unverified'}
-  /** Latest observed completed selection; pending height work has no new receipt. */
-  consumed: TerrainSelectionReceipt | null
-  /** Accepted candidate, independently of GPU upload or display. */
-  accepted: TerrainPacketReceipt | null
-  /** Source cut of successful commands; not a pixel/GPU completion oracle. */
-  presented: TerrainDisplayReceipt | null
-}
 export interface ViewerState {
   schema: 'terra.viewer-state.v1'
   mode: ViewerMode
   view: ViewState
   scene: SceneState
   cameraMotion: CameraMotionState | null
-  terrainSelection: {resourceInputs: TerrainInputDiagnostics; [key: string]: unknown}
+  terrainSelection: {desiredViewRevision: number; preparedViewRevision?: number; presentedViewRevision: number | null; presentedModelRevision: number}
   paused: boolean
   [key: string]: unknown
 }
@@ -655,4 +510,23 @@ export interface ViewerStatus {
   radiusMeters: number
   viewport: {width: number; height: number; devicePixelRatio: number}
   [key: string]: unknown
+}
+
+/** Global entry points provided by the standalone browser bundle. */
+declare global {
+  const TerraWebSdk: {
+    viewer: {
+      TerraViewer: typeof TerraViewer
+      createTmsImagerySource: typeof createTmsImagerySource
+      createWmtsImagerySource: typeof createWmtsImagerySource
+      bindInteraction(viewer: TerraViewer, canvas: ViewerCreateOptions['canvas'], options?: {
+        now?: () => number
+        onStart?: () => void
+      }): { destroy(): void }
+    }
+    imagery: {
+      resolveImageryProfile(name: 'blue-marble' | 'tianditu-img-c', credential: string,
+        textureId: string, proxyOrigin: string): ImagerySource
+    }
+  }
 }

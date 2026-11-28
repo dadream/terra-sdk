@@ -202,6 +202,9 @@ for example_build_log in \
   fi
 done
 
+node "${ROOT_DIR}/scripts/package_web_sdk.js" \
+  "${TERRA_LIGHTWEIGHT_RELEASE:-${ROOT_DIR}/viewer_verify_output/lightweight_batch/verified-release}" "${RELEASE_DIR}"
+
 python3 "${ROOT_DIR}/scripts/generate_sdk_release_sbom.py" \
   --root "${ROOT_DIR}" \
   --release-dir "${RELEASE_DIR}" \

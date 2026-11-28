@@ -4,7 +4,7 @@ const MiB = 1048576
 const presets = Object.freeze({
   mini: {dpr: 1.75, sse: 1.8, wasm: 36, input: 8, cpu: 48, geometry: 12, textures: 36, tiles: 96, records: 5, heights: 15},
   mobile: {dpr: 2, sse: 1.5, wasm: 64, input: 12, cpu: 80, geometry: 24, textures: 96, tiles: 256, records: 10, heights: 26},
-  desktop: {dpr: 2, sse: 1.25, wasm: 128, input: 16, cpu: 144, geometry: 48, textures: 192, tiles: 384, records: 20, heights: 60}
+  desktop: {dpr: 2, sse: 1.25, wasm: 160, input: 16, cpu: 184, geometry: 64, textures: 136, tiles: 384, records: 20, heights: 80}
 })
 
 function cap(options, key, fallback) {

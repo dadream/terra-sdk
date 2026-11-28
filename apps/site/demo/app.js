@@ -117,7 +117,7 @@
   window.addEventListener('terra-language-change', () => {
     updateStaticLabels()
     if (state.statusObserver) state.statusObserver.refresh()
-    if (state.debugVisible && state.viewer) diagnostics(state.viewer.getState())
+    if (state.debugVisible && state.viewer) diagnostics(state.viewer.diagnostics.snapshot())
   })
 
   function installCanvasAdapter() {
@@ -497,11 +497,12 @@
       document.getElementById(id).disabled = eyeMode
     updateMapStatus(current, view)
     renderFlight(current.cameraMotion)
-    const frame = current.frame || {}, textures = current.renderer && current.renderer.textures || {}
-    elements.frame.textContent = `${text('demo.frame')} ${frame.sequence || 0} · ` +
-      `${text('demo.patches')} ${frame.loadedRecordCount || 0} · ` +
-      `${text('demo.draws')} ${frame.drawCount || 0} · ` +
-      `${text('demo.textures')} ${textures.entries || 0}`
+    const frame = current.frame, renderer = current.renderer
+    elements.frame.textContent = [
+      text('demo.patches') + ' ' + (frame.patchCount ?? '—'),
+      text('demo.draws') + ' ' + renderer.draws.submitted,
+      current.imageryId
+    ].join(' · ')
     const scene = current.scene
     const label = scene.status === 'failed' ? 'failed' : scene.ready ? 'ready'
       : ['capacity-limited', 'source-limited', 'degraded'].includes(scene.status) ? 'limited'
@@ -512,122 +513,20 @@
     document.documentElement.dataset.terraStatus = scene.status
   }
 
-  function diagnostics(current) {
-    const frame = current.frame || {}
-    const renderer = current.renderer || {}
-    const textures = renderer.textures || {}
-    const quality = renderer.quality || {}
-    const transition = renderer.transition || {}
-    const handoff = transition.handoff || {}
-    const runtimePerformance = current.performance || {}
-    const coordinator = runtimePerformance.frameCoordinator || {}
-    const rendererPerformance = renderer.performance || {}
-    const lodPerformance = runtimePerformance.lodUpdate || {}
-    const readPerformance = runtimePerformance.frameRead || {}
-    const framePerformance = runtimePerformance.rendererSetFrame || {}
-    const geometryPerformance = rendererPerformance.geometryPrepare || {}
-    const imageryPerformance = rendererPerformance.imageryRebuild || {}
-    const completion = value => value && value.count
-      ? `${number(value.p95Ms, 1)}ms×${value.count}` : '—'
-    const atmosphere = current.atmosphere || {}
-    const view = current.view || {}
-    const target = view.target || view.position || {}
-    const targetText = isGlobe
-      ? `${number(target.longitudeDegrees, 5)}, ${number(target.latitudeDegrees, 5)}`
-      : `${number(target.x, 2)}, ${number(target.y, 2)}`
+  function diagnostics(snapshot) {
+    const timing = snapshot.frameCoordinator, resources = snapshot.resources
+    const status = state.viewer.getStatus()
     elements.debug.textContent = [
-      `${text('demo.debug.modeLabel')} ${mode} ${text('demo.debug.transport')} ` +
-        `${publicHttp ? text('demo.debug.ipAdapter') : text('demo.debug.direct')}`,
-      `${text('demo.debug.target')} ${targetText}`,
-      `${view.schema === 'terra.eye-view.v1' ? 'eye' : text('demo.debug.range')} ${number(view.rangeMeters || 0, 1)}m ` +
-        `${text('demo.debug.tilt')} ${number(view.tiltDegrees === undefined ? 90 + view.pitchDegrees : view.tiltDegrees, 1)} ` +
-        `${text('demo.debug.heading')} ${number(view.headingDegrees, 1)}`,
-      `${text('demo.debug.terrain')} ${frame.loadedRecordCount || 0} ` +
-        `${text('demo.debug.records')} ${frame.failedRecordCount || 0} ` +
-        `${text('demo.debug.failed')} ${text('demo.debug.requests')} ` +
-        `${current.terrain ? current.terrain.active : 0}/` +
-        `${current.terrain ? current.terrain.queued : 0}`,
-      `${text('demo.debug.geometry')} ${text('demo.debug.expected')} ` +
-        `${transition.expectedGeometry || 0} ${text('demo.debug.missing')} ` +
-        `${transition.pendingGeometry || 0} ${text('demo.debug.omitted')} ` +
-        `${transition.omittedGeometry || 0} ${text('demo.debug.coverage')} ` +
-        `${transition.coverageComplete ? text('demo.status.ready') : text('demo.debug.loading')}`,
-      `${text('demo.debug.terrainLod')} ${current.resources ? number(current.resources.requestedLodThreshold, 6) : '-'} ` +
-        `${text('demo.debug.resolved')} ${current.resources ? number(current.resources.achievedLodError, 6) : '-'} ` +
-        `${text('demo.patches')} ${quality.terrainNodeCount || 0} ` +
-        `${quality.terrainLimitedByCapacity ? text('demo.status.limited') :
-          (quality.terrainSelectionCurrent === false ? text('demo.status.refining') : text('demo.status.ready'))}`,
-      `${text('demo.debug.noData')} ${current.resources && current.resources.noDataRecordCount || 0} ` +
-        `${text('demo.debug.eyeHeight')} ${current.cameraGround ? number(current.cameraGround.eyeHeightMeters, 1) : '-'}m ` +
-        `${text('demo.debug.terrainHeight')} ${current.cameraGround && current.cameraGround.terrainHeightMeters !== null
-          ? number(current.cameraGround.terrainHeightMeters, 1) : '-'}m`,
-      ...(!current.cameraGround || !current.cameraGround.demand || !current.cameraGround.demand.active ? [] :
-        ['eye', 'front'].map(role => {
-          const point = current.cameraGround.demand[role]
-          return `${text('demo.debug.' + role)} ${point ? point.status : '-'} ` +
-            `${point && point.sampleSpacingMeters !== null ? number(point.sampleSpacingMeters, 1) + 'm' : '-'} ` +
-            `${point ? point.reasons.join(', ') : ''}`
-        })),
-      `${text('demo.imagery')} ${textures.state || '-'} ` +
-        `${text('demo.debug.roots')} ${textures.cachedRoots || 0}/` +
-        `${textures.rootDesired || 0} ${text('demo.debug.requests')} ` +
-        `${textures.active || 0}/${textures.queued || 0} ` +
-        `${text('demo.debug.failed')} ${textures.failed || 0}`,
-      `${text('demo.debug.imageryTarget')} ` +
-        `${number(quality.targetPixelError, 2)}px ` +
-        `${text('demo.debug.resolved')} ` +
-        `${number(quality.resolvedMaxPixelError, 2)}px ` +
-        `${text('demo.debug.exact')} ` +
-        `${number((quality.targetCoverage || 0) * 100, 1)}%`,
-      `${text('demo.debug.imageryLevels')} ` +
-        `${number(quality.selectedLevelMinimum, 0)}..` +
-        `${number(quality.selectedLevelMaximum, 0)} ` +
-        `${text('demo.debug.resolved')} ` +
-        `${number(quality.resolvedLevelMinimum, 0)}..` +
-        `${number(quality.resolvedLevelMaximum, 0)} ` +
-        `${text('demo.debug.transitionCoverage')} ` +
-        `${quality.coverageSubmitted || 0}`,
-      `${text('demo.debug.cache')} ${textures.entries || 0}/` +
-        `${textures.capacity || 0} ${text('demo.debug.presentation')} ` +
-        `${textures.presentationTiles || 0} ${text('demo.debug.fallback')} ` +
-        `${quality.fallbackCount || 0} ${text('demo.debug.missing')} ` +
-        `${quality.missingCount || 0}`,
-      `${text('demo.debug.handoff')} ${handoff.phase || '-'} ` +
-        `${number(handoff.waitMs, 0)}ms · ${text('demo.debug.reserved')} ` +
-        `${number((textures.reservedBytes || 0) / (1024 * 1024), 2)}MiB`,
-      `${text('demo.debug.environment')} ` +
-        `${atmosphere.enabled ? text('demo.atmosphere') : text('demo.debug.off')} ` +
-        `${text('demo.sun')} ${atmosphere.sunEnabled ? text('demo.debug.on') : text('demo.debug.off')} ` +
-        `${text('demo.fog')} ${atmosphere.fogEnabled ? text('demo.debug.on') : text('demo.debug.off')}`,
-      `${text('demo.debug.frameClock')} ` +
-        `${number(coordinator.frame && coordinator.frame.p95Ms, 1)}/${number(coordinator.frame && coordinator.frame.p99Ms, 1)}ms · ` +
-        `${text('demo.debug.cameraSubmit')} ${number(coordinator.cameraToSubmit && coordinator.cameraToSubmit.p95Ms, 1)}ms`,
-      `${text('demo.debug.inputApply')} ${completion(coordinator.inputToApply)} · ` +
-        `${text('demo.debug.inputSubmit')} ${completion(coordinator.inputToSubmit)}`,
-      `${text('demo.debug.drawCpu')} ${completion(rendererPerformance.drawPlan)} / ` +
-        `${completion(rendererPerformance.drawCommands)} / ${completion(rendererPerformance.drawCommit)}`,
-      `${text('demo.debug.performance')} ` +
-        `${text('demo.debug.full')} ${number(runtimePerformance.fullUpdate && runtimePerformance.fullUpdate.lastMs, 2)}ms×` +
-        `${runtimePerformance.fullUpdate ? runtimePerformance.fullUpdate.count : 0} ` +
-        `${text('demo.debug.preview')} ${number(runtimePerformance.cameraPreview && runtimePerformance.cameraPreview.lastMs, 2)}ms×` +
-        `${runtimePerformance.cameraPreview ? runtimePerformance.cameraPreview.count : 0} ` +
-        `${text('demo.debug.render')} ${number(rendererPerformance.render && rendererPerformance.render.lastMs, 2)}ms ` +
-        `${number(rendererPerformance.framesPerSecond, 1)}fps ` +
-        `${text('demo.debug.wasmMemory')} ` +
-        `${number((runtimePerformance.wasmMemoryBytes || 0) / (1024 * 1024), 1)}MiB`,
-      `${text('demo.debug.phases')} ${text('demo.debug.lod')} ${number(lodPerformance.lastMs, 2)}ms ` +
-        `${text('demo.debug.read')} ${number(readPerformance.lastMs, 2)}ms ` +
-        `${text('demo.debug.frameBuild')} ${number(framePerformance.lastMs, 2)}ms`,
-      `${text('demo.debug.rendererPhases')} ` +
-        `${text('demo.debug.geometryPrepare')} ${number(geometryPerformance.lastMs, 2)}ms ` +
-        `${text('demo.debug.imageryRebuild')} ${number(imageryPerformance.lastMs, 2)}ms`,
-      `${text('demo.debug.submissionWait')} p95 ` +
-        `${text('demo.debug.drawSubmission')} ${completion(rendererPerformance.drawSubmissionWait)} · ` +
-        `${text('demo.debug.resourceSubmission')} ${completion(rendererPerformance.resourceSubmissionWait)}`
-    ].concat(current.error ? [
-      `${text('demo.debug.error')} ` +
-        sdk.common.redactSensitiveText(current.error)
-    ] : []).join('\n')
+      text('demo.debug.modeLabel') + ' ' + status.profile + ' · ' + status.scene.status,
+      text('demo.debug.range') + ' ' + number(status.view.rangeMeters, 1) + ' m',
+      text('demo.draws') + ' ' + status.renderer.draws.submitted,
+      text('demo.debug.handoff') + ' ' + status.renderer.transition.handoff.phase,
+      text('demo.debug.inputSubmit') + ' P95 ' + number(timing.inputToSubmit.p95Ms, 1) + ' ms',
+      'CPU ' + number(resources.cpuBytes / 1048576, 1) + ' MiB · GPU ' +
+        number(resources.gpuBytes / 1048576, 1) + ' MiB',
+      text('demo.debug.wasmMemory') + ' ' + number(resources.coreArenaBytes / 1048576, 1) + ' MiB',
+      ...status.scene.waitingReasons, ...status.scene.limitationReasons
+    ].join('\n')
   }
 
   function showError(error) {
@@ -768,6 +667,7 @@
       viewport: viewport(),
       interaction: { inertiaEnabled: true }
     }
+    options.webgl1 = parameters.get('webgl') === '1'
     const profile = parameters.get('profile')
     if (['mini', 'mobile', 'desktop'].includes(profile)) options.profile = profile
     if (profile === 'mini' || parameters.get('execution') === 'direct') options.workerUrl = null

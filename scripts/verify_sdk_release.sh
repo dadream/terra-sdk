@@ -39,6 +39,8 @@ run_step "SDK release package gate" \
   bash "${ROOT_DIR}/scripts/package_sdk_release.sh"
 run_step "product site package gate" \
   bash "${ROOT_DIR}/scripts/verify_product_site.sh"
+run_step "desktop Web product and standalone download" \
+  python3 -B "${ROOT_DIR}/scripts/verify_web_product.py" --site "${TERRA_PRODUCT_SITE_OUTPUT:-${ROOT_DIR}/workspace_old/site}"
 # Every code-producing gate validates its own compiler-only build log. The
 # aggregate release log also contains non-compiler Docker infrastructure output.
 

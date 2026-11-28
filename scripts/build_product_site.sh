@@ -14,18 +14,14 @@ case "${OUTPUT_DIR}" in
     ;;
 esac
 
-release_args=()
-if [ -n "${TERRA_LIGHTWEIGHT_RELEASE:-}" ]; then
-  release_path=$(realpath "${TERRA_LIGHTWEIGHT_RELEASE}")
-  case "${release_path}" in "${ROOT_DIR}/"*) ;; *) echo 'SDK release must be inside the mounted worktree.' >&2; exit 2 ;; esac
-  release_args=(-e "TERRA_LIGHTWEIGHT_RELEASE=/workspace/${release_path#"${ROOT_DIR}/"}")
-elif [ ! -s "${ROOT_DIR}/workspace_old/package/miniprogram/wasm/terra_sdk.wasm" ]; then
-  echo "Missing Mini Program Wasm package. Run verify_miniprogram_wasm.sh first." >&2
-  exit 2
-fi
+release_path=$(realpath "${TERRA_LIGHTWEIGHT_RELEASE:-${ROOT_DIR}/viewer_verify_output/lightweight_batch/verified-release}")
+case "${release_path}" in
+  "${ROOT_DIR}/"*) ;;
+  *) echo 'SDK release must be inside the mounted worktree.' >&2; exit 2 ;;
+esac
 
 docker run --rm \
-  "${release_args[@]}" --user "$(id -u):$(id -g)" \
+  -e "TERRA_LIGHTWEIGHT_RELEASE=/workspace/${release_path#"${ROOT_DIR}/"}" --user "$(id -u):$(id -g)" \
   -v "${ROOT_DIR}:/workspace" \
   -w /workspace \
   "${WASM_IMAGE}" \

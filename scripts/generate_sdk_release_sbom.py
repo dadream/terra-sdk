@@ -34,7 +34,8 @@ def main():
     root = args.root.resolve()
     native = release_dir / f"terra-sdk-{args.version}-native.tar.gz"
     miniprogram = release_dir / f"terra-sdk-{args.version}-miniprogram.tar.gz"
-    for archive in (native, miniprogram):
+    web = release_dir / f"terra-sdk-{args.version}-web.tar.gz"
+    for archive in (native, miniprogram, web):
         if not archive.is_file():
             raise SystemExit(f"Missing release archive: {archive}")
 
@@ -49,6 +50,7 @@ def main():
     )
     packages = []
     for identifier, archive, purpose in (
+        ("SPDXRef-Package-DesktopWeb", web, "Standalone desktop Web SDK"),
         ("SPDXRef-Package-Native", native, "Linux C++14/C ABI SDK"),
         (
             "SPDXRef-Package-WebMiniProgram",

@@ -22,23 +22,21 @@ target_link_libraries(my_app PRIVATE Terra::core Terra::frame)
 target_compile_features(my_app PRIVATE cxx_std_14)</code></pre>
       <p data-i18n="quickstart.native.body">稳定的 C 边界使用 Terra::c_api，仓库解码使用 Terra::codec。可运行的 C 与 C++ 消费端示例安装在 share/doc/TerraSdk/examples。</p>
 
-      <h2 data-i18n="quickstart.web.title">Web 与小程序</h2>
-      <p data-i18n="quickstart.web.intro">跨端归档包含 wasm/terra_sdk.wasm、sdk/js/ 与 adapters/ 中的 CommonJS 模块和类型声明。宿主创建 Wasm 模块，提供 Canvas 与请求适配器，然后构造 TerraViewer。</p>
-      <pre><code>const viewer = await TerraViewer.create({
-  mode: 'globe',
-  canvas,
-  serviceOrigin: 'https://your-terrain.example',
+      <h2 data-i18n="quickstart.web.title">桌面 Web</h2>
+      <p data-i18n="quickstart.web.intro">解压 Web 发行包，通过 HTTP 打开 example.html。页面加载 terra_browser_bundle.js，按示例配置地形、影像服务及同版 Worker 和 Wasm 的路径。</p>
+      <pre><code>const sdk = window.TerraWebSdk
+const viewer = await sdk.viewer.TerraViewer.create({
+  mode: 'globe', canvas, serviceOrigin,
   manifestPath: '/terra/v1/datasets/globe/manifest',
-  terraModule,
-  request,
-  imagery,
-  viewport: { width, height, devicePixelRatio }
+  workerUrl: './terra_worker.js', wasmUrl: './terra_sdk.wasm',
+  imagery: sdk.imagery.resolveImageryProfile('blue-marble', '', 'blue-marble', serviceOrigin),
+  viewport: { width: canvas.clientWidth, height: canvas.clientHeight, devicePixelRatio }
 })</code></pre>
       <p data-i18n="quickstart.web.body">通过 viewer.interaction 绑定指针或触控事件；通过 viewer.camera 提供确定性控制；并将 viewer.resize、pause、resume 与 destroy 接入宿主生命周期。</p>
 
       <h2 data-i18n="quickstart.verify.title">验证下载内容</h2>
       <pre><code>sha256sum -c SHA256SUMS</code></pre>
-      <p data-i18n="quickstart.verify.body">release_manifest.json 提供 ABI 与包身份，SPDX JSON 清单提供 Release 校验和与许可上下文。</p>
+      <p data-i18n="quickstart.verify.body">Web 发行包使用包内 manifest.json 校验各文件。原生归档的 SHA256SUMS 与发布清单随 GitHub Release 提供。</p>
       <a class="primary-command" data-i18n="quickstart.download" href="/downloads/">下载 v0.1.0</a>
     </section>
   </main>

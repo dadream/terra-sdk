@@ -35,7 +35,7 @@ const viewer = {
   on(type, listener) { events.set(type, listener) },
   off(type, listener) { assert.strictEqual(events.get(type), listener); events.delete(type) },
   getStatus() { return {revision: ++statusReads} },
-  getState() { return {diagnostics: ++diagnosticReads} }
+  diagnostics: {snapshot() { return {diagnostics: ++diagnosticReads} }}
 }
 const options = {
   setTimer(callback, delay) { const id = ++nextTimer; timers.set(id, {callback, at: clock + delay}); return id },

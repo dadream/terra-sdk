@@ -6,10 +6,12 @@ const {instantiate, VERSION} = require('../adapters/wasm/lightweight/terra_abi')
 const {WORKER_PROTOCOL} = require('../adapters/wasm/lightweight/core_contract')
 const root = path.resolve(__dirname, '..')
 const browser = {viewer: 'adapters/browser/lightweight_viewer.js', transport: 'adapters/browser/browser_request.js',
-  imagery: 'sdk/js/imagery/terra_imagery_profiles.js', common: 'sdk/js/core/terra_globe_common.js'}
+  imagery: 'sdk/js/imagery/terra_imagery_profiles.js', common: 'sdk/js/core/viewer_common.js'}
 const worker = {worker: 'adapters/browser/lightweight_worker.js'}
 const mini = {viewer: 'adapters/miniprogram/lightweight_viewer.js', interaction: 'adapters/miniprogram/terra_miniprogram_interaction.js',
   imagery: browser.imagery, transport: 'adapters/miniprogram/terra_cloudbase_transport.js'}
+const webAssets = ['terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.wasm']
+const webFiles = [...webAssets, 'terra_viewer.d.ts', 'README.md', 'LICENSE', 'NOTICE', 'spacelib/COPYING', 'ratman/LICENSE', 'example.html']
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
 function verifyRelease(dir) {
@@ -18,6 +20,11 @@ function verifyRelease(dir) {
       !doc.files || !doc.files['web/terra_sdk.wasm'] || !doc.files['web/terra_worker.js'] ||
       !doc.files['web/terra_browser_bundle.js'] || !doc.files['miniprogram/wasm/terra_sdk.wasm'] ||
       doc.files['web/terra_sdk.wasm'] !== doc.files['miniprogram/wasm/terra_sdk.wasm']) throw Error('Incomplete SDK release manifest')
+  const web = JSON.parse(fs.readFileSync(path.join(dir, 'web/manifest.json')))
+  if (web.schema !== 'terra.web-release.v1' || web.abi !== doc.abi || web.protocol !== doc.protocol ||
+      !web.version || !web.files || Object.keys(web.files).length !== webFiles.length ||
+      !webFiles.every(name => web.files[name] && web.files[name] === doc.files['web/' + name]))
+    throw Error('Incomplete standalone Web SDK')
   for (const [name, digest] of Object.entries(doc.files)) {
     const file = path.resolve(dir, name)
     if (!file.startsWith(path.resolve(dir) + path.sep) || sha(fs.readFileSync(file)) !== digest)
@@ -45,6 +52,19 @@ async function stage(wasmPath, destination) {
     write('web/terra_sdk.wasm', wasm)
     write('web/terra_browser_bundle.js', browserBundle(root, browser))
     write('web/terra_worker.js', browserBundle(root, worker) + '\nself.TerraWebSdk.worker.install(self);\n')
+    write('web/terra_viewer.d.ts', fs.readFileSync(path.join(root, 'sdk/js/api/terra_viewer.d.ts')))
+    for (const name of ['LICENSE', 'NOTICE', 'spacelib/COPYING', 'ratman/LICENSE'])
+      write('web/' + name, fs.readFileSync(path.join(root, name)))
+    for (const name of ['README.md', 'example.html'])
+      write('web/' + name, fs.readFileSync(path.join(root, 'examples/browser', name)))
+    const version = /project\(TerraSdk VERSION ([^ )]+)/.exec(fs.readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8'))[1]
+    const webHashes = Object.fromEntries(webFiles.map(name => [name, files['web/' + name]]))
+    const bytes = webAssets.reduce((sum, name) => sum + fs.statSync(path.join(tmp, 'web', name)).size, 0)
+    const exports = WebAssembly.Module.exports(new WebAssembly.Module(wasm)).filter(row => row.name.startsWith('terra_'))
+    if (bytes > 800 * 1024 || wasm.length > 150 * 1024 || exports.length >= 25)
+      throw Error('Web SDK exceeds its lightweight release limits')
+    write('web/manifest.json', JSON.stringify({schema: 'terra.web-release.v1', version, abi: VERSION,
+      protocol: WORKER_PROTOCOL, files: webHashes}, null, 2) + '\n')
     write('miniprogram/wasm/terra_sdk.wasm', wasm)
     const bundle = await miniProgramBundle(root, mini)
     write('miniprogram/terra_modules.js', bundle.code)

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Terra Web SDK</title>
+<style>html,body,canvas{width:100%;height:100%;margin:0;display:block}output{position:absolute;top:1rem;left:1rem;color:white;background:#222}</style>
+<canvas id="map"></canvas><output id="message"></output>
+<script src="./terra_browser_bundle.js"></script>
+<script>
+async function openMap() {
+  const parameters = new URLSearchParams(location.search)
+  const origin = new URL(parameters.get('service') || location.origin).origin
+  const canvas = document.getElementById('map')
+  const viewer = await TerraWebSdk.viewer.TerraViewer.create({
+    canvas, mode: 'globe', serviceOrigin: origin, manifestPath: '/terra/v1/datasets/globe/manifest',
+    wasmUrl: './terra_sdk.wasm', workerUrl: './terra_worker.js',
+    viewport: {width: canvas.clientWidth, height: canvas.clientHeight, devicePixelRatio},
+    imagery: TerraWebSdk.imagery.resolveImageryProfile('blue-marble', '', 'blue-marble', origin)
+  })
+  const binding = TerraWebSdk.viewer.bindInteraction(viewer, canvas)
+  const destroy = () => { binding.destroy(); return viewer.destroy() }
+  window.addEventListener('pagehide', destroy, {once: true})
+  return {viewer, destroy}
+}
+const mapReady = openMap()
+mapReady.catch(error => { document.getElementById('message').textContent = error.message })
+</script>
+</html>

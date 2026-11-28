@@ -36,7 +36,7 @@ class TerrainScene {
     this.manifest = manifest; this.resolveTile = tileUrl; this.maximumTileBytes = maximumTileBytes
     this.targetPixelError = targetPixelError; this.maximumTiles = maximumTiles; this.onFrame = onFrame; this.onState = onState
     this.shaded = shaded; this.requestPresentation = requestPresentation; this.mipmaps = mipmaps && !!options.renderHAL.webgl2
-    this.specs = new WeakSet(); this.serial = 0; this.viewSerial = 0; this.imageryVersion = 0
+    this.specs = new WeakSet(); this.serial = 0; this.imageryVersion = 0
     this.frame = null; this.frameTask = null; this.paused = false; this.closed = false
     this.imageryJobs = new Set(); this.imageryWork = null; this.roots = new Map(); this.retiredSources = new Set()
     this.pipeline = new FramePipeline({...options, validateCut: spec => this.specs.has(spec)})
@@ -58,7 +58,7 @@ class TerrainScene {
       publish: (cut, root, work, version) => this.publish(cut, root, work, version, false),
       onState: status => {
         this.onState(status)
-        if (status.phase === 'settled') {
+        if (status.phase === 'settled' || status.phase === 'limited' && this.navigation.displayVersion === status.version) {
           this.refineImagery()
           if (this.shaded) this.groundGrid.update(this.view)
         }
@@ -75,7 +75,7 @@ class TerrainScene {
     const depth = depthEncoding(snapshot, this.pipeline.renderHAL.webgl2 || this.pipeline.renderHAL.fragmentDepth)
     if ((!this.view || this.view.width !== camera.width || this.view.height !== camera.height) && !this.pipeline.surfaceLost)
       this.pipeline.renderHAL.setViewport(camera.width, camera.height)
-    this.snapshot = snapshot; this.view = {...camera}; ++this.viewSerial
+    this.snapshot = snapshot; this.view = {...camera}
     this.previewVersion = null
     const tangent = Math.tan((camera.verticalFov || Math.PI / 6) / 2)
     this.frame = {projectionScale: [camera.height / (camera.width * tangent), 1 / tangent], projection: projectionMatrix(snapshot, depth), eyeOrigin: snapshot.cameraPosition, logDepth: depth.factor,
@@ -246,6 +246,20 @@ class TerrainScene {
         const lease = await work.wait(this.pipeline.request(row.imageRequest))
         if (lease.status !== 200) { lease.release({cache: false}); throw Error('Root imagery returned HTTP ' + lease.status) }
         this.roots.set(row.key, lease)
+      }
+      if (root && this.shaded) {
+        const dimension = this.manifest.patchDimension
+        const nativePositions = 12 * (dimension + 1) * (dimension + 2) / 2
+        let rootBytes = 0, largestPositions = nativePositions
+        for (const resource of spec.resources) {
+          if (resource.kind !== 'buffer') continue
+          rootBytes += resource.bytes
+          if (resource.key.startsWith('position/')) largestPositions = Math.max(largestPositions, resource.bytes)
+        }
+        // The native LOD model charges xyz floats. The renderer also retains
+        // roots and expands vertices for quadrant seams and packed normals.
+        this.navigation.nativeMeshBudget = Math.max(1, Math.floor((this.pipeline.maximumGeometryBytes - rootBytes) *
+          nativePositions / largestPositions))
       }
       work.check(); this.specs.add(spec)
       const stage = this.pipeline.stageCut(spec, {root})

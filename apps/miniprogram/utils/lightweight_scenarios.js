@@ -63,6 +63,14 @@
       set(116.4074,39.9042,25000000,0); await frame()
       viewer.camera.flyTo([2.3522,48.8566,0], {rangeMeters:5000, tiltDegrees:45, durationMs:host.flightMs || 1800})
       do { await frame() } while (viewer.camera.getMotionState().mode !== 'idle')
+      const view = viewer.camera.getView()
+      if (Math.abs(view.target.longitudeDegrees - 2.3522) > .001 ||
+          Math.abs(view.target.latitudeDegrees - 48.8566) > .001) throw Error('Flight missed its destination')
+      const deadline = host.now() + 30000
+      while (!viewer.getSceneState().coverage.current) {
+        if (host.now() >= deadline) throw Error('Destination surface was not presented')
+        await frame()
+      }
     }
     try {
       active.add(viewer)

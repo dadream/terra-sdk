@@ -39,12 +39,10 @@ function cmakeVersion() {
   return match[1]
 }
 
-const { browserBundle, workerBundle } = require('./sdk_modules')
-// Resolve once: a concurrently published candidate cannot mix this site's JS,
-// Worker and Wasm. The ordinary reference build remains reproducible.
-const candidate = process.env.TERRA_LIGHTWEIGHT_RELEASE && fs.realpathSync(process.env.TERRA_LIGHTWEIGHT_RELEASE)
-const candidateManifest = candidate && require('./stage_lightweight_sdk').verifyRelease(candidate)
-
+// Resolve the release once so a concurrent publication cannot mix assets.
+const candidate = fs.realpathSync(process.env.TERRA_LIGHTWEIGHT_RELEASE ||
+  path.join(root, 'viewer_verify_output/lightweight_batch/verified-release'))
+const candidateManifest = require('./stage_lightweight_sdk').verifyRelease(candidate)
 removeTree(output)
 fs.mkdirSync(path.join(output, 'assets'), { recursive: true })
 
@@ -61,20 +59,15 @@ const copies = [
   ['apps/site/services/index.html', 'services/index.html'],
   ['apps/site/docs/quickstart/index.html', 'docs/quickstart/index.html'],
   ['apps/site/license/index.html', 'license/index.html'],
-  ['apps/site/downloads/index.html', 'downloads/index.html'],
-  ['workspace_old/package/miniprogram/wasm/terra_sdk.wasm',
-    'assets/terra_sdk.wasm']
+  ['apps/site/downloads/index.html', 'downloads/index.html']
 ]
-copies.forEach(([source, destination]) => {
-  if (candidate && destination === 'assets/terra_sdk.wasm')
-    fs.copyFileSync(path.join(candidate, 'web/terra_sdk.wasm'), path.join(output, destination))
-  else copyFile(source, destination)
-})
+copies.forEach(([source, destination]) => copyFile(source, destination))
 
+for (const name of ['terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.wasm']) {
+  fs.copyFileSync(path.join(candidate, 'web', name), path.join(output, 'assets', name))
+}
 const bundlePath = path.join(output, 'assets', 'terra_browser_bundle.js')
-if (candidate) fs.copyFileSync(path.join(candidate, 'web/terra_browser_bundle.js'), bundlePath)
-else fs.writeFileSync(bundlePath, browserBundle(root), 'utf8')
-const workerSource = candidate ? fs.readFileSync(path.join(candidate, 'web/terra_worker.js')) : workerBundle(root)
+const workerSource = fs.readFileSync(path.join(output, 'assets', 'terra_worker.js'))
 const assetRevision = crypto.createHash('sha256').update(workerSource).update(fs.readFileSync(path.join(output, 'assets/terra_sdk.wasm')))
   .update(fs.readFileSync(path.join(output, 'site.js')))
   .update(fs.readFileSync(path.join(output, 'styles.css')))
@@ -87,6 +80,7 @@ const assetRevision = crypto.createHash('sha256').update(workerSource).update(fs
   .update(fs.readFileSync(bundlePath))
   .digest('hex').slice(0, 12)
 
+const version = cmakeVersion()
 const localizedPages = [
   'index.html',
   'services/index.html',
@@ -98,6 +92,7 @@ for (const relativePath of localizedPages) {
   const destination = path.join(output, relativePath)
   const rendered = fs.readFileSync(destination, 'utf8')
     .split('__TERRA_ASSET_REVISION__').join(assetRevision)
+    .split('__TERRA_VERSION__').join(version)
   fs.writeFileSync(destination, rendered, 'utf8')
 }
 
@@ -115,10 +110,6 @@ fs.writeFileSync(path.join(output, 'demo', 'index.html'),
   '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" ' +
   'content="0;url=/demo/globe/"><title>Terra Demo</title>\n', 'utf8')
 
-fs.writeFileSync(path.join(output, 'assets', 'terra_worker.js'),
-  workerSource, 'utf8')
-
-const version = cmakeVersion()
 const releasePath = path.join(root, 'workspace_old/package/release',
   'release_manifest.json')
 const releaseManifest = fs.existsSync(releasePath)
@@ -141,7 +132,10 @@ const release = {
   miniprogramSha256: releaseManifest.miniprogram_sha256 || '',
   downloadRoot
 }
-if (candidateManifest) release.runtime = {id: candidateManifest.id, abi: candidateManifest.abi,
+const webArchive = require('./package_web_sdk').archiveWeb(candidate, path.join(output, 'downloads'), version)
+release.web = '/downloads/' + webArchive.name
+release.webSha256 = webArchive.sha256
+release.runtime = {id: candidateManifest.id, abi: candidateManifest.abi,
   workerProtocol: candidateManifest.protocol, wasmSha256: candidateManifest.files['web/terra_sdk.wasm']}
 fs.writeFileSync(path.join(output, 'assets', 'release.json'),
   JSON.stringify(release, null, 2) + '\n', 'utf8')

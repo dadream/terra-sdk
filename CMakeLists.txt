@@ -93,6 +93,7 @@ foreach(_terra_sdk_smoke_target
         vic_service_mod_victms
         terra_terrain_service
         terra_terrain_service_contract
+        terra_web_fixture_repository
         terra_sdk_sdk_smoke_tests)
     if(TARGET ${_terra_sdk_smoke_target})
         list(APPEND _terra_sdk_cmake_smoke_dependencies ${_terra_sdk_smoke_target})

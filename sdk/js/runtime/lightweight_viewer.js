@@ -28,7 +28,7 @@ class LightweightViewerRuntime extends ViewCamera {
   constructor(options, platform, manifest, profile) {
     super()
     Object.assign(this, {options, platform, manifest, profile, canvas: options.canvas, paused: false, destroyed: false,
-      renderedSurfaceRevision: 0, presentedView: null, notices: null, pendingGround: new Map(), samples: new Map()})
+      renderedSurfaceRevision: 0, pendingGround: new Map(), samples: new Map()})
     this.fovRadians = options.verticalFovRadians || Math.PI / 6
     this.defaultTiltRadians = manifest.radius ? 0 : -Math.PI / 4
     this.atmosphere = normalizeAtmosphereOptions(options.atmosphere)
@@ -155,7 +155,7 @@ class LightweightViewerRuntime extends ViewCamera {
     this.lastFrame = snapshot
     const spec = this.scene.pipeline.displayedCut.spec
     if (this.displayId !== spec.id) {
-      this.displayId = spec.id; this.presentedView = spec.viewVersion
+      this.displayId = spec.id
       this.renderedSurfaceRevision = spec.revision; this.samples.clear()
     }
     this.publishState()
@@ -272,7 +272,9 @@ class LightweightViewerRuntime extends ViewCamera {
     const scene = this.scene, nav = scene.navigation, pool = scene.pipeline, spec = pool.displayedCut && pool.displayedCut.spec
     const current = Boolean(spec && spec.viewVersion === nav.version), stable = nav.phase === 'settled' && !scene.imageryWork
     const phase = this.selection || {}, error = phase.phase === 'failed' && phase.error
-    return {profile: this.profile.name, paused: this.paused, contextLost: pool.surfaceLost, error: error && error.message || null,
+    return {profile: this.profile.name, radiusMeters: this.manifest.radius,
+      viewport: {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
+        devicePixelRatio: this.budget.devicePixelRatio}, paused: this.paused, contextLost: pool.surfaceLost, error: error && error.message || null,
       view: this.getView(), transform: this.manifest.transform, datasetId: this.manifest.datasetId, camera: {...this.camera},
       budget: this.budget, terrain: {active: pool.physicalInFlight, queued: pool.queue.length},
       terrainSelection: {desiredViewRevision: nav.version, preparedViewRevision: nav.preparedVersion,

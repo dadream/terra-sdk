@@ -97,15 +97,15 @@
 
     'downloads.title': ['下载 | Terra SDK', 'Downloads | Terra SDK'],
     'downloads.heading': ['经过验证的 Release 软件包', 'Verified release packages'],
-    'downloads.intro': ['完整通过原生、服务、Wasm、浏览器、打包与零警告门控后，产物会作为不可变的 GitHub Release 资产发布。', 'Downloads are published as immutable GitHub Release assets after the complete native, service, Wasm, browser, package, and warning gates pass.'],
+    'downloads.intro': ['下载与本机产品页面同版的 Web SDK，或获取原生发行包。', 'Download the Web SDK used by this site or get the native release.'],
     'downloads.native.kind': ['Linux 原生', 'Linux native'],
     'downloads.native.body': ['头文件、静态库、CMake 导出、示例、文档和许可声明。', 'Headers, static libraries, CMake exports, examples, documentation, and license notices.'],
     'downloads.archive': ['下载归档', 'Download archive'],
-    'downloads.web.kind': ['Web 与小程序', 'Web and Mini Program'],
+    'downloads.web.kind': ['桌面 Web', 'Desktop Web'],
     'downloads.web.title': ['Wasm 与宿主运行时', 'Wasm and host runtime'],
-    'downloads.web.body': ['Wasm 模块、浏览器/小程序运行时、WebGL 渲染器、声明、文档和许可声明。', 'Wasm module, browser/Mini Program runtime, WebGL renderer, declarations, documentation, and license notices.'],
+    'downloads.web.body': ['Wasm 模块、浏览器和 Worker 运行时、类型声明、接入示例、清单和许可声明。', 'Wasm module, browser and Worker runtime, types, integration example, manifest, and license.'],
     'downloads.metadata.title': ['Release 元数据', 'Release metadata'],
-    'downloads.metadata.body': ['从同一 Release 下载 SHA256SUMS、release_manifest.json 和 terra-sdk-0.1.0.spdx.json。在文档化的小程序真机验收完成前，首个 Release 保持预发布状态。', 'Download SHA256SUMS, release_manifest.json, and terra-sdk-0.1.0.spdx.json from the same release. The first release remains a prerelease until the documented Mini Program device acceptance is signed off.'],
+    'downloads.metadata.body': ['Web 归档内的 manifest.json 列出版本、Web Wasm ABI、Worker 协议和逐文件 SHA-256。原生包的发布元数据随对应 GitHub Release 提供。', 'The Web manifest.json lists the version, Wasm ABI, Worker protocol and per-file SHA-256. Native package metadata accompanies its GitHub release.'],
     'downloads.release': ['打开 GitHub Release', 'Open GitHub Release'],
     'downloads.guide': ['集成指南 →', 'Integration guide →'],
     'downloads.footer': ['带校验和与清单的确定性软件包。', 'Deterministic packages with checksums and inventories.'],
@@ -116,11 +116,11 @@
     'quickstart.intro': ['请从带 Tag 的归档开始，而不是复制源代码模块。Release 包含完整示例、CMake 元数据、运行时声明、校验和及许可声明。', 'Start from a tagged archive rather than copying source modules. The release contains complete examples, CMake metadata, runtime declarations, checksums, and notices.'],
     'quickstart.native.intro': ['解压原生归档，并让 CMake 指向其安装包目录。', 'Extract the native archive and point CMake at its installed package directory.'],
     'quickstart.native.body': ['稳定的 C 边界使用 Terra::c_api，仓库解码使用 Terra::codec。可运行的 C 与 C++ 消费端示例安装在 share/doc/TerraSdk/examples。', 'Use Terra::c_api for the stable C boundary or Terra::codec for repository decoding. Working C and C++ consumers are installed under share/doc/TerraSdk/examples.'],
-    'quickstart.web.title': ['Web 与小程序', 'Web and Mini Program'],
-    'quickstart.web.intro': ['跨端归档包含 wasm/terra_sdk.wasm、sdk/js/ 与 adapters/ 中的 CommonJS 模块和类型声明。宿主创建 Wasm 模块，提供 Canvas 与请求适配器，然后构造 TerraViewer。', 'The portable archive contains wasm/terra_sdk.wasm, CommonJS modules in sdk/js/ and adapters/, and TypeScript declarations. The host creates the Wasm module, supplies a canvas and request adapter, then constructs TerraViewer.'],
+    'quickstart.web.title': ['桌面 Web', 'Desktop Web'],
+    'quickstart.web.intro': ['解压 Web 发行包，通过 HTTP 打开 example.html。页面加载 terra_browser_bundle.js，按示例配置地形、影像服务及同版 Worker 和 Wasm 的路径。', 'Extract the Web archive and serve example.html over HTTP. It loads terra_browser_bundle.js and configures the terrain service, imagery, Worker and Wasm URLs.'],
     'quickstart.web.body': ['通过 viewer.interaction 绑定指针或触控事件；通过 viewer.camera 提供确定性控制；并将 viewer.resize、pause、resume 与 destroy 接入宿主生命周期。', 'Bind pointer or touch events through viewer.interaction, use viewer.camera for deterministic controls, and call viewer.resize, pause, resume, and destroy with the host lifecycle.'],
     'quickstart.verify.title': ['验证下载内容', 'Verify the download'],
-    'quickstart.verify.body': ['release_manifest.json 提供 ABI 与包身份，SPDX JSON 清单提供 Release 校验和与许可上下文。', 'Read release_manifest.json for ABI and package identity and the SPDX JSON inventory for release checksums and licensing context.'],
+    'quickstart.verify.body': ['Web 发行包使用包内 manifest.json 校验各文件。原生归档的 SHA256SUMS 与发布清单随 GitHub Release 提供。', 'Use manifest.json inside the Web archive to verify its files. Native release checksums and manifests are available on GitHub.'],
     'quickstart.download': ['下载 v0.1.0', 'Download v0.1.0'],
     'quickstart.footer': ['以软件包为起点，通过可观测运行时状态完成集成。', 'Package-first integration with observable runtime state.'],
 
@@ -400,12 +400,10 @@
     })
     document.querySelectorAll('[data-release-asset]').forEach((element) => {
       const kind = element.dataset.releaseAsset
-      const filename = kind === 'native' ? release.native : release.miniprogram
-      element.href = `${release.downloadRoot}/${filename}`
+      element.href = kind === 'web' ? release.web : `${release.downloadRoot}/${release[kind]}`
     })
     document.querySelectorAll('[data-checksum]').forEach((element) => {
-      const checksum = element.dataset.checksum === 'native'
-        ? release.nativeSha256 : release.miniprogramSha256
+      const checksum = release[element.dataset.checksum + 'Sha256']
       element.textContent = checksum || t('common.checksumPending')
     })
   }

@@ -97,7 +97,7 @@
     function diagnostics() {
       debugTimer = null
       if (destroyed || !active || !debugVisible) return
-      options.onDiagnostics(viewer.getState())
+      options.onDiagnostics(viewer.diagnostics.snapshot())
       if (!destroyed && active && debugVisible) debugTimer = setTimer(diagnostics, 250)
     }
     const events = ['statechange', 'camerachange', 'cameramotion']
