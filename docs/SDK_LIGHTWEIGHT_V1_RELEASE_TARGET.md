@@ -1,119 +1,88 @@
 # 轻量级 SDK 初版发布目标（v1.0-web）
 
-- **依据基线**：[轻量级架构设计方案](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN.md)、[架构复审约束](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN_GPT_REVIEW.md)、[轻量级实施记录与验收清单](SDK_LIGHTWEIGHT_IMPLEMENTATION.md)、[SDK 发布与验证规范](SDK_RELEASE.md)
-- **代码基准**：`feature/lightweight-sdk` 分支 `703dc82`（当前已生成隔离 ABI 52 候选包，但因同画质飞行与交互延迟尚未通过门禁，默认生产入口仍停留在 ABI 49）
-- **核心发布原则**：**初版发布范围收敛为 Web 端最小可用实现（v1.0-web），加速首个高质量版本闭环上线；同时 SDK 内核开发 100% 严守跨端轻量架构设计红线，确保后续扩展微信小程序与手机端时无需推翻重构。**
+**首版交付一个能独立接入的桌面 Web SDK。** 用户可以打开地球或平面地图，操作相机，飞到指定地点后看到当地地形和影像，并在切换图源或恢复 WebGL 上下文后继续操作。放行以同一发行包在真实产品页面上的结果为准。
 
----
+实现基线为 `feature/lightweight-sdk` 的 `703dc82`。Web Wasm ABI 52、Worker 协议 3 已有隔离候选包。北京斜视飞行仍有目的地画面未更新的记录，最近一次本机部署回执为 ABI 49。本文第三节规定 Web 功能放行条件，第五节跟踪性能与多端目标。[实施与验收记录](SDK_LIGHTWEIGHT_IMPLEMENTATION.md) · [本机部署回执](../viewer_verify_output/workstation_web/deployment/lightweight-public-703dc8207672.json)
+
+设计与工程基线见[轻量级架构设计](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN.md)、[架构复审](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN_GPT_REVIEW.md)和[SDK 发布与验证规范](SDK_RELEASE.md)。
 
 ## 一、版本定位与范围边界
 
-### 1.1 纳入初版范围（In-Scope）
+### 1.1 首版支持范围与交付物
 
-- **唯一官方支持端**：桌面端现代 Web 浏览器（Chromium / Firefox / Safari，完整支持 **WebGL 2.0** 与 **WebGL 1.0** 回退）。
-- **双执行模式**：默认支持 **Web Worker** 异步调度，同时完整支持 **Direct 主线程** 执行（作为未来微信小程序单线程架构的持续可运行验证基线），统一入口为 [lightweight_viewer.js](../adapters/browser/lightweight_viewer.js)。
-- **核心三维场景能力**（严守轻量化定位，聚焦基础真实三维地球/地形能力，不做重型 GIS 扩展）：
-  - **地形几何**：支持全球三维球面（Globe）与局部平面（Planar）地形，严格维护 CBDAM 4-8 菱形 DAG 原生无缝闭合缩放（零 Skirt、零 Geomorphing）。
-  - **影像纹理**：支持标准 `4×2` `EPSG:4326` 影像源直通加载、多层级自适应覆盖与运行时无缝切换源；Web 墨卡托（`EPSG:3857`）通过离线转投影脚本 [reproject_mercator_tiles.py](../scripts/reproject_mercator_tiles.py) 转换为 `4×2` 4326 瓦片使用。
-  - **基础真实感场景**：基于 CBDAM 解码格网中心差分的 `int8x4` 地表梯度法线太阳平行光照明（[surface_normals.js](../sdk/js/terrain/surface_normals.js)）、解析单次 Rayleigh/Mie 大气散射、距离雾、太阳盘与太空程序化星空（[viewer_environment.js](../adapters/webgl/viewer_environment.js)）。
-  - **交互与高程能力**：鼠标拖拽平移、滚轮滑窗防抖缩放、倾角/方位旋转、惯性、`flyTo` 飞抵、基于数据集安全声明的近地防穿地约束（[ground_envelope.js](../sdk/js/terrain/ground_envelope.js)），以及公共 `queryTerrain` / `sampleTerrain` / `sampleRenderedSurface` 高程接口（[viewer_api.js](../sdk/js/api/viewer_api.js)）。
-- **正式交付产物**：
-  1. **轻量 Web SDK 发行包**（经 [stage_lightweight_sdk.js](../scripts/stage_lightweight_sdk.js) 原子暂存，附统一 SHA-256 `manifest.json`）：`terra_sdk.wasm`（ABI 52）、`terra_browser_bundle.js`、`terra_worker.js` 及类型声明 [terra_viewer.d.ts](../sdk/js/api/terra_viewer.d.ts)。
-  2. **C++14 Native 核心与既有兼容基线**：保持 `Terra::core`、`Terra::codec`、`Terra::frame`、`Terra::c_api`、地形服务、数据构建器与桌面参考客户端零退化、零编译警告。
-  3. **Web 配套测试 Demo 与本机部署**：100% 经由公共 `TerraViewer` API 驱动的 [apps/site/demo/app.js](../apps/site/demo/app.js)（含默认折叠的零开销诊断 HUD 与 S1–S5 一键场景回放），替换旧运行时并部署至本机 `18766` 手工测试服务。
+- 首版在本机 Linux 工作站的**桌面 Chromium** 上验收，使用真实 WebGL 2.0 并验证 WebGL 1.0 回退。当前着色器要求片元 `highp` 浮点精度至少 23 位、至少 8 个片元纹理单元。桌面 Firefox 与 macOS Safari 标为待验证，分别通过实际浏览器的核心功能冒烟后再列入官方支持范围。[着色器能力检查](../adapters/webgl/lightweight_surface.js#L27)
+- 产品 Demo 默认配置 `workerUrl` 使用 **Web Worker**，独立接入也可将其设为 `null` 选择 **Direct 主线程模式**。两条路径共用公共 `TerraViewer` 入口。[浏览器适配器](../adapters/browser/lightweight_viewer.js#L29)
+- **Globe 与 Planar** 分别呈现全球球面和局部平面地形，保持 CBDAM 4-8 菱形 DAG 原生无缝缩放。影像支持 `4×2`、`EPSG:4326`、多层级覆盖和运行时换源。`EPSG:3857` 影像经离线转投影后接入。[离线转换脚本](../scripts/reproject_mercator_tiles.py)
+- 用户可通过**鼠标和公共相机 API** 拖拽、缩放、调整倾角与方位，使用惯性、`flyTo` 和近地下降保护。高程接口包括 `queryTerrain`、`sampleTerrain`、`sampleRenderedSurface`。保留基于 `int8x4` 地表梯度法线的太阳光照、Rayleigh/Mie 大气、距离雾、太阳盘和程序化星空。[公共 API](../sdk/js/api/viewer_api.js) · [地表法线](../sdk/js/terrain/surface_normals.js) · [场景环境](../adapters/webgl/viewer_environment.js)
+- 从产品站下载的 **Web 发行包**包含同版本的 `terra_browser_bundle.js`、`terra_worker.js`、`terra_sdk.wasm`、`terra_viewer.d.ts` 和 `manifest.json`。清单标明版本、Web Wasm ABI、Worker 协议及逐文件 SHA-256。接入说明给出创建 Viewer 所需的画布、数据源和资产路径。[暂存脚本](../scripts/stage_lightweight_sdk.js) · [类型声明](../sdk/js/api/terra_viewer.d.ts)
+- **本机 `18766` 服务**的 `/demo/globe/` 和 `/demo/planar/` 经公共 API 使用该发行包，提供相机操作和默认折叠的诊断面板。C++14 Native 核心、地形服务、构建器和桌面参考客户端沿用既有零警告回归基线。[产品 Demo](../apps/site/demo/app.js) · [基础回归](../scripts/verify_baseline.sh)
 
-### 1.2 明确不纳入初版范围（Out-of-Scope，延后至 v1.1+）
+### 1.2 后续平台与功能边界
 
-- 微信小程序正式发版包验收、微信开发者工具自动化、iOS / Android 微信真机标定（真实 `WXWebAssembly.Memory` 上限、真实在线 `wx.cloud.callContainer`、iOS Jetsam 内存水位）。
-- 手机浏览器 H5（iOS Safari / Android Chrome）真机物理内存标定与移动触屏手势专项调优。
-- 端侧 Shader 级 `EPSG:3857` 实时非线性重采样。
-- KTX2 / ETC2 / ASTC 等 GPU 压缩纹理上传管线。
-- 矢量瓦片、3D Tiles、倾斜摄影、实时阴影贴图（Shadow Map）及复杂 GIS 空间分析功能。
+微信小程序发版、开发者工具及 iOS / Android 微信真机验收，手机 H5 真机内存与触屏调优，归入后续版本。仓内小程序 HAL 与已有契约测试继续参与常规回归。[小程序适配器](../adapters/miniprogram/lightweight_viewer.js)
 
-> **多端适配器保留契约**：暂不发版微信小程序不等于退回浏览器耦合实现。仓内既有 `adapters/miniprogram/` HAL 适配（如 [adapters/miniprogram/lightweight_viewer.js](../adapters/miniprogram/lightweight_viewer.js)）及其契约测试保持可编译、可运行、不引入结构性退化，仅不作为 `v1.0-web` 发版的真机阻塞门禁。
+端侧 `EPSG:3857` 实时重采样、KTX2 / ETC2 / ASTC 压缩纹理、矢量瓦片、3D Tiles、倾斜摄影、实时阴影与复杂 GIS 分析均在首版范围之外。
 
----
+## 二、架构约束
 
-## 二、架构合规红线（只发 Web 也不可妥协的设计约束）
+1. **核心与平台分离。** `sdk/src/**`、`adapters/wasm/lightweight/**`、`sdk/js/**` 的平台能力经 `TaskRunner`、`TransportHAL`、`ImageDecodeHAL`、`RenderHAL` 注入。浏览器或 WebGL 适配器负责访问 `window`、`document`、全局 `fetch`、`Image`、`Worker` 等宿主对象。共享相机模块的默认时钟仍直接引用 `requestAnimationFrame` 和 `cancelAnimationFrame`，本次迁移须修正实现并加入静态回归，检查直接引用时区分已注入的 `transport.fetch` 等方法。[相机时钟](../sdk/js/camera/terra_camera_motion.js#L156)
+2. **调度、取消与容量有界。** 保留 Direct 协作式时间片、`logicalDemand` 与 `physicalInFlight` 双记账。取消逻辑需求时立即撤销排队任务，已发出的不可中断请求在底层 Promise 结算后释放槽位和字节。保留 `-sIMPORTED_MEMORY=1` 的宿主内存上限，以及 `mini`、`mobile`、`desktop` 三档对 Wasm、共享 CPU 资产、输入/解码、GPU 和帧缓冲的预算。[TaskRunner](../sdk/js/runtime/task_runner.js) · [Wasm 构建](../adapters/wasm/lightweight/CMakeLists.txt) · [档位配置](../sdk/js/runtime/lightweight_profile.js)
+3. **资源归属与生命周期。** `FramePipeline` 统一负责请求、解码、CPU/Wasm 和 GPU 资源准入。`surfaceStage` 的整套资源就绪后原子替换 `displayedCut`，容量紧张时用 `rootCut` 过渡。保留引用计数 Pin 和 `contextEpoch` 隔离。WebGL 上下文恢复后重建所需资源，`destroy()` 完成后自有句柄、在途任务和受管字节归零。[FramePipeline](../sdk/js/runtime/frame_pipeline.js) · [切面交接](../sdk/js/runtime/frame_surfaces.js)
+4. **WebGL 双路径。** 保持 WebGL 1.0 和 2.0 的单 Pass、零 `discard` 四象限着色器，热绘制循环保持零 `gl.getError()` 调用。[着色器](../adapters/webgl/lightweight_surface.js) · [象限几何](../sdk/js/terrain/quadrant_mesh.js) · [渲染 HAL](../adapters/webgl/render_hal.js)
+5. **CBDAM 拓扑与安全语义。** 保留零 Skirt、零 Geomorphing、`O(changes)` 增量成员维护和有界游标读取。记录批处理区分 `OK` / `NO_DATA` / `FAILED` / `RETRY`。仅经有界校验的 `DETAIL/patch_not_found` 可记为 `NO_DATA`，普通 HTTP 404/5xx 和根记录失败沿错误或重试路径处理。近地安全上界取自与数据集 ID、内容版本、范围匹配的可信残差声明，缺少声明时报告等待并限制下降。[LOD](../sdk/src/frame/lod.cpp) · [地形模型](../sdk/src/frame/terrain_model.cpp) · [记录分类](../sdk/js/terrain/terrain_record.js) · [数值 ABI](../adapters/wasm/lightweight/terra.cpp#L244) · [近地保护](../sdk/js/terrain/ground_envelope.js)
+6. **退役范围限于旧 Web 运行时及其调用方。** 默认 Web 构建、站点与服务统一加载 ABI 52，迁移旧 Web 调用、诊断字段及对照测试后，清理 `WorldDisplayPlan`、`ResourceLedger`、`PartitionTask` 等旧 Web 路径。Native 的公共 `TERRA_C_API_VERSION` 当前也为 49，由 Native 契约和回归独立维护。[Native 公共头](../sdk/include/terra/c_api/terra.h#L11)
 
-为防止因“先发 Web”在主路径中重新引入平台耦合或绕过轻量核心原则，`v1.0-web` 的所有代码改动必须严格满足以下 6 条架构红线：
+## 三、Web 功能发布门禁
 
-1. **核心层零 DOM / 零浏览器全局 API**：
-   `sdk/src/**`、`adapters/wasm/lightweight/**` 与 `sdk/js/**` 严禁直接引用 `window`、`document`、`fetch`、`requestAnimationFrame`、`Image`、`Worker`、`HTMLElement` 等宿主对象。所有平台能力严格经由 4 个接口 HAL（`TaskRunner`、`TransportHAL`、`ImageDecodeHAL`、`RenderHAL`）注入；浏览器专属实现只允许存在于 `adapters/browser/` 与 `adapters/webgl/`。
-2. **完整保留跨端异步调度与全口径预算底座**：
-   - 保留 `TransportHAL.supportsPhysicalAbort` 驱动的 `logicalDemand`（排队即删）与 `physicalInFlight`（底层 Promise 最终结算才释放槽位/字节）双记账取消语义，不假设所有传输均可 0 ms 物理释放；
-   - 保留 `TaskRunner`（[task_runner.js](../sdk/js/runtime/task_runner.js)）协作式时间片调度与 **Direct 无 Worker 执行路径**，保证所有核心调度可在单线程事件循环内受控推进；
-   - 保留 [adapters/wasm/lightweight/CMakeLists.txt](../adapters/wasm/lightweight/CMakeLists.txt) 的 `-sIMPORTED_MEMORY=1` 宿主硬封顶 Wasm 线性内存模型与 [lightweight_profile.js](../sdk/js/runtime/lightweight_profile.js) 中的 `mini` / `mobile` / `desktop` 三档全口径容量预算结构（Wasm Arena + 共享 CPU 资产 + 输入/解码工作区 + GPU 几何/纹理 + 帧缓冲预留）。
-3. **单一所有权 `FramePipeline` 与完整生命周期闭环**：
-   禁止引入第二套调度器或分散资源账本。输入请求、图像检查/解码、共享 CPU 资产、Wasm Arena 与 GPU 资源必须全部收口在 [FramePipeline](../sdk/js/runtime/frame_pipeline.js) 及其方法拆分模块（含 [frame_surfaces.js](../sdk/js/runtime/frame_surfaces.js) 等）内，落实 `displayedCut` ← `surfaceStage` 完整闭合切面原子交接、`rootCut` 桥接、引用计数 Pin、`contextEpoch` 失效隔离与 `webglcontextlost/restored` 自动重建，以及 `destroy()` 后全部自有句柄与受管字节 100% 物理归零。
-4. **WebGL 1.0 与 WebGL 2.0 洁净双路径**：
-   渲染内核不得绑定 WebGL 2 独占参数作为唯一路径；保持单 Pass 零 `discard` 四象限着色器（[lightweight_surface.js](../adapters/webgl/lightweight_surface.js) + [quadrant_mesh.js](../sdk/js/terrain/quadrant_mesh.js)）及热绘制循环零 `gl.getError()`（[render_hal.js](../adapters/webgl/render_hal.js)）。
-5. **CBDAM 拓扑与安全语义不降级**：
-   - 保持 [lod.cpp](../sdk/src/frame/lod.cpp) 与 [terrain_model.cpp](../sdk/src/frame/terrain_model.cpp) 的增量 `O(changes)` 成员维护与有界游标批量读取；
-   - [terra.cpp](../adapters/wasm/lightweight/terra.cpp#L244-L263) 严格区分 `OK` / `NO_DATA`（仅允许 `DETAIL` 且通过有界校验的 `patch_not_found`） / `FAILED` / `RETRY`，严禁将通用 HTTP 404/5xx 或根记录失败误转零残差平坦地形；
-   - 近地防穿地安全上界必须来自可信数据集声明（`datasetId`、`contentRevision`、`bounds`、残差界），缺少声明时报告等待并限制危险下降，绝不以无依据常数伪造安全证明。
-6. **正式切换默认入口并彻底退役旧运行时**：
-   `v1.0-web` 达成门禁切换后，必须将默认 Web 构建/产品站点/服务入口切换至轻量 ABI 52，**物理移除**旧 ABI 49（~137 导出）、`WorldDisplayPlan`、`ResourceLedger`、`PartitionTask` 及对应旧运行时诊断字段，不再长期并行维护两套 Web 运行时。
+### 3.1 产品页面必须通过的操作
 
----
+在桌面 Chromium 上使用候选发行包和默认 `desktop` 配置，打开真实产品的 Globe 与 Planar 页面。默认 Worker / WebGL2 路径在 Globe 执行下表各项，在 Planar 验证首屏、平移、缩放、转动与销毁。Globe 另在 Direct 模式及 WebGL1 回退下复核首次出图与目的地显示。已有 Direct / Worker × WebGL1 / WebGL2 组件回归继续执行。[浏览器验收记录](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#发布包与功能验收)
 
-## 三、初版（v1.0-web）可客观判定的发布验收门禁
+| 操作 | 可观察的通过条件 |
+| --- | --- |
+| 首次打开、缩放与转动（S1、S3） | Globe 与 Planar 均显示各自的地形和影像。通过产品页面拖拽、滚轮缩放和旋转后，画面随相机更新。连续缩放、反向和大倾角转动时保持闭合覆盖，校准瓦片与对应位置对齐。 |
+| 飞到已知目的地（S2） | 使用冻结地形和可区分起终点的影像，预先记录目的地的参考地形与瓦片标记。飞行中可使用粗层过渡。相机到达预定终点后，在受控本地数据的 **30 秒观察窗**内，`getSceneState().coverage.current` 为 `true`，已提交视图 `revisions.presented` 与目标视图 `revisions.desired` 一致，且画面中的地形和影像与目的地参考相符。仍显示旧视角、仅剩全球根覆盖或影像错位均判失败。观察窗沿用冻结导航用例的 `acceptanceMs`。[场景状态](../sdk/js/runtime/scene_state.js) · [冻结用例配置与结果](../viewer_verify_output/candidate-b2.UMt2eP/suite/report.json) |
+| 查询、异常与重试（S4） | 在已知样点验证公共高程接口报告的高度、数据层级或受限状态。注入合法细节缺失及普通 404/5xx，检查粗层覆盖、错误分类、可重试错误恢复后的画面和在途槽位回收。[高程与近地语义](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#phase-23-公开入口候选版本2026-11-26) |
+| 切换图源与上下文恢复（S5） | 使用两套可区分的图源，其中一套由 `EPSG:3857` 离线转换。换源后画面应显示新源的对应瓦片。触发 WebGL 上下文丢失和恢复，核对恢复后的地形、图源及位置，并再次操作相机。 |
+| 暂停、恢复与销毁 | 恢复后地图可以继续操作。等待 `destroy()` 完成，确认自有句柄、请求、Worker 和受管资源已释放，再清理测试浏览器及临时服务。 |
 
-所有验收指标均在本机 Linux 工作站通过自动化门禁客观判定，不以主观视觉感受或离线空渲染虚拟时钟冒充真实浏览器帧率证明：
+功能门禁须记录实际页面、发行包 ID、浏览器与执行模式、目标视图和画面证据。当前 S2 在相机进入 `idle` 后即可记录 `completed`。须按上表逐项断言。必验项缺失、相机未到达、超时、过期视图、错误图源、空白画面或清理失败都应写入 JSON，并使门禁以非零状态退出。[现有场景回放](../apps/miniprogram/utils/lightweight_scenarios.js#L62)
 
-| 门禁层级 | 验收项 | 硬性达标阈值 | 当前基准状态（`703dc82` 实测） |
-| :--- | :--- | :--- | :--- |
-| **Layer 0<br>体量与边界** | C ABI 导出数量 | `< 25` 个 | `23` 个（已达标，见 [CMakeLists.txt](../adapters/wasm/lightweight/CMakeLists.txt#L32)） |
-| | `terra_sdk.wasm` 体积 | `<= 150 KiB` | `115,810 B`（`113.1 KiB`，已达标） |
-| | Web 交付三件套总和<br>（`bundle + worker + wasm`） | `<= 800 KiB`（较现网部署 ABI 49 的 `2,411,220 B` 缩减 `> 65%`） | 候选包 `716,394 B`（`520,269 + 80,315 + 115,810 B`，`699.6 KiB`，缩减 `70.3%`，已达标） |
-| | 编译警告 & 跨执行路径一致性 | Native 与 Wasm 编译 **0 `warning:`**；Native / Direct Wasm / Worker Wasm 几何输出逐字节一致；`sdk/js/**` 与 `adapters/wasm/lightweight/**` 静态扫描零浏览器全局依赖 | 编译 0 警告、字节一致已通过；静态零 DOM 边界检查待补充 |
-| **Layer 1<br>生命周期不变量** | 确定性状态机与资源账本契约 | JS / Wasm 契约套全通过；双槽原子交接、引用计数 Pin、不可物理中断槽位、`IMPORTED_MEMORY` 硬封顶、`destroy()` 归零 100% 通过 | 已通过 |
-| **Layer 2<br>真实 WebGL 性能与画质** | **B2 北京斜视同画质飞行**<br>（`1280×757`、`DPR=1`、地形/影像 SSE `1.25 px`） | Worker 与 Direct 均通过：全程 **0 空白帧**；无异常容量卡死；**停飞后双达标收敛 `<= 1.5 s`**（对比 B1 对照组 Direct `23.067 s` / Worker `19.782 s`）；受管内存 `<= desktop` 上限（`384 MiB`） | **未通过**（[report.json](../viewer_verify_output/candidate-b2.UMt2eP/suite/report.json)：Direct 高程池触及 `62,896,608 B > 60 MiB` 卡死；Worker 根+可见几何需 `55,156,456 B > 48 MiB`、初始影像误差 `52,273.77 px`） |
-| | **交互响应延迟**（60 Hz CDP 可信滚轮/拖拽） | `inputToSubmit P95 <= 16.7 ms`（1 帧内完成输入到绘制提交） | **未通过**（[report.json](../viewer_verify_output/candidate-viewer.5AfBSM/suite/report.json)：`inputToApply P95 = 29.0 ms`、`inputToSubmit P95 = 30.0 ms`，其中绘制提交本身 `P95 = 1.6 ms`） |
-| | **主线程帧时与长帧** | 真实墙上时钟帧耗时 `P95 <= 8 ms`、`P99 <= 12 ms`（Direct 无 Worker `P95 <= 12 ms`）；连续交互/飞行 **`> 50 ms` 长任务 = 0 次** | 待在达标 B2 与 S1–S5 全程下实测验收 |
-| | **后台原子步切片控制** | `TaskRunner` 常规后台原子步 `<= 2.5 ms`，无明显高耗时单步阻塞 | **未通过**（[summary.json](../viewer_verify_output/candidate-gates.VwkX8R/web/summary.json) 对应根场景记录 `3.4–5.9 ms`，B2 Direct 达 `11.8 ms` / 892 次超限） |
-| | **视觉对齐、场景与恢复** | WebGL 1.0 & WebGL 2.0 校准 `(z,x,y)` 瓦片逐像素零差异/零覆盖缺口；**S1–S5**（定义于 [lightweight_scenarios.js](../apps/miniprogram/utils/lightweight_scenarios.js)）在真实 WebGL1/2 浏览器全通过并输出 JSON 报告；Context Lost 自动恢复前后画面一致 | 校准像素通过；S1–S5 真实浏览器整套自动门禁及自动恢复待收口 |
-| **交付与部署** | 默认入口替换与 `18766` 上线 | `verify_baseline.sh`、`verify_sdk_release.sh`、`verify_lightweight_core.sh`、`verify_lightweight_surface.sh` 全绿且零警告；默认站点/包输出切换为 ABI 52；旧 ABI 49 运行时已清理；`18766` 服务完成部署且测试浏览器/进程/上游请求残留为 0 | **未切换**（`18766` 服务仍运行 ABI 49） |
+### 3.2 工程、发行与部署
 
----
+| 验收项 | 放行条件 | 实现基线 `703dc82` 的证据与缺口 |
+| --- | --- | --- |
+| 轻量产物 | `terra_*` 导出数 < 25，Wasm ≤ 150 KiB，Web 三件套原始总大小 ≤ 800 KiB。 | 23 个导出，Wasm 为 115,810 B。浏览器 JS 520,269 B、Worker 80,315 B，三件套共 716,394 B，较旧站点缩减 70.3%。[构建与打包记录](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#发布包与功能验收) |
+| 核心与生命周期回归 | Native 与 Wasm 构建零 `warning:`，Native、Direct Wasm、Worker Wasm 几何输出逐字节一致，第二节的核心边界与资源契约通过。 | 已有构建、几何和资源契约通过。共享相机时钟的宿主引用及对应静态检查待修正。[核心与浏览器回归](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#发布包与功能验收) |
+| 产品功能 | 第 3.1 节的页面操作逐项通过。 | 已有用例覆盖两种 WebGL、Direct / Worker、平面出图、换源、查询及上下文恢复。北京固定画质回放的两条执行路径都到达终点，最终均为 `capacity-limited`、`coverage.current=false`。每 100 ms 采样未见空白，所有影像键共用一张 256 像素图片。默认产品页仍需用可识别的目的地画面验收。[入口回放](../viewer_verify_output/candidate-gates.VwkX8R/web/lightweight_viewer/report.json) · [北京飞行报告](../viewer_verify_output/candidate-b2.UMt2eP/suite/report.json) |
+| 独立 Web 接入 | 从 Web 下载入口取得发行包，在仓库外的空项目按接入说明校验清单、加载三件套，用公共 API 创建 Viewer 并显示地图。类型声明随包可用。 | 三件套摘要已与候选站点对齐，类型声明目前仅写入小程序相关目录，下载页的 Web 按钮仍指向小程序归档。[暂存实现](../scripts/stage_lightweight_sdk.js#L45) · [下载页](../apps/site/downloads/index.html) |
+| 本机交付 | `18766` 默认提供同一发行包的 Globe、Planar 页面和下载入口。服务重建后复核资产 SHA-256、页面出图和基本操作，测试自有进程与上游请求归零。 | 候选站点已暂存 ABI 52，最近一次服务回执为 ABI 49。只有显式设置 `TERRA_LIGHTWEIGHT_RELEASE` 才会构建候选站点。[站点构建](../scripts/build_product_site.js#L45) · [部署回执](../viewer_verify_output/workstation_web/deployment/lightweight-public-703dc8207672.json) |
 
-## 四、达成初版发布的最小收敛路径（M1–M5）
+## 四、达到首版放行条件的实施顺序
 
-在收敛掉多端真机标定阻塞后，从 `703dc82` 到达 `v1.0-web` 正式发版按以下 5 个里程碑推进：
+1. **M1　固化产品功能验收。** 为第 3.1 节准备有地理标记的图源、已知地形和固定终点。补齐真实页面操作、结果断言和失败退出，将这组用例接入 Web 发布回归。记录默认配置的验收结果，出现旧视图时保存相应的输入数据和画面。[产品 Demo](../apps/site/demo/app.js) · [场景回放](../apps/miniprogram/utils/lightweight_scenarios.js)
+2. **M2　修复目的地显示和核心边界。** 对复现的容量阻塞，核算常驻根几何、新视图可见几何、顶点布局膨胀及切面交接工作集，核查高程池中仍持有的捕获租约和可回收记录。让预算可容纳的当前视图先提交并加载可识别的当地影像，再继续细化。修正相机默认时钟并验证平台依赖边界。[地形调度](../sdk/js/terrain/terrain_navigation.js) · [切面准入](../sdk/js/runtime/frame_surfaces.js) · [影像调度](../sdk/js/terrain/terrain_scene.js)
+3. **M3　交付可独立使用的 Web 包。** 从同一次暂存生成能独立校验的 Web 包及清单，将类型声明、最小接入说明和示例所需的资产路径一并交付。接通 Web 下载入口，完成空项目接入验收。[发行脚本](../scripts/stage_lightweight_sdk.js) · [下载页](../apps/site/downloads/index.html)
+4. **M4　切换默认 Web 入口。** 功能与独立接入通过后，将默认构建、产品站和服务指向同一 ABI 52 发行包。迁移旧 Web 调用方，按公共 `getStatus()` 和 `diagnostics.snapshot()` 对齐 Demo 状态栏、按需诊断面板及类型声明，按第二节的边界退役旧 Web 运行时。[产品构建](../scripts/build_product_site.js) · [公共类型](../sdk/js/api/terra_viewer.d.ts)
+5. **M5　复核并部署至本机。** 确认测试输出挂载可读后，运行基础回归、轻量核心核验和 SDK 发布回归，保存第 3.1 节产品页的独立结果。重建并重启 `terra-sdk-web-local.service`，完成第 3.2 节的下载与页面核验。保留用户的后台服务，结束测试创建的页面、浏览器、临时服务和请求。[存储要求](WORKSTATION_TEST_STORAGE.md) · [基础回归](../scripts/verify_baseline.sh) · [轻量核心核验](../scripts/verify_lightweight_core.sh) · [SDK 发布回归](../scripts/verify_sdk_release.sh)
 
-### M1：联合容量准入与影像调度重构（攻克 B2 同画质飞行失败）
+## 五、独立性能里程碑与后续平台
 
-- **全链路容量闭环**：在 [terrain_navigation.js](../sdk/js/terrain/terrain_navigation.js) 与原生 `terra_step` 之间建立准确的容量预算折算——将常驻根切面、视锥可见几何、`shaded` 每顶点 16 B 以及 `quadrant_mesh` 顶点膨胀系数计入下发的 `mesh_bytes` 约束，确保原生发布的切面可直接通过 [frame_surfaces.js](../sdk/js/runtime/frame_surfaces.js) 准入（容量受限时按容限有序降级 `feasibleThreshold`，避免生成超大整切面再被整体拒收）。
-- **高程池主动回收与租约解绑**：改进高程存储淘汰优先级与过期 capture 租约释放节奏，消除视角转向期间因旧片段占位触发的 `60 MiB` 原生高程池卡死。
-- **影像按误差全局配额 + 并发拉取**：将 [terrain_scene.js](../sdk/js/terrain/terrain_scene.js#L164-L242) 中按 draw 遍历顺序贪心消耗 `maximumTiles` 的逻辑，改造为基于 `projectedTexelBound`（[imagery_error.js](../sdk/js/terrain/imagery_error.js)）的**全屏最大误差优先分配**；将细影像下载从 `for + await` 串行循环改为受控并发批量拉取，并与地形切面发布彻底解耦，达成 B2 停飞后 `<= 1.5 s` 双指标收敛。
+### 5.1 固定画质与交互性能
 
-### M2：输入同帧提交与单步原子耗时压缩（攻克延迟与长帧）
+以下目标用于性能迭代，单独保留实测状态。Web 功能放行按第三节判定。性能复测使用硬件加速的 Chromium 和实际耗时，分别记录固定同画质和产品默认策略的结果。
 
-- **消除双帧输入延迟**：梳理 `TerraInteractionController`（[terra_interaction_controller.js](../sdk/js/interaction/terra_interaction_controller.js)）与 `FrameCoordinator`（[frame_coordinator.js](../sdk/js/runtime/frame_coordinator.js)）的同帧协同，避免输入应用与渲染提交跨两帧排队，将 60 Hz 滚轮 `inputToSubmit P95` 从 `30.0 ms` 压至 `<= 16.7 ms`。
-- **拆小超过 `2.5 ms` 的原子步**：Profiler 定位并切分耗时超限的同步步进（重点覆盖 [core_facade.js](../adapters/wasm/lightweight/core_facade.js) 的 `exchangeSteps`/`captureSteps`、[surface_normals.js](../sdk/js/terrain/surface_normals.js)、[quadrant_mesh.js](../sdk/js/terrain/quadrant_mesh.js) 以及 GPU 上传准备路径），并在活跃交互期间由调度器优先保障交互提交帧预算。
+| 指标 | 性能目标 | `703dc82` 实测 |
+| --- | --- | --- |
+| B2 北京斜视同画质飞行 | Worker 和 Direct 均在 `1280×757`、`DPR=1`、地形与影像 SSE 均为 `1.25 px` 时保持覆盖，在桌面受管预算 `384 MiB` 内，停飞后 1.5 s 内同时达到两项目标。 | **未达标。** Direct 高程池峰值 `62,896,608 B`，比 `60 MiB` 少 `17,952 B`，接近上限时报告地形存储容量不足。Worker 的根与目标可见几何需 `55,156,456 B`，超过 `48 MiB` 配额 `4,824,808 B`。Worker 初始影像误差的投影上界为 52,273.77 px。B1 对照组的 Direct、Worker 分别用 23.067 s、19.782 s 收敛。[B2 实测与 B1 对照](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#b2-同画质复测与替换判断) |
+| 60 Hz 可信输入 | `inputToSubmit` P95 ≤ 16.7 ms。 | **未达标。** 输入到应用 P95 为 29.0 ms，输入到提交 P95 为 30.0 ms，绘制提交本身 P95 为 1.6 ms。[可信输入报告](../viewer_verify_output/candidate-viewer.5AfBSM/suite/report.json) |
+| 主线程帧时与长任务 | P95 ≤ 8 ms、P99 ≤ 12 ms，Direct P95 ≤ 12 ms。连续交互与飞行期间 > 50 ms 长任务为 0 次。 | 达到相同画质后的 B2 与 S1–S5 全程数据待采集。 |
+| 后台原子步 | `TaskRunner` 常规原子步 ≤ 2.5 ms。 | **未达标。** 根场景最大值为 3.4–5.9 ms。B2 Direct 最大值为 11.8 ms，共 892 次超限。[浏览器回归汇总](../viewer_verify_output/candidate-gates.VwkX8R/web/summary.json) · [B2 报告](../viewer_verify_output/candidate-b2.UMt2eP/suite/report.json) |
 
-### M3：补齐 Web 体验策略与自动化门禁
+B2 离线复测须显式设置 `WEB_SDK_BROWSER_BIN`、`LIGHTWEIGHT_FROZEN_NAVIGATION` 和 `LIGHTWEIGHT_B2_RECORDS` 后运行 `verify_lightweight_surface.sh`。该脚本默认选择着色器用例。S1–S5 的产品操作与结果断言由 M1 接入发布回归。[B2 复测命令](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#b2-同画质复测与替换判断) · [用例选择](../scripts/verify_lightweight_surface.sh#L8)
 
-- **可配置运动态动态 SSE 与 `flyTo` 终点预取**：在产品默认配置下支持运动中适度放宽目标 SSE、停止后恢复静止高精度 SSE，并在 `flyTo` 起飞阶段对终点低中层地形/影像瓦片发起预取；同时保留严格开关以供固定同画质门禁（如 B2 `SSE=1.25`）独立对比验证。
-- **完善 Layer 0 / Layer 2 门禁**：落地 WebGL1 & WebGL2 双后端下的 S1–S5 真实浏览器自动门禁（含 Context Lost 自动恢复），并在自动化检查中加入 `sdk/js/**` 与 `adapters/wasm/lightweight/**` 零 DOM/浏览器全局 API 依赖校验。
+性能优化依实测推进，包括输入同帧提交、拆分耗时原子步、按屏幕误差分配影像配额与有界并发、运动中动态 SSE 及 `flyTo` 终点预取。固定同画质复测保持原阈值。[输入协调](../sdk/js/runtime/frame_coordinator.js) · [影像误差](../sdk/js/terrain/imagery_error.js)
 
-### M4：切换默认 Web 入口、对齐 Demo 并退役旧 ABI 49
+### 5.2 微信小程序与手机 H5
 
-- **产品包与构建脚本切换**：更新 [build_product_site.js](../scripts/build_product_site.js) 及发布脚本默认使用轻量 ABI 52 产物，不再依赖外部环境变量切换候选版本。
-- **Web Demo 全面对齐**：更新 [apps/site/demo/app.js](../apps/site/demo/app.js) 中的状态栏与诊断面板字段读取逻辑，匹配轻量 `getStatus()` / `diagnosticsSnapshot()` 结构，消除基于旧运行时字段导致的 `-` 或 `0` 失真展示。
-- **物理清理旧运行时**：移除旧 ABI 49（~137 导出）、`WorldDisplayPlan`、`ResourceLedger`、`PartitionTask` 等遗留运行时路径，并同步清理 [terra_viewer.d.ts](../sdk/js/api/terra_viewer.d.ts) 中的过期诊断结构定义。
-
-### M5：全量门禁复核与 `18766` 本机正式上线
-
-- 在挂载校验通过后完整执行 [verify_baseline.sh](../scripts/verify_baseline.sh)、[verify_sdk_release.sh](../scripts/verify_sdk_release.sh)、[verify_lightweight_core.sh](../scripts/verify_lightweight_core.sh) 与 [verify_lightweight_surface.sh](../scripts/verify_lightweight_surface.sh)（含 B2 同画质与 S1–S5），确保全套零警告通过。
-- 重建并重启本机 `terra-sdk-web-local.service`（端口 `18766`），核验静态资产 SHA-256 与发布清单一致，且确认无测试浏览器、临时服务或上游请求残留后交付初版。
-
----
-
-## 五、向后续版本（v1.1 多端扩展）的衔接保障
-
-由于 `v1.0-web` 在开发期已强制锁定 4-HAL、单 Pass WebGL1 路径、Direct 无 Worker 执行、双记账取消与档位预算边界，后续扩展 **v1.1（微信小程序 + 手机端 H5）** 仅需增量完成以下 3 项工作，不涉及内核重构：
-
-1. **小程序入口与手势细节收口**：修正 [apps/miniprogram/app.json](../apps/miniprogram/app.json) 源码默认页顺位，并完善 [terra_miniprogram_interaction.js](../adapters/miniprogram/terra_miniprogram_interaction.js) 双指转单指衔接状态机。
-2. **低配硬件降级与包体安全余量**：补充 `< 8` 纹理单元或仅 `mediump` 片元精度设备的降级着色路径（如关闭 crossfade 回退为单套 4 纹理单元），并保持小程序核心包体（Wasm + minified JS，当前合计 `357,911 B` 距 `350 KiB` 上限余 `489 B`）留出安全裕度。
-3. **Layer 3 真机与 DevTools 标定**：在微信开发者工具、iOS / Android 微信真机与手机浏览器上实测运行 **S1–S6**（含 `mini` 档受管 `96 MiB` 与真机 PSS/Jetsam 水位），完成跨端默认档位参数最终定标。
+后续版本复用四个 HAL、Direct 单线程路径与分档预算。小程序需完善默认入口、双指转单指手势和低精度设备着色器降级。当前小程序核心包为 357,911 B，距 350 KiB 目标余 489 B。微信开发者工具、iOS / Android 微信真机和手机浏览器分别运行适用的 S1–S6，实测 `WXWebAssembly.Memory`、`wx.cloud.callContainer`、`mini` 档 96 MiB 受管预算与真机 PSS / Jetsam 水位，再确定各平台发布配置。[小程序入口](../apps/miniprogram/app.json) · [手势适配](../adapters/miniprogram/terra_miniprogram_interaction.js) · [场景定义](../apps/miniprogram/utils/lightweight_scenarios.js)
