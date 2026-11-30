@@ -29,7 +29,10 @@ function* geometryMetric(layout, packed) {
     if (det) {
       // Largest singular value of the 3x2 world-space derivative. The
       // symmetric 2x2 Gram matrix has this closed-form maximum eigenvalue.
-      const norm = Math.sqrt((uu+vv+Math.hypot(uu-vv,2*cross))*.5)
+      const delta = uu-vv, twiceCross = 2*cross
+      const squared = delta*delta + twiceCross*twiceCross
+      const radius = Number.isFinite(squared) ? Math.sqrt(squared) : Math.hypot(delta,twiceCross)
+      const norm = Math.sqrt((uu+vv+radius)*.5)
       metric[off+6] = Math.max(metric[off+6],norm)
     }
     if (i % 192 === 0) yield

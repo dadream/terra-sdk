@@ -32,6 +32,13 @@ assert(intersects(null))
 const flatUV={...layout,uv:new Float32Array(layout.uv.length)}
 const flatMetric=finish(geometryMetric(flatUV,data))
 assert.deepStrictEqual(fragmentBounds(flatMetric,[1,2,3]),[1,2,3,2,3,5])
+// Tiny explicit UV triangles and large Float32 positions still have a
+// representable world derivative when its fourth power exceeds Number.MAX_VALUE.
+const edge = 2 ** -136
+const narrow = {...layout, uv:new Float32Array([0,0, edge,0, 0,edge])}
+const large = new Float32Array([0,0,0,0, 1e38,0,0,0, 0,0,0,0])
+const extreme = finish(geometryMetric(narrow, large))[6]
+assert(Number.isFinite(extreme) && Math.abs(extreme / (large[4] / edge) - 1) < 1e-14)
 const high=projectedTexelBound(metric,0,[0,0,0],snapshot,camera,{uvScale:1},256)
 assert(high>0 && projectedTexelBound(metric,0,[0,0,0],snapshot,camera,{uvScale:.5},256)===2*high)
 assert.strictEqual(projectedTexelBound(metric,1,[0,0,0],snapshot,camera,{uvScale:1},256),0)

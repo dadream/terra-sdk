@@ -20,7 +20,7 @@ function* shadedVertices(layout, positions, dimension, origin, globe) {
     let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx
     const ux = globe ? origin[0] + positions[at] : 0, uy = globe ? origin[1] + positions[at + 1] : 0,
       uz = globe ? origin[2] + positions[at + 2] : 1
-    let length = Math.hypot(nx, ny, nz)
+    let length = Math.sqrt(nx*nx + ny*ny + nz*nz)
     if (length < 1e-12) { nx = ux; ny = uy; nz = uz; length = Math.hypot(nx, ny, nz) || 1 }
     const scale = (nx * ux + ny * uy + nz * uz < 0 ? -127 : 127) / length
     normals[at] = Math.round(nx * scale); normals[at + 1] = Math.round(ny * scale); normals[at + 2] = Math.round(nz * scale)
@@ -37,7 +37,7 @@ function* shadedVertices(layout, positions, dimension, origin, globe) {
       nx += normals[from] * weight; ny += normals[from + 1] * weight; nz += normals[from + 2] * weight
     }
     floats[vertex * 4] = x; floats[vertex * 4 + 1] = y; floats[vertex * 4 + 2] = z
-    const scale = 127 / (Math.hypot(nx, ny, nz) || 1), at = vertex * 16 + 12
+    const scale = 127 / (Math.sqrt(nx*nx + ny*ny + nz*nz) || 1), at = vertex * 16 + 12
     packed[at] = Math.round(nx * scale); packed[at + 1] = Math.round(ny * scale); packed[at + 2] = Math.round(nz * scale)
     if ((vertex + 1) % 128 === 0) yield
   }

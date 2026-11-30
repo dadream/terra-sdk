@@ -155,6 +155,9 @@ class TerrainNavigation {
   }
   async converge(view, version, work, root) {
     const request = {threshold: view.threshold, requestBatches: 4, budget: root ? {...view.budget, topologyChanges: 0} : view.budget}
+    // A discovery cursor fixes this batch of inputs. Delay topology and
+    // priority updates until its last pair has reached the numeric core.
+    const loading = {...request, budget: {...request.budget, topologyChanges: 0, priorityUpdates: 0}, discover: false}
     let stalled = false
     let current = await this.exchange(work, {...request, camera: view.camera})
     for (;;) {
@@ -168,7 +171,7 @@ class TerrainNavigation {
         while (found.queue.length && rows.length < Math.min(2, this.pipeline.maximumConcurrentRequests)) {
           const next = found.queue.peek(); found.queue.remove(next); rows.push(next)
         }
-        const result = await this.exchange(work, {...request, discover: false}, rows)
+        const result = await this.exchange(work, found.queue.length ? loading : {...request, discover: false}, rows)
         this.metrics.requests += rows.length; submitted = true
         for (let i = 0; i < rows.length; ++i) {
           const status = result.statuses[i], row = rows[i]
