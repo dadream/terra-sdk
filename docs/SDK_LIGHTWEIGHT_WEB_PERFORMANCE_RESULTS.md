@@ -159,6 +159,23 @@ V9 离线复验在两个落点均恢复了目标地形，但中途有 26 个新�
 
 候选 `da0ba33` 通过七项产品功能回归，包括两种图源的北京滚轮、Direct、Worker 和 WebGL1。实验分支的中断测试覆盖相机变化、换源、上下文丢失和反馈缓冲分配失败。通过本地产品回归与单帧画质核对后，仍需在冻结输入齐全的独立回放中检验首次细节、满收敛、主线程耗时和不同轮次之间的波动。[产品回归](../viewer_verify_output/web-product-6w1l4w3z/report.json)
 
+### 冷缓存显存占用与热缓存对照
+
+同一 V17 冻结输入下，候选 `4dddb9a8…` 的 Worker 冷缓存回放完整取得全部请求，终点相机版本 252、地形修订 5906、图源与屏幕切面全部匹配。GPU 只余 480,492 B，池内还有 313 个空闲缓存条目，11,627,520 B 的反馈附件申请被拒绝。终点误差停在 2.499163 px，2,576 个可见象限均有覆盖，实际子片图集数量为零。Direct 热缓存的同一终点达到了 1.25 px，首次细节 379 ms，满收敛 639 ms；该轮带性能插桩，首次细节高于热缓存 250 ms 要求。[冷缓存资源回执](../viewer_verify_output/performance-W3-I-iev9hv3w/measurements.json) · [热缓存计时](../viewer_verify_output/performance-W3-I-te591ky9/measurements.json)
+
+实验提交 `b2558dd` 按缺口回收空闲 GPU 条目，等待物理退役后才使用返回的配额，每次等待期间检查相机、图源和上下文。永久根和当前画面的引用继续固定。此包的一次独立运行在 654 ms 达到 1.25 px，见证像素显示了真实子片；全屏父子替换对照在标记范围外还有 5 个像素变化，该回执计为失败。[候选原始记录](../viewer_verify_output/performance-W3-I-v3ilf77x/measurements.json)
+
+## 北京—巴黎往返地形
+
+将已采集的 15,999 个真实响应封存为 V18。先前触发采集中断的地形地址在有界复查中返回了服务定义的 `404 patch_not_found`，已按原状态及原始响应保存。采集结束后本机服务仍运行，上游连接为零。V18 覆盖本次回放的全部请求，其他中途姿态仍需逐轮核查。[输入清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-targeted-v18-partial.inventory.json)
+
+正式包 `fd6f2810…` 的一次 Worker 冷缓存 T 组回放，两次抵达后的地形均达到 1.25 px 并稳定 250 ms。地形使用真实记录，纹理固定，两端相机、拓扑和覆盖匹配。完整飞行中没有缺失输入，退出后受管 CPU、GPU 和请求计数全部为零。该轮可作为后续重复测量的对照。[计时和退出记录](../viewer_verify_output/performance-W2-T-cmscn_22/measurements.json) · [终点参考](../viewer_verify_output/performance-W2-T-cmscn_22/reference.json)
+
+| 正式包 T 组，冷缓存 | 满收敛 | 主线程帧工作 P95 | 最长后台原子操作 | 超过 50 ms 的长任务 |
+| --- | ---: | ---: | ---: | ---: |
+| 去程抵达巴黎 | 952 ms | 0.4 ms | 2.0 ms | 0 |
+| 返程抵达北京 | 668 ms | 0.3 ms | 1.7 ms | 0 |
+
 ## 北京地形顶点准备对照
 
 从首次近景的 576 个真实片段恢复出地形顶点，单独测试精确落在三角形第三个顶点时直接拷贝位置和法线的路径。六轮交替运行中，原版本用 114.1–116.5 ms，候选用 104.5–108.0 ms，两者的 20,376,576 B GPU 输入均与冻结网格逐字节匹配。相同候选的 Worker 原生滚轮硬件回放则用 1,110 ms 才达到首次近景目标，全球及再次近景为 208、247 ms。三段的视图、拓扑和覆盖匹配，第一次仍超过 1,000 ms，暂保留为独立实验。[内核测量](../viewer_verify_output/web-perf-baseline.5zOtpV/w1x-third-corner-kernel.json) · [硬件回放](../viewer_verify_output/performance-W1X-T-zqaq_sbd/measurements.json) · [参考核对](../viewer_verify_output/performance-W1X-T-zqaq_sbd/reference.json)
