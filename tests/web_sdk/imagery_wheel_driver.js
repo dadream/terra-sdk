@@ -35,6 +35,38 @@ module.exports = async ({evaluate, call, deadline}) => {
       clip:{x:point.x-20,y:point.y-20,width:40,height:40,scale:1}})
     fs.writeFileSync(path.join(dir,label+'.png'),Buffer.from(result.data,'base64'))
   }
+  async function verifyCenter(label) {
+    const end=Math.min(deadline,Date.now()+30000)
+    const readMask=fs.readFileSync(path.join(__dirname,'../benchmarks/web_performance/coverage.js'),'utf8')
+    await evaluate(readMask+'\ntrue')
+    report.centerBindings=report.centerBindings || {}
+    do {
+      const center=await evaluate(`(async()=>{
+        const scene=window.__terraProductDemo.viewer.runtime.scene
+        const version=scene.navigation.version, cut=scene.pipeline.displayedCut?.spec
+        if(!cut || cut.viewVersion!==version || cut.images!==scene.images) return null
+        const mask=window.coverageMask(scene), image=new Image()
+        image.src=mask.png;await image.decode()
+        const canvas=document.createElement('canvas');canvas.width=canvas.height=40
+        const ctx=canvas.getContext('2d')
+        ctx.drawImage(image,Math.floor(image.width/2)-20,Math.floor(image.height/2)-20,40,40,0,0,40,40)
+        const data=ctx.getImageData(0,0,40,40).data,levels={}
+        let fine=0
+        for(let i=0;i<data.length;i+=4) {
+          const level=data[i]-1
+          levels[level]=(levels[level]||0)+1
+          if(level>=4 && data[i+1]===mask.source+1) ++fine
+        }
+        return {version,source:mask.source,levels,fine,pixels:1600}
+      })()`)
+      if (center) {
+        report.centerBindings[label]=center
+        if(center.fine>center.pixels*.6)return
+      }
+      await sleep(200)
+    } while(Date.now()<end)
+    throw Error('Current source detail missing at the canvas center: '+label)
+  }
   try {
     await waitFor(s=>s.level>=0,'initial map')
     if(source==='tianditu-img-c') {
@@ -55,6 +87,7 @@ module.exports = async ({evaluate, call, deadline}) => {
           Math.abs(s.target.longitudeDegrees-leg.coordinate[0])+Math.abs(s.target.latitudeDegrees-leg.coordinate[1])<.0001,
           leg.name+' detailed endpoint',60000)
         report.destinations.push({name:leg.name,...target})
+        await verifyCenter(leg.name)
         await capture(leg.name,point)
       }
       report.status='passed'
@@ -108,7 +141,11 @@ module.exports = async ({evaluate, call, deadline}) => {
         if(!matched) await sleep(100)
       } while(!matched && Date.now()-stop<30000)
       assert(matched,'Beijing fine-level calibration pixels were not drawn')
-    } else await capture('after',point)
+    } else {
+      await verifyCenter('after')
+      report.centerVerifiedMs=Date.now()-stop
+      await capture('after',point)
+    }
     report.status='passed'
   } catch(error) { report.error=String(error) }
   finally {
