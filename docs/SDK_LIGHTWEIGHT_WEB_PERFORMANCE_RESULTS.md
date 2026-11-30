@@ -264,6 +264,8 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 同次回放还单列了飞行中的实际绘制提交。两段各 4 s，抵达前各记录 240 帧；去程/回程提交间隔 P95 分别为 18.3/18.1 ms，最大间隔为 24.5/18.7 ms。相邻两次提交之间，未出现超过两个 60 Hz 周期的间隔，帧时钟也没有出现中间回调空过。发布包对照的两段同为 240 帧、零次超过两个周期。这一结果描述浏览器内的绘制提交；屏幕实际呈现仍缺少独立测量。[飞行中帧间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-submit-intervals.json) · [计算方式](../tests/benchmarks/web_performance/oracles/flight_pacing.py)
 
+候选 `d558b2c` 在上传后又有绘制提交时，最多再等一次覆盖该绘制的栅栏，仍通过普通后台任务执行校验。一次无插桩天地图 I 组，首次近景 301 ms 出现细节、532 ms 满收敛，最长单步为 1.7 ms；三个阶段均命中输入后的下一可绘制帧，但输入 P95 分别为 20.3/19.2/21.6 ms。另一次插桩中，首次近景 14 次 GL 错误查询合计 13.1 ms，仍有一次用了 10.7 ms。新增栅栏尚未消除长尾，发布包继续沿用已有功能基线。[无插桩](../viewer_verify_output/performance-W1X-I-n1o73gv2/measurements.json) · [逐调用计时](../viewer_verify_output/performance-W1X-I-cx49uy3r/measurements.json)
+
 ### 斜视反向的缓存与执行模式交叉对照
 
 在同一包 `865c4c26…`、V17 影像字节和固定地形上，分别测量 Worker、Direct 的冷、热缓存，各一次。纹理淘汰数是本次测量阶段的增量；影像准备次数从抵达视角开始统计，包括重新取得已缓存的输入。
