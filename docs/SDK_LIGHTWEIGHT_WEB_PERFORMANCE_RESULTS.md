@@ -194,6 +194,8 @@ V9 离线复验在两个落点均恢复了目标地形，但中途有 26 个新�
 | I 组满收敛 | 562 ms | 264 ms | 281 ms |
 | T 组满收敛 | 1,052 ms | 130 ms | 186 ms |
 
+候选站点已通过七项离线产品回归，包括默认 Globe、Planar、Direct、WebGL1、独立接入和两种图源的北京滚轮。两个本地数据夹具服务均以 0 退出。[产品回执](../viewer_verify_output/web-product-5d8nlg9j/report.json)
+
 I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1 ms。T 组首次近景仍超 1 s，再次近景仍有输入延迟超限。在同一输入上继续检验 GPU 上传验证和初次地形准备的开销。[T 组逐帧证据](../viewer_verify_output/performance-W1X-T-y6qosm3m/measurements.json)
 
 ## 放行条件
