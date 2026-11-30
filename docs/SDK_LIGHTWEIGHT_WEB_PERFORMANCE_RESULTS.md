@@ -11,7 +11,9 @@
 - **跨洲飞行有一项可冻结的基线。** 发布包在 Worker 冷缓存下连续十轮北京→巴黎→北京，地形两个落点均 10/10 通过，满收敛 P95 为 982/685 ms。斜视天地图影像候选 `57f3482` 的 Worker 冷缓存单轮在 42 ms 出细节、472 ms 满收敛，Direct 热缓存单轮为 40/578 ms，两轮均通过画质和后台单步检查。该候选还在做重复测量。[跨洲十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json) · [影像冷缓存](../viewer_verify_output/performance-W3-I-8qwpv3x7/measurements.json) · [影像热缓存](../viewer_verify_output/performance-W3-I-g06oz4el/measurements.json)
 - **联合性能暂缓放行。** 天地图斜视反向的十轮冷缓存影像回放中，发布包达到 1.25 px 为 0/10，早期反馈候选为 6/10，两包综合通过均为 0/10。另一个组合包单次飞行到达巴黎、北京后，地形用 836/618 ms、影像用 607/555 ms 满收敛。继续验收各路线的分项稳定性和 16.7 ms 输入门槛。[斜视十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json) · [跨洲两组绘制间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
 
-北京滚轮地形组合候选 `c0d88905…` 已完成两轮预热及十轮有效 Worker 冷缓存测量。首次近景十轮均达到目标画质，耗时 870–933 ms，收敛 P50/P95 为 904/933 ms，变异系数 2.3%。十轮中 4 轮综合通过，5 轮输入到提交超限，3 轮后台单步超限，部分轮次同时触发两项。返回全球、再次近景的收敛 P95 分别为 171、263 ms，两处均 8/10 综合通过。三个落点都还有交互指标的运行间波动。[十轮逐项判定](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-candidate-ten-v7.json) · [原始账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
+北京滚轮地形组合候选 `c0d88905…` 已完成两轮预热及十轮有效 Worker 冷缓存测量。首次近景十轮均达到目标画质，耗时 870–933 ms，收敛 P50/P95 为 904/933 ms，变异系数 2.3%。十轮中 4 轮综合通过，5 轮输入到提交超限，3 轮后台单步超限，部分轮次同时触发两项。返回全球、再次近景的收敛 P95 分别为 171、263 ms，两处均 8/10 综合通过。三个落点都还有交互指标的运行间波动。[同批两包十轮逐项判定](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-terrain-worker-cold-paired-v7.json) · [原始账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
+
+同批交替测试的发布包 `fd6f2810…` 首次近景满收敛 P95 为 1,055 ms，十轮全部超过 1 s；同组候选缩短 122 ms。返回全球时，发布包和候选的综合通过从 0/10 提高到 8/10。再次近景时，两包 P95 从 276 降至 263 ms，但综合通过从 9/10 降至 8/10，候选新增一次输入超限。
 
 这十次首次近景共收到 630 个可信滚轮事件。其中 141 个输入到绘制提交超过 16.7 ms，70 个在主线程监听器收到时就已超时；另 71 个在投递时仍有时间预算。第 7 号试验的 63 个事件全部超时，其中 46 个投递时已超时。十轮按相同物理位移分别保留各阶段的观测相位，供拆分浏览器投递和 SDK 帧内耗时。[十轮相位与输入延迟](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-terrain-observed-phase.json)
 
