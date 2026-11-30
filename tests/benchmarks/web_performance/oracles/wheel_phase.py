@@ -11,6 +11,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analyze import metrics
 
 PERIOD = 1000 / 60
+INPUT_BUDGET_MS = 16.7
+
+
+def deadline_stages(events, draws):
+    counts = dict(onTime=0, lateAtDelivery=0, lateBeforeDraw=0, lateDuringDraw=0,
+                  unmatchedLateSubmission=0, missingSubmission=0)
+    dispatch, wait, render = [], [], []
+    for event in events:
+        arrival, end = event['arrival'], event.get('submitted')
+        dispatch.append(arrival - event['time'])
+        if end is None:
+            counts['missingSubmission'] += 1
+            continue
+        # Several inputs can be applied in one draw. Join on the actual
+        # submission timestamp as well as the enclosing animation frame.
+        begin = draws.get((event.get('submittedFrame'), end))
+        if begin is not None:
+            wait.append(begin - arrival)
+            render.append(end - begin)
+        deadline = event['time'] + INPUT_BUDGET_MS
+        if end <= deadline:
+            stage = 'onTime'
+        elif arrival > deadline:
+            stage = 'lateAtDelivery'
+        elif begin is None:
+            stage = 'unmatchedLateSubmission'
+        elif begin > deadline:
+            stage = 'lateBeforeDraw'
+        else:
+            stage = 'lateDuringDraw'
+        counts[stage] += 1
+    return {'counts': counts, 'inputToDeliveryMs': metrics(dispatch),
+            'deliveryToDrawBeginMs': metrics(wait), 'drawDurationPerInputMs': metrics(render)}
 
 
 def phase_report(folder):
@@ -23,6 +56,9 @@ def phase_report(folder):
     if not frames or any(b <= a for a, b in zip(frames, frames[1:])):
         raise ValueError(f'Invalid animation frame timestamps at {folder}')
     phases = defaultdict(list)
+    draws = defaultdict(dict)
+    for frame in measurement['frames']:
+        draws[frame['phase']][frame['frameNumber'], frame['end']] = frame['begin']
     for event in measurement['inputs']:
         if event['phase'].startswith('measure-') and event['trusted']:
             phases[event['phase']].append(event)
@@ -48,6 +84,7 @@ def phase_report(folder):
         x = sum(map(math.cos, angles))
         y = sum(map(math.sin, angles))
         result[name] = {
+            'deadlineStages': deadline_stages(events, draws[name]),
             'trustedEvents': len(events), 'unbracketed': gaps, 'normalizedOffsetMs': metrics(offsets),
             'circularMeanMs': (math.atan2(y, x) % (2 * math.pi)) * PERIOD / (2 * math.pi)
                               if math.hypot(x, y) > 1e-10 else None,

@@ -465,6 +465,10 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 独立的全屏滚轮候选 `44e40c18…` 通过七项产品回归，包括两种北京滚轮图源、独立接入、Worker、Direct、WebGL 1 和平面视图。回放服务和受测进程均已退出。同包地形首次近景在 952 ms 满收敛，输入 P95 为 12.2 ms，最长后台单步仍为 7.8 ms，超过 2.5 ms 门槛。[七项产品回归](../viewer_verify_output/web-product-2pktr8kf/report.json) · [地形分项](../viewer_verify_output/performance-W1X-T-jsrlidg_/measurements.json)
 
+候选 `f0689e98…` 按正在显示的渐变结束时间，等末次绘制的 GPU 栅栏后再校验上传。一次无插桩天地图冷缓存回放中，北京首次近景在 335 ms 出现细节、599 ms 满收敛，最长后台单步 1.8 ms，输入 P95 仍为 21.1 ms。返回全球在 243 ms 满收敛且当轮通过，再次近景在 294 ms 满收敛但出现 3.2 ms 的后台单步。三处均通过几何和颜色参考，缺失像素为零。此前只等 32 ms 的另一候选在独立单轮首次近景为 549 ms 满收敛、最长后台单步 12.2 ms。本次单轮支持继续对照两种等待策略，十轮稳定性仍待验证。[新策略分项](../viewer_verify_output/performance-W1X-I-37yau2z3/measurements.json) · [画质参考](../viewer_verify_output/performance-W1X-I-37yau2z3/reference.json) · [此前策略](../viewer_verify_output/performance-W1X-I-ruxrftcq/measurements.json)
+
+同一全屏包 `be55be9e…` 的原生输入对照固定注入相位为 2 ms。首次北京近景实际相位分别为 0.6 ms（拦截滚轮默认行为）和 0.9 ms（被动监听）。拦截组 63 个事件全部超过 16.7 ms，其中 56 个在浏览器投递时已超限。被动组有 57/62 个按时提交，5 个超时分别发生在投递前 2 个、投递后至绘制开始 1 个、绘制中 2 个；该组首次近景的输入 P95 为 19.1 ms。两组返回全球的 P95 分别为 18.2、7.7 ms。这里按每个事件关联同一绘制提交，保留浏览器合并的滚轮位移。固定相位数据仅用于诊断。[可信输入分段和相位](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-controlled-deadline-stages.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
