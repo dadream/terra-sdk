@@ -26,6 +26,14 @@
 
 同一北京轨迹的地形独立 Worker 热缓存也完成了每包十轮。发布包 `fd6f2810…` 的首次近景、返回全球、再次近景满收敛 P95 为 257、210、250 ms；各项综合通过为 6/10、0/10、5/10。回到全球有九轮后台单步超过 2.5 ms。较早的 `aff3a794…` 分别为 264、206、253 ms，综合通过 7/10、9/10、8/10。两包六个终点配置均 10/10 达到地形画质目标。[两包热缓存地形统计](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-terrain-worker-warm-paired-v7.json)
 
+### 同一候选的北京地形与影像
+
+同一发行包 `6501d008…` 在相同北京滚轮路线、Worker 冷缓存下分别测了一轮。首次近景地形 934 ms 满收敛，单步最长 0.9 ms，输入到提交 P95 为 21.6 ms。天地图影像 295 ms 出细节、557 ms 满收敛，输入 P95 为 10.5 ms，单步最长 14.9 ms。两组终点均达到各自画质，首次近景各有一项超标。影像返回全球时 268 ms 满收敛，输入 P95 为 19.0 ms；再次近景 287 ms 满收敛，该段综合通过。[地形时间线](../viewer_verify_output/performance-W1X-T-b_8jnr7c/measurements.json) · [影像时间线](../viewer_verify_output/performance-W1X-I-vhlo95zg/measurements.json)
+
+调整纹理渐变期间 GL 错误校验的候选 `fdc7ce7` 在首次近景 300 ms 出细节、558 ms 满收敛，单步最长 5.5 ms，仍超出 2.5 ms。另一项独立实验在全屏页面使用被动滚轮监听，固定输入相位后，首次近景、返回全球、再次近景的输入到提交 P95 为 16.6、6.7、9.5 ms。首次近景的主线程帧耗时与后台单步仍超限。页面没有意外滚动或缩放，184 个可信事件中有 183 个可追踪到浏览器呈现。该试验的输入相位、样本数及计时插桩限制了结论，保留原发布包做对照。[渐变校验无插桩回放](../viewer_verify_output/performance-W1X-I-vkmvt5b5/measurements.json) · [滚轮输入与呈现](../viewer_verify_output/wheel-policy-3bi_v1xf/report.json) · [输入实验时间线](../viewer_verify_output/performance-W1X-I-ufirn_sx/measurements.json)
+
+Blue Marble 的另一轮独立验证在首次和再次北京近景分别用 393、394 ms 达到源上限 L7；返回全球用 363 ms 满足目标精度。三个终点的输入到提交 P95 分别为 13.8、15.5、13.9 ms，后台单步最大 1.7 ms。北京近景的源上限时间单列，不计入天地图的 1.25 px 验收。[Blue Marble 真实滚轮回放](../viewer_verify_output/performance-W1X-I-p6106s28/measurements.json)
+
 ## 已部署版本的真实图源复验
 
 在本机产品页用实际数据上游，从全球视图对北京连续滚轮缩放至约 17 km。记录从停手到观察到当前视图的细节，以及额外深度绘制核对中心 40 × 40 像素的完成时间。每种图源、每个版本各一次。[快照修复包](../viewer_verify_output/web-deployment-5u1j4t7e/report.json) · [桌面缓存包](../viewer_verify_output/web-deployment-6k8p0xgm/report.json) · [当前部署](../viewer_verify_output/web-deployment-kbtagt_h/report.json)
