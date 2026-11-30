@@ -515,6 +515,12 @@ V23 地形 Worker 冷缓存两包均已完成两轮预热加十轮测量。发�
 
 同一固定纹理存储包 `4276f9b8…` 的 Blue Marble 跨洲 Worker 冷缓存测试分别在抵达巴黎后 250 ms、返回北京后 237 ms 达到并保持实际图源上限，两处最长后台单步为 1.7 / 1.2 ms。北京滚轮首次和再次近景达到 L7 分别用 293 / 278 ms；返回全球在 284 ms 满足 1.25 px，但返回的输入延迟和再次近景的后台单步各有一项超限。[跨洲独立结果](../viewer_verify_output/performance-W2-I-dz4y55et/measurements.json) · [北京独立结果](../viewer_verify_output/performance-W1X-I-mqkasli3/measurements.json)
 
+同包的 Blue Marble 斜视反向也已完成一次。首次细节 39 ms、到达源上限 272 ms，终点 899,149 个地形像素均采样 L7。最长后台单步 3.5 ms，超出 2.5 ms 门槛。[斜视上限及完整计时](../viewer_verify_output/performance-W3-I-79qekuk2/measurements.json)
+
+对 `c0d88905…` 的十轮地形原生输入，进一步按轮比较 16.7 ms 截止时间。首次近景有五轮的提交 P95 超限，其中三轮到页面记录监听器取样时 P95 已超限。返回全球与再次近景各有两轮提交超限，四轮在记录监听器取样时均已超限。记录点位于事件捕获回调内读取画布边界后；从这一时间点开始压缩 SDK 绘制成本，只能覆盖部分超限轮次。[每轮可信输入的取样及提交 P95](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-input-time-remaining-at-recorder.json)
+
+候选 `830db05` 对连续地块仅上传发生变化的采样矩形和渐变权重。与固定纹理存储包在同一真实 GPU 上逐帧重画，渐变前的四维矩形数组上传由 758 次降至 577 次，渐变中和渐变后均由 1,152 次降至 862 次。每个画面核对 968,960 个像素，三次与原渲染器的差异均为零。过渡中的画面与其强制不透明对照相差 98,761 个像素，确实测到了可见渐变。该实验的实机计时另行记录。[三帧逐像素及 GL 调用对照](../viewer_verify_output/quad-uniform-pixels-t3w4mtco/report.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
