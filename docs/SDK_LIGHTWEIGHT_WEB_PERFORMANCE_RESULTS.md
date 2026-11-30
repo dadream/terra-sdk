@@ -165,6 +165,8 @@ V9 离线复验在两个落点均恢复了目标地形，但中途有 26 个新�
 
 实验提交 `b2558dd` 按缺口回收空闲 GPU 条目，等待物理退役后才使用返回的配额，每次等待期间检查相机、图源和上下文。永久根和当前画面的引用继续固定。此包的一次独立运行在 654 ms 达到 1.25 px，见证像素显示了真实子片；全屏父子替换对照在标记范围外还有 5 个像素变化，该回执计为失败。[候选原始记录](../viewer_verify_output/performance-W3-I-v3ilf77x/measurements.json)
 
+同一回收候选的标准冷缓存回放取得全部输入并通过颜色、相机和拓扑核对。首次细节 702 ms，满收敛 719 ms，主线程帧工作 P95 为 1.9 ms，最长后台操作 2.5 ms，受管内存保守上界 378.23 MiB。这轮只剩首次细节超过冷缓存 500 ms 门槛。[标准计时](../viewer_verify_output/performance-W3-I-3oq0yw2s/measurements.json) · [独立参考](../viewer_verify_output/performance-W3-I-3oq0yw2s/reference.json)
+
 ## 北京—巴黎往返地形
 
 将已采集的 15,999 个真实响应封存为 V18。先前触发采集中断的地形地址在有界复查中返回了服务定义的 `404 patch_not_found`，已按原状态及原始响应保存。采集结束后本机服务仍运行，上游连接为零。V18 覆盖本次回放的全部请求，其他中途姿态仍需逐轮核查。[输入清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-targeted-v18-partial.inventory.json)
@@ -179,6 +181,18 @@ V9 离线复验在两个落点均恢复了目标地形，但中途有 26 个新�
 ## 北京地形顶点准备对照
 
 从首次近景的 576 个真实片段恢复出地形顶点，单独测试精确落在三角形第三个顶点时直接拷贝位置和法线的路径。六轮交替运行中，原版本用 114.1–116.5 ms，候选用 104.5–108.0 ms，两者的 20,376,576 B GPU 输入均与冻结网格逐字节匹配。相同候选的 Worker 原生滚轮硬件回放则用 1,110 ms 才达到首次近景目标，全球及再次近景为 208、247 ms。三段的视图、拓扑和覆盖匹配，第一次仍超过 1,000 ms，暂保留为独立实验。[内核测量](../viewer_verify_output/web-perf-baseline.5zOtpV/w1x-third-corner-kernel.json) · [硬件回放](../viewer_verify_output/performance-W1X-T-zqaq_sbd/measurements.json) · [参考核对](../viewer_verify_output/performance-W1X-T-zqaq_sbd/reference.json)
+
+### 滚轮停止后的重复选片
+
+候选 `4e8faf8` 在输入结束时检查最后一次预览是否已经交给选择器。若仍有新预览待处理，立即安排选择；若当前版本已在细化，保留已启动的地形和影像任务。受限或失败的视图可重新发起选择。真实原生滚轮的首次北京近景在相机版本 16、地形修订 4363 上完成全部影像提交。三个终点各五处参考色全部匹配。[I 组逐帧证据](../viewer_verify_output/performance-W1X-I-ww3c230t/measurements.json) · [颜色核对](../viewer_verify_output/performance-W1X-I-ww3c230t/reference.json)
+
+| 同一候选，Worker 冷缓存，各一次 | 首次北京近景 | 返回全球 | 再次北京近景 |
+| --- | ---: | ---: | ---: |
+| I 组首批细节 | 282 ms | 251 ms | 264 ms |
+| I 组满收敛 | 562 ms | 264 ms | 281 ms |
+| T 组满收敛 | 1,052 ms | 130 ms | 186 ms |
+
+I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1 ms。T 组首次近景仍超 1 s，再次近景仍有输入延迟超限。在同一输入上继续检验 GPU 上传验证和初次地形准备的开销。[T 组逐帧证据](../viewer_verify_output/performance-W1X-T-y6qosm3m/measurements.json)
 
 ## 放行条件
 
