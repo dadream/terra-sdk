@@ -35,6 +35,16 @@
 - 地形 GPU 回收通知先于上传通知时，旧包能在实际浏览器里遗留 1 条已无 GL 句柄和引用的资源记录，销毁超时。已增加该顺序的确定性回归。修复包在北京原生滚轮采集后受管 CPU、GPU、在途请求均为零。WebGL1/2 基础渲染通过 76 项。[竞态回归](../tests/js/frame_surface_pipeline_test.js) · [硬件渲染复核](../viewer_verify_output/web-perf-baseline.5zOtpV/draw-hardware/report.json)
 - 北京至巴黎、返航两段地形参考录制分别用 2.07 s、1.69 s 达标，截图与地形掩码均已保存。[跨洲地形参考](../viewer_verify_output/performance-W2-T-66pnml5v/measurements.json)
 
+## 固定画质的独立核对
+
+从 T 组保存的 GPU 顶点、UV、索引和相机出发，对每个三角形做背面剔除、齐次裁剪及方向相关的投影误差计算。下表是离线选片与常驻字节估算；运行时选择、渐变重叠和在途资源另行计量。[核对程序](../tests/benchmarks/web_performance/oracles/texture_density.js)
+
+| 冻结终点 | 目标选片（含两张根图） | 固定锚点能达到的结果 |
+| --- | --- | --- |
+| 北京滚轮近景，Blue Marble | 3 张，纹理 1,048,572 B | 1,552 个象限达到图源上限，剩余误差上界 38.82 px。该尺度下继续放大同一张源图符合数据特性。[核对结果](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-triangles-blue-marble.json) |
+| 同一滚轮终点，天地图 | 26 张，纹理 9,087,624 B | 上界 1.213 px，图源与地形锚点均能支持本次目标。可分别优化实际请求、绘制耗时。[核对结果](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-triangles-tianditu-img-c.json) |
+| 北京反向后斜视，天地图 | 367 张，几何与纹理共 174,341,796 B，桌面 GPU 资产池为 176,160,768 B | 仍有 3 个象限受地形锚点深度约束，上界 1.346 px。可单独验证这些象限是否在最终画面写入像素，再决定是否细分局部锚点。[核对结果](../viewer_verify_output/web-perf-baseline.5zOtpV/b2-triangle-reference.json) |
+
 ## 放行条件
 
 当前已确认两图源均能替换根纹理，并复现了精细纹理整批准入失败。保留现有工作站服务作为功能对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
