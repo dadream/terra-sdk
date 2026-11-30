@@ -8,7 +8,7 @@
 
 - **功能基线可用。** 本机 18766 的产品页在北京缩放后实际显示了 Blue Marble L7 和天地图 L10 纹理，两个图源的近景中心各核对 1,600 个像素。[部署回执](../viewer_verify_output/web-deployment-kbtagt_h/report.json)
 - **北京滚轮已有可重复的地形对照。** 当前发布包首次近景十轮收敛 P50 为 1,045 ms，P95 为 1,075 ms，0/10 同时达到所有要求。隔离组合包一次实测将地形降至 912 ms；同包影像 303 ms 首次出细节、550 ms 满收敛，输入 P95 和最长单步仍超限。[十轮地形汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-terrain-paired-v7.json) · [组合包影像](../viewer_verify_output/performance-W1X-I-8rccnj3n/measurements.json)
-- **跨洲飞行有一项可冻结的基线。** 发布包在 Worker 冷缓存下连续十轮北京→巴黎→北京，地形两个落点均 10/10 通过，满收敛 P95 为 982/685 ms。斜视影像候选最新一次 Worker 冷缓存到达后 39 ms 出细节、484 ms 满收敛；Direct 热缓存 40/569 ms，最长后台单步 2.8 ms，仍高出预算 0.3 ms。[跨洲十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json) · [影像冷缓存](../viewer_verify_output/performance-W3-I-z6xmvkqb/measurements.json) · [影像热缓存](../viewer_verify_output/performance-W3-I-7ytppzr9/measurements.json)
+- **跨洲飞行有一项可冻结的基线。** 发布包在 Worker 冷缓存下连续十轮北京→巴黎→北京，地形两个落点均 10/10 通过，满收敛 P95 为 982/685 ms。斜视天地图影像候选 `57f3482` 的 Worker 冷缓存单轮在 42 ms 出细节、472 ms 满收敛，Direct 热缓存单轮为 40/578 ms，两轮均通过画质和后台单步检查。该候选还在做重复测量。[跨洲十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json) · [影像冷缓存](../viewer_verify_output/performance-W3-I-8qwpv3x7/measurements.json) · [影像热缓存](../viewer_verify_output/performance-W3-I-g06oz4el/measurements.json)
 - **联合性能暂缓放行。** 天地图斜视反向的十轮冷缓存影像回放中，发布包达到 1.25 px 为 0/10，早期反馈候选为 6/10，两包综合通过均为 0/10。另一个组合包单次飞行到达巴黎、北京后，地形用 836/618 ms、影像用 607/555 ms 满收敛。继续验收各路线的分项稳定性和 16.7 ms 输入门槛。[斜视十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json) · [跨洲两组绘制间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
 
 北京滚轮地形组合候选 `c0d88905…` 的前四轮有效 Worker 冷缓存回放，首次近景分别为 870、911、904、928 ms，四轮均达到画质与收敛要求。第四轮后台单步 6.5 ms，综合通过为 3/4。全球回程有一轮输入到提交 P95 为 19.2 ms，二次近景四轮均通过。实测规模仍低于每格十轮。[逐轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
@@ -349,6 +349,8 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 另一实验 `57f3482` 按相机更新预计算视锥平面和焦距，在同一视角的各象限复用。对北京滚轮、跨洲飞行、斜视反向六个冻结终点，从真实网格和三种 UV 比例算出的 48,336 个误差上界全部与原值严格相等。Node 中只计整幅可见网格的这部分投影，六个终点的中位耗时下降到原来的约 57%–72%；斜视为 0.277→0.200 ms。天地图斜视无插桩 Worker 冷缓存首次细节/满收敛为 42/472 ms、最长后台单步 2.3 ms，Direct 热缓存为 40/578 ms、2.5 ms。两次的参考颜色、覆盖、250 ms 稳定期和当轮各项门槛均通过。Direct 热缓存已开始与原候选配对重复十轮。[六终点数值与 CPU 耗时](../viewer_verify_output/web-perf-baseline.5zOtpV/prepared-projection-cpu-results.json) · [Worker 冷缓存](../viewer_verify_output/performance-W3-I-8qwpv3x7/measurements.json) · [Direct 热缓存](../viewer_verify_output/performance-W3-I-g06oz4el/measurements.json)
 
 帧间隔汇总现在同时检查 W3 的整条航向序列。在此前的十轮对照中，发布包和早期反馈候选各十轮都按序提交了全部 249 个航向。最长相邻提交间隔分别是 49.2 和 41.7 ms。这条 8 s 轨迹按约 32 ms 的间隔给出新航向，期间可有动画回调沿用相同相机。报告分别统计提交间隔和遗漏的目标航向。[十轮帧间隔与航向核对](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-flight-pacing-v17.json)
+
+另一候选 `2f7169a` 协调纹理上传后的错误检查和可见性反馈，等待 GPU 栅栏后再做校验。北京首次滚轮近景一次为 203 ms 出细节、667 ms 满收敛，但最长后台单步仍为 12.7 ms，输入到提交 P95 为 20.9 ms。返回全球各项通过，再次近景时单步 3.0 ms。斜视 Worker 冷缓存一次为 38/500 ms、最长单步 2.9 ms，Direct 热缓存一次为 40/469 ms、3.3 ms。该改动单独使用未解决后台耗时长尾，继续保留工作站功能基线。[北京滚轮](../viewer_verify_output/performance-W1X-I-oxl5wxia/measurements.json) · [斜视冷缓存](../viewer_verify_output/performance-W3-I-y428j7q7/measurements.json) · [斜视热缓存](../viewer_verify_output/performance-W3-I-lcm5pco3/measurements.json)
 
 ## 跨洲地形的十轮发布包基线
 
