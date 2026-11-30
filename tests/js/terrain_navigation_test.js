@@ -60,6 +60,26 @@ async function main() {
     assert(replacement[0].isRoot && replacement.some(row=>!row.isRoot))
     assert(replacement.every(row=>row.version===navigation.version),'Restored a stale projected cut')
     assert.strictEqual(navigation.phase,'settled')
+    // A wheel event can supersede a cut after the renderer acquires its
+    // ground reference and before navigation finishes publishing that cut.
+    let visible = null, superseded = false
+    const publish = navigation.publish
+    navigation.publish = async (capture, root, work, version, error) => {
+      await publish(capture, root, work, version, error)
+      if (root) return
+      const previous = visible
+      visible = capture.retain()
+      if (previous) previous.release()
+      if (!superseded) {
+        superseded = true
+        navigation.setView(camera, reference.cuts[2].threshold)
+      }
+    }
+    try {
+      navigation.setView(camera, reference.cuts[2].threshold)
+      assert.strictEqual(await navigation.whenIdle(), 'settled')
+      assert(superseded && visible && navigation.displayVersion === navigation.version)
+    } finally { if (visible) visible.release() }
     assert.strictEqual(data.network.requests, 0)
   } finally {
     await navigation.destroy(); await pipeline.destroy(); await data.close()

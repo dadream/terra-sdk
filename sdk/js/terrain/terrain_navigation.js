@@ -209,6 +209,13 @@ class TerrainNavigation {
         const result = await this.exchange(work, {...request, advance: false, discover: false, capture: true})
         const capture = result.capture
         if (!capture && result.captureLimited && result.stats.captures >= 3) {
+          // A superseded publication can already be on screen while navigation
+          // still owns its predecessor. The renderer owns its own reference.
+          if (this.display && this.displayVersion !== version) {
+            this.display.release()
+            this.display = null
+            continue
+          }
           if (serial !== this.releaseSerial) continue
           this.waitingForCapture = true; this.state('waiting-capture'); return false
         }
