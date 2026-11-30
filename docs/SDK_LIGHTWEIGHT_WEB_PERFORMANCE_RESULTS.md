@@ -169,6 +169,8 @@ V9 离线复验在两个落点均恢复了目标地形，但中途有 26 个新�
 
 同一回收候选的标准冷缓存回放取得全部输入并通过颜色、相机和拓扑核对。首次细节 702 ms，满收敛 719 ms，主线程帧工作 P95 为 1.9 ms，最长后台操作 2.5 ms，受管内存保守上界 378.23 MiB。这轮只剩首次细节超过冷缓存 500 ms 门槛。[标准计时](../viewer_verify_output/performance-W3-I-3oq0yw2s/measurements.json) · [独立参考](../viewer_verify_output/performance-W3-I-3oq0yw2s/reference.json)
 
+候选 `f2e897c` 将中心瓦片先提交上屏，再在同一地形上测量精细需求。一次标准 Worker 冷缓存回放在 333 ms 显示首批细节，630 ms 满收敛，稳定 250 ms，误差 1.25 px。五处参考颜色、视图、拓扑和覆盖均匹配，内存保守上界 369.90 MiB。该轮主线程帧 P95 为 1.6 ms，无超过 50 ms 的长任务；最长后台原子操作 4.5 ms，仍超过 2.5 ms。与先做精细测量的候选各测一次，先积累重复样本，再判断波动与收益。[中心优先回放](../viewer_verify_output/performance-W3-I-tlw680o4/measurements.json) · [画质参考](../viewer_verify_output/performance-W3-I-tlw680o4/reference.json)
+
 ## 北京—巴黎往返地形
 
 将已采集的 15,999 个真实响应封存为 V18。先前触发采集中断的地形地址在有界复查中返回了服务定义的 `404 patch_not_found`，已按原状态及原始响应保存。采集结束后本机服务仍运行，上游连接为零。V18 覆盖本次回放的全部请求，其他中途姿态仍需逐轮核查。[输入清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-targeted-v18-partial.inventory.json)
