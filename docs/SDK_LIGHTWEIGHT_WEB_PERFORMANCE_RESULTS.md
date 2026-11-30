@@ -6,6 +6,7 @@
 
 ## 当前判断
 
+- **12 月 1 日复核。** 36 个独立组合中，地形 6/12、影像 4/24 已在至少一个包上取得两轮预热及十轮有效记录。全部终点、门槛和重复性都有通过记录的仍为跨洲地形 Worker 冷缓存一项。候选 `545bca4` 已通过高程回放和几何逐字节核对，正在做浏览器对照。影像斜视回放发现了回退到根地形时的 CPU 布局工作，须先校正分项测量。[组合清单](../viewer_verify_output/web-perf-baseline.5zOtpV/isolated-coverage-20261201.json) · [高程压力及影像分项复核](#高程压力及影像分项复核)
 - **同一合并包的六项首次复测已完成。** 天地图 Worker 冷缓存，三条路线各自分开运行地形和影像，12 个终点均在 1 s 内达到目标画质，8 个同时通过其余单轮门槛。合并包 `fec21146…` 已通过七项产品回归，仍处于候选阶段。[六项实测](#合并包六项首次复测) · [产品回执](../viewer_verify_output/web-product-1bvugizh/report.json)
 - **功能基线可用。** 本机 18766 的产品页在北京缩放后实际显示了 Blue Marble L7 和天地图 L10 纹理，两个图源的近景中心各核对 1,600 个像素。[部署回执](../viewer_verify_output/web-deployment-kbtagt_h/report.json)
 - **北京地形首次近景已经跨过 1 秒。** 同批十轮 Worker 冷缓存对照中，发布包到达目标画质的 P95 为 1,055 ms，地形并发候选为 933 ms。候选十轮均在 1 秒内达到目标画质，综合通过 4/10。[十轮对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-terrain-worker-cold-paired-v7.json)
@@ -694,6 +695,14 @@ Direct 限时包 `5b80391f…` 在一轮北京冷缓存硬件回放中，首次�
 另提交 `3a9dbf6`。完全落在一个影像象限的三角形可直接输出；跨界三角形仍逐边裁剪。用实际 Wasm 提供的八种原始 UV 布局和条带索引测试，各含 4,096 个三角形。八种布局的顶点来源、权重、UV、象限和索引均与浏览器冻结几何逐字节一致；另有 15,625 组含公共边、退化点及相邻浮点坐标的对照均相同。八轮交替测量，生成全部八种布局的 Node 耗时中位数由 25.0 ms 降至 3.8 ms。候选包 `5f039d48…` 已构建，核心 353,884 B；地形测试将另外记录布局任务实际发生在哪个阶段。影像分项的冻结路径直接借用已有布局，其后台超时须按任务独立归因。[布局对照与计时](../viewer_verify_output/web-perf-baseline.5zOtpV/contained-terrain-triangles/layouts.json) · [发行包](../viewer_verify_output/web-perf-baseline.5zOtpV/contained-terrain-triangles/release/current/manifest.json)
 
 Blue Marble 斜视影像、Direct 热缓存的 V8 跟踪捕获两次超过 2.5 ms 的后台单步。构建绘制方案耗时 2.90 ms，其中 2.84 ms 与主线程垃圾回收重叠；CPU 资源准备耗时 3.10 ms，其中 3.01 ms 与垃圾回收重叠。两处均观测到年轻代回收。计时按同一线程的事件区间合并，图像与地形参考核对通过。这一轮将调查方向缩小到对象分配，需要调用栈采样定位产生这些对象的代码。[逐步耗时与 GC 重叠](../viewer_verify_output/oblique-task-gc-bzylw5n2/report.json) · [画面参考](../viewer_verify_output/performance-W3-I-f67d8vor/reference.json)
+
+### 高程压力及影像分项复核
+
+斜视反向回放的原实现曾在高程驻留约 79.9 MiB 时触发驱逐，高程预算为 80 MiB。候选 `545bca4` 对可用 16 位偏移精确表示的不可变高程片段保存最小值与偏移，其余片段保留 32 位样本。相同的五档数值工作量下，五档均无驱逐。原来触发驱逐的三个档位，返回终点分别从 169、27、128 次推进降至 13、13、13 次。最高压力档高程峰值为 59,001,288 B（56.3 MiB）。五档均恢复相同的 2,097 个地形片段；另对终点所有 1,333 个可见片段核对高程范围、采样间距和 47,800,688 B 顶点与法线数据，结果与浏览器参考逐字节相同。[原实现分档数据](../viewer_verify_output/web-perf-baseline.5zOtpV/orbit-record-pressure/summary.json) · [最高压力档](../viewer_verify_output/web-perf-baseline.5zOtpV/orbit-storage-pressure/offsets-final-20.json) · [最终几何核对](../viewer_verify_output/web-perf-baseline.5zOtpV/lossless-height-offsets/rendered-geometry-final.json)
+
+最终候选包 `a94d9771…` 的 Native 和 Wasm 合约摘要一致，23 项原生地形相关测试全部通过。另通过实际 Wasm 的 Direct、Worker 以及地形导航回归。在相同 JavaScript、冻结地形和浏览器条件下，对照原 Wasm 测量反向斜视的收敛时间、输入延迟和轮间波动。[原生回归](../viewer_verify_output/web-perf-baseline.5zOtpV/lossless-height-offsets/native-final.log) · [发行包](../viewer_verify_output/web-perf-baseline.5zOtpV/lossless-height-offsets/release/current/manifest.json) · [十轮对照配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-height-offsets-oblique-terrain-cold/matrix.json)
+
+Blue Marble 斜视影像 Direct 热缓存的带采样回放中，几何 GPU 上传计数为零，但有四次成功发布回退到了根地形。测试夹具在回退时把原生根地形交给普通布局生成路径。测量阶段 V8 堆分配采样估算约 7.13 GB 的累计分配发生在象限网格遍历，占采样字节约 98%；该数值计入已回收对象。现有上传计数无法发现这些 CPU 工作。需将根地形也固定为已记录的几何，核实原生布局生成次数为零，再复测受影响的影像组合。本机产品入口另有独立的画面比对记录。[回放选择和上传计数](../viewer_verify_output/performance-W3-I-i6zw5gtc/measurements.json) · [堆采样](../viewer_verify_output/oblique-heap-samples-vyb9l7pa/report.json)
 
 ## 放行条件
 
