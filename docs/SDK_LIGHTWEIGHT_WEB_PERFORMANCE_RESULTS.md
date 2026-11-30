@@ -6,6 +6,7 @@
 
 ## 当前判断
 
+- **12 月 1 日完整主线程复核。** 交互帧共用后台预算的候选通过七项 Web 产品回归。冷缓存跨洲地形一轮去、返程主线程 P95 为 11.22、11.34 ms，目标为 8 ms；首次全面计时矩阵已完成修正版对照包的第一个有效预热。斜视修订在两种图源各五个相同眼点均能保留细节，已与飞行回收修订打成同一 Web 包。独立组合仍为 0/36 完成验收。[新包、控制条件与原始证据](#单帧后台预算与两种图源的转向结果)
 - **12 月 1 日 05:11 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。旧矩阵的 36 个独立组合中，11 个各保留一轮正式样本，25 个未开始；完成十轮并通过完整门槛的组合为 0/36。11 项旧矩阵调度已在子用例等待硬件锁、没有活动浏览器时结束，账本保留。按原帧回调计时口径，有 3 个组合首轮各阶段均通过，8 个至少一个阶段超限。完整主线程占用尚待复测。北京地形 Worker 冷缓存首次放大的输入 P95 为 20.7 ms，跨洲地形 Worker 冷缓存返回北京的收敛时间为 1,033.3 ms；七个已有正式数据的斜视组合中，六个因后台单步 3.2–4.5 ms 超限，Blue Marble Direct 热缓存以 1.4 ms 通过该轮。地形和影像分项通过后再启动联合性能验收。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
 - **斜视影像仍有后台慢步。** 布局复用包 `5940dec7` 在 Blue Marble、Direct、热缓存下，首次专项回放的最长后台单步为 1.3 ms；交替对照的首次预热升至 8.7 ms，超过 2.5 ms 门槛。该预热提交了全部 249 次航向，均赶上下一可绘制帧，响应 P95 为 0.7 ms，38.1 ms 首见细节，263.1 ms 达到 L7 图源上限。元数据解码包 `35c31872` 也已通过七项产品回归，地形冷缓存回放的最长后台单步仍有 4.7 ms。[影像专项回放](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-layout-reuse/first-hardware.json) · [影像交替预热](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-layout-blue-oblique-direct-warm/runs.jsonl) · [地形冷缓存回放](../viewer_verify_output/performance-W3-T-k_ccrzic/measurements.json) · [解码包产品回归](../viewer_verify_output/web-product-e1sjffj1/report.json)
 - **斜视地形的缓存驱逐已在真实硬件上消除一次。** Direct 冷缓存修订包满收敛 103.9 ms，统一对照包三轮为 1,001.5–1,041.3 ms。修订包另一次带计数回放也没有驱逐。含相机调度的合并包已构建，正式稳定性仍待十轮对照。[分项结果与合并包](#斜视地形缓存修正与统一发行包)
@@ -887,7 +888,7 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 在同一 V34 输入、测试器、硬件浏览器、Worker 冷缓存条件下比较两个包。分批 GPU 回收候选 `6bcf2d05` 返京满收敛为 652.8 ms，对照 `d7e0f6e1` 为 1,003.9 ms。最后 588 个片段从送入绘制管线到提交，由约 728 ms 降至 332 ms；候选这一批启动反而晚约 47 ms。抵达巴黎的收敛分别为 767.0、752.7 ms。两包每程各 240 次不同位置提交，参考视图和拓扑一致，无缺失参考像素，资源均回收。此结果为一次同条件对照。达到 1 秒预算的重复性和完整主线程单帧预算均待验收。该修订包通过七项本地 Web 产品用例。[逐航段对照与回收](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-retirement-batches/first-terrain.json) · [七项产品回归](../viewer_verify_output/web-product-iszeg9k3/report.json)
 
-另一组使用相同 V34 输入，记录 WebGL 回收调用及其物理完成回执。对照返京最终批次回收 440 个缓冲区，提交 268 个回收批次，其中 256 个批次仅含一个缓冲区。修订包回收 442 个缓冲区，提交 28 个回收批次，单缓冲批次为零。两轮最终绘制批次耗时分别为 877.3、378.3 ms；计入收敛的无插桩时间沿用上一段。这组结果将代码修订与硬件上实际减少的回收批次数对应起来。[对照物理回执](../viewer_verify_output/flight-gpu-batches-g6evxanw/report.json) · [修订包物理回执](../viewer_verify_output/flight-gpu-batches-s0iskcmp/report.json)
+另一组使用相同 V34 输入，记录 WebGL 回收调用及其物理完成回执。复核探针代码时发现，它转发上传操作时漏传了延迟校验参数，导致这两轮提前调用 GL 校验。以下批次和时间描述该诊断路径，使用产品原有延迟校验的批次数另行复测。对照返京最终批次回收 440 个缓冲区，提交 268 个回收批次，其中 256 个批次仅含一个缓冲区。修订包回收 442 个缓冲区，提交 28 个回收批次，单缓冲批次为零。两轮最终绘制批次耗时分别为 877.3、378.3 ms；计入收敛的无插桩时间沿用上一段。无插桩收敛对照保持独立。[对照物理回执](../viewer_verify_output/flight-gpu-batches-g6evxanw/report.json) · [修订包物理回执](../viewer_verify_output/flight-gpu-batches-s0iskcmp/report.json)
 
 原矩阵的 `mainFrameMs` 来自 `frameClock.tick`，遗漏同一显示周期间由任务调度器独立执行的后台工作。在已有逐任务区间的四轮北京全屏滚轮诊断中，按实际显示帧边界截取从首次可信输入至最后一次画面提交的区间，并合并帧回调、绘制和主线程后台任务的重叠时间。对照包两轮首次拉近的 P95 分别从 2.5、3.8 ms 升至 8.5、9.5 ms，P99 为 13.2、12.6 ms，超过 Worker 的 8 / 12 ms 预算。该计算仍仅覆盖已记录的 SDK 工作。原矩阵的十轮结果可用于比较各已有指标；完整主线程验收须使用能捕获渲染主线程任务的回放，并逐帧核对。[每轮分项和合并值](../viewer_verify_output/wheel-gesture-occupancy-thqun1xg/main-work-per-frame.json) · [旧矩阵停止时的进程核对](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/frame-budget-matrix-retired.json)
 
