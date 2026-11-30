@@ -256,7 +256,7 @@ async function main() {
     throw error
   }
   const child = spawn(browser, [
-    '--headless=new',
+    ...(options['headed'] === '1' ? [] : ['--headless=new']),
     '--no-sandbox',
     '--no-first-run',
     '--disable-extensions',
@@ -267,7 +267,7 @@ async function main() {
     '--enable-unsafe-swiftshader',
     '--ignore-gpu-blocklist',
     '--use-angle=swiftshader',
-    '--run-all-compositor-stages-before-draw',
+    ...(options['headed'] === '1' ? [] : ['--run-all-compositor-stages-before-draw']),
     `--window-size=${width},${height}`,
     `--user-data-dir=${profile}`,
     `--remote-debugging-port=${port}`,
@@ -313,7 +313,7 @@ async function main() {
         await require(require('path').resolve(options['input-driver']))({
           call: (method, params) => connection.call(method, params),
           evaluate: expression => expressionValue(connection, expression, 'trusted input driver'),
-          deadline,
+          deadline, browserPid: child.pid, profile,
           onReady: options['cpu-profile-output'] ? async () => {
             await connection.call('Profiler.enable')
             await connection.call('Profiler.setSamplingInterval', {interval:1000})

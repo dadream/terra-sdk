@@ -1,0 +1,70 @@
+{
+  "id": "beijing-native-wheel-v1",
+  "viewport": {
+    "width": 1280,
+    "height": 757,
+    "devicePixelRatio": 1
+  },
+  "verticalFovRadians": 0.5235987755982988,
+  "terrainPixelError": 1.25,
+  "imageryPixelError": 1.25,
+  "view": {
+    "schema": "terra.view-state.v2",
+    "mode": "globe",
+    "target": {
+      "longitudeDegrees": 116.4074,
+      "latitudeDegrees": 39.9042,
+      "heightMeters": 6563.063011658378
+    },
+    "rangeMeters": 20292515.581252165,
+    "headingDegrees": 0,
+    "tiltDegrees": 0
+  },
+  "wheelAnchor": [
+    640,
+    378.5
+  ],
+  "motions": [
+    {
+      "kind": "wheel",
+      "hz": 60,
+      "bursts": [
+        [
+          61,
+          -120
+        ],
+        [
+          2,
+          120
+        ]
+      ],
+      "name": "beijing-near"
+    },
+    {
+      "kind": "wheel",
+      "hz": 60,
+      "bursts": [
+        [
+          59,
+          120
+        ]
+      ],
+      "name": "return-global"
+    },
+    {
+      "kind": "wheel",
+      "hz": 60,
+      "bursts": [
+        [
+          61,
+          -120
+        ],
+        [
+          2,
+          120
+        ]
+      ],
+      "name": "repeat-near"
+    }
+  ]
+}

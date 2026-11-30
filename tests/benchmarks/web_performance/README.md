@@ -1,0 +1,52 @@
+# Desktop Web performance replay
+
+Run from the lightweight worktree on the workstation. Set `WEB_SDK_BROWSER_BIN` to the hardware Chromium launcher. The harness verifies the test-output mount, release asset hashes and the SHA-256 of stored input bytes. The benchmark opens a loopback WebGL2 viewer at 1280 × 757, DPR 1. Each process owns a fresh browser profile. Warm runs first exercise the whole route in the same viewer and return to the initial camera.
+
+## Acquire and freeze
+
+Choose a new directory on the mounted volume. Capture uses the data routes on the workstation's existing port 18766. A fetch error fails the acquisition and never becomes frozen terrain NoData. Recording directories, raw provider imagery and SQLite databases remain on the local test volume.
+
+```bash
+mountpoint -q viewer_verify_output
+bench=$(mktemp -d "$PWD/viewer_verify_output/web-performance.XXXXXX")
+for route in W1 W2 W3; do
+  for source in blue-marble tianditu-img-c; do
+    python3 -B tests/benchmarks/web_performance/run.py --acquire \
+      --inputs "$bench/capture.db" --route "$route" --source "$source" --execution worker --group J
+    python3 -B tests/benchmarks/web_performance/run.py --acquire \
+      --inputs "$bench/capture.db" --route "$route" --source "$source" --execution worker --group T \
+      --record-geometry --geometry-dir "$bench/geometry-$route-$source"
+  done
+done
+python3 -B tests/benchmarks/web_performance/freeze.py "$bench/capture.db" "$bench/replay.db"
+```
+
+T preserves the original source's native anchor-depth demand and GPU pool limits. It uses two permanent 256-pixel solid roots. Geometry recording is an untimed preparation pass; it reads the actual WebGL vertex buffers, native anchors, source mappings, UVs, visibility flags and projection metrics. Only a completed recording without missing HTTP inputs receives a reference receipt. I loads this geometry before timing, replays stored vertex and metric bytes, and checks that native terrain request and exchange counters stay fixed. The reference records which cut each view used. Review the camera distance to the reference, terminal precision and projected-only restrictions before using a run for acceptance. During J the public SDK controls geometry, imagery and camera motion.
+
+## Measure
+
+```bash
+for group in T I J; do
+  python3 -B tests/benchmarks/web_performance/run.py --inputs "$bench/replay.db" \
+    --route W1 --source blue-marble --execution worker --cache cold --group "$group" \
+    --geometry-dir "$bench/geometry-W1-blue-marble"
+done
+```
+
+Use `--release` for a locally staged candidate. W1 dispatches trusted CDP wheel packets against an absolute 60 Hz schedule. Its odd-height canvas has a half-pixel CSS offset so the actual integer mouse coordinates fall precisely at its centre. Every listener records its delivered anchor. Controlled W1 starts with the 6,563.063 m orbit target height observed on the real route. With the zero-height starting pose, the default ground guard raised the target by different amounts depending on which wheel packets were coalesced near its 20 km activation height. Fixing the measured target pose allows equal-quality comparisons. The product-quality W1 variation and the deployed product check retain the zero-height starting pose and default guard. The C group draws directly in a wheel listener for input-latency calibration. With the workstation's owned hardware Chromium wrapper, `--group C --headed --native-wheel` drives X11 wheel notches inside the private Xvfb display. The W1X route accounts for native notch amplitude and provides the physical SDK timing case. W2 uses public arc flights to Paris and back. W3 uses the existing Beijing oblique reversal. The controlled network profile defaults to local delivery; `--rtt-ms` and `--kbps` add a per-request delay and a shared bandwidth limit during offline replay.
+
+Each printed output directory contains the route digest, release ID, CPU, GPU, browser version, response inventory, input/submit times, cuts, HTTP timings, task waits, frame metrics, screenshots and cleanup result. `run.json` and the process exit code describe harness execution. Compare the performance goals using `analyze.py RUN_DIRECTORY ... --output REPORT.json`. Check missing measurements and raw phase results alongside the summary. Source-limited close views and unsatisfied targets retain their actual error and timings.
+
+
+For release trials, supply the verified geometry directory to each group. After the timed phase, the harness renders a coverage mask using the submitted GPU buffers and checks each selected texture key against its bound handle. The reference receipt hashes masks, geometry bytes and membership. A comparison reports missing pixels and differences in the camera and topology separately from timing. A run can finish and still fail a performance or quality gate. Reuse a sealed input store for an A/B matrix. Set `--baseline`, `--candidate`, `--inputs`, `--geometry-root`, `--output` and `--browser` on `matrix.py` to retain two conditioning runs followed by ten measured runs per variant and cell.
+
+For the separate fixed B2 gate, set `LIGHTWEIGHT_TEST_RELEASE` to the staged candidate; the original package verification still checks its manifest and payload hashes.
+
+Joint stress variants use `--variant cold-flight` or `--variant reverse-flight` on W2 and `--variant switch-source` on W1. The reverse-flight variant returns to Beijing from mid-arc. `--variant product-quality` uses the viewer's default quality settings. The additional `--route taian` sample reuses the existing two logarithmic zoom ramps at the common 1280 × 757 viewport. Compare each variation independently.
+
+For a physical one-frame test, `--route W1X --native-wheel --headed` uses native 120-pixel notches, measures the delivered displacement, and reaches the same 17.08 km endpoint as W1. The driver waits for the signed bursts to arrive before settlement. With a sealed store and valid geometry receipt, add `--record-colors` to an I run to freeze the centre and four edge patches from a stable rendered reference. Later I/J trials check the reference image hash and compare the mean RGB of each 5 × 5 patch. Maximum allowed channel difference is six 8-bit levels.
+
+
+The I fixture preloads the recorded vertex, cell, index and UV buffers through the release's normal GPU admission before timing. It includes those bytes in the geometry and total GPU caps. The frozen root keeps every endpoint's visible geometry resident. Where necessary it retains complete intermediate meshes in the remaining space and uses a view-restricted cut only at its recorded pose. The result includes the funded byte count and the number of subsequent geometry preparations. A nonresident archive or any measured geometry upload fails the I isolation check. Source acquisition runs, incomplete frozen response inventories and missing reference colors are retained as diagnostics.
+
+For the optional untimed B2 tile audit, set `LIGHTWEIGHT_B2_TILE_AUDIT=1` and the documented 200-second B2 timeout. The ID framebuffer measures which submitted draw/quadrant pairs actually wrote visible pixels at both endpoints.

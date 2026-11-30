@@ -6,6 +6,35 @@ void (async()=>{
   const json=async name=>(await fetch(name)).json()
   const same=(a,b)=>a&&b&&['headingDegrees','rangeMeters','tiltDegrees'].every(k=>Math.abs(a[k]-b[k])<1e-5) &&
     Object.keys(b.target).every(k=>Math.abs(a.target[k]-b.target[k])<1e-4)
+  function auditTiles(scene) {
+    const plan=scene.pipeline.displayedCut, spec=plan.spec, visible=window.coverageMask(scene,true)
+    const candidates=new Set(), supported=new Set(), drawn=new Set()
+    const adapter=scene.adapter, {quadrantBinding}=window.tileAudit.scene
+    const captured=new Map(spec.groundCapture.draws.map(d=>[[d.level,...d.id,d.fragment,d.heightRevision].join('/'),d]))
+    let aboveTarget=0, actualMax=0
+    for(const [i,draw] of spec.draws.entries()) {
+      if(!scene.frame.visible(draw))continue
+      const fragment=captured.get(draw.positions.split('/').slice(1,7).join('/'))
+      if(!fragment)throw Error('Displayed geometry did not match its numeric capture')
+      const metric=scene.pipeline.geometryMetric(scene.source,draw.positions)
+      for(let q=0;q<4;++q) {
+        const bound=level=>quadrantBinding(adapter,fragment,q,level)
+        const unit=window.tileAudit.metric.projectedTexelBound(metric,q,fragment.origin,scene.snapshot,scene.view,{uvScale:1},adapter.source.tile_size)
+        let level=0, tile=bound(0)
+        while(unit>scene.targetPixelError*tile.uvScale && level<Math.min(fragment.anchor[0]+adapter.levelOffset+1,adapter.source.maximum_level))tile=bound(++level)
+        const key=[tile.resource.level,tile.resource.row,tile.resource.column].join('/')
+        candidates.add(key)
+        if(visible.has(i*4+q)) {
+          supported.add(key);drawn.add(draw.bindings[q].texture)
+          const error=unit/draw.bindings[q].rect[0]
+          actualMax=Math.max(actualMax,error)
+          if(error>scene.targetPixelError)++aboveTarget
+        }
+      }
+    }
+    return {totalMembers:spec.draws.length,visibleQuadrants:visible.size,desiredTiles:candidates.size,
+      visibleDesiredTiles:supported.size,visibleDrawnTiles:drawn.size,aboveTarget,actualMax}
+  }
   try {
     const {config,dataset,options}=await json('case.json'), catalogue=await json('terrain.json')
     const payload=await (await fetch('terrain.bin')).arrayBuffer()
@@ -25,13 +54,14 @@ void (async()=>{
       } : terrain.request
       report.acquisition=Boolean(options.terrainUpstream)
       report.fixture={sha256:catalogue.sha256,originalSha256:catalogue.originalSha256||catalogue.sha256,count:catalogue.count}
-      const row={execution,phases:[],blankSamples:0,coveredOnce:false};report.cases.push(row)
+      const row={execution,phases:[],diagnostics:[],blankSamples:0,coveredOnce:false};report.cases.push(row)
       let viewer
       try {
         viewer=await sdk.viewer.TerraViewer.create({mode:'globe',dataset,canvas,profile:'desktop',serviceOrigin:'https://terrain.example',
           request,wasmUrl:'terra_batch.wasm',workerUrl:execution==='worker'?'public-worker.js':null,
           initialView:config.view,viewport:config.viewport,verticalFovRadians:config.verticalFovRadians,
-          terrainPixelError:config.terrainPixelError,imageryPixelError:config.imageryPixelError})
+          terrainPixelError:config.terrainPixelError,imageryPixelError:config.imageryPixelError,
+          onDiagnostic:(phase,detail)=>row.diagnostics.push({ms:performance.now(),phase,...detail})})
         owners.push(viewer);viewer.diagnostics.reset()
         function observe() {
           const s=viewer.getStatus()
@@ -51,7 +81,7 @@ void (async()=>{
             await wait(100)
           }while(performance.now()-start<config.acceptanceMs)
           row.phases.push({name,ms:performance.now()-start,stableFromMs:from===null?null:from-start,ready:from!==null&&performance.now()-from>=config.stableMs,
-            endpoint:same(state.view,view),scene:state.scene,terrain:state.resources,profile:state.profile})
+            tileAudit:window.tileAudit?auditTiles(viewer.runtime.scene):undefined,endpoint:same(state.view,view),scene:state.scene,terrain:state.resources,profile:state.profile})
         }
         await settle('initial',config.view)
         for(const leg of window.TerraNavigationAcceptance.legs(config)) {

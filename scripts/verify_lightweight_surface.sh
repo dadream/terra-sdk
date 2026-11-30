@@ -84,7 +84,7 @@ if (caseName === 'full_navigation') {
 }
 if (caseName === 'viewer' || caseName === 'b2') {
   const {verifyRelease} = require(path.join(root,'scripts/stage_lightweight_sdk'))
-  const release = path.join(root,'viewer_verify_output/lightweight_batch/verified-release')
+  const release = process.env.LIGHTWEIGHT_TEST_RELEASE || path.join(root,'viewer_verify_output/lightweight_batch/verified-release')
   const releaseManifest = verifyRelease(release)
   const planarFixture = path.join(root,'testdata/miniprogram/golden')
   for (const record of ['planar_root_record.bin','planar_root_detail_record.bin'])
@@ -138,6 +138,13 @@ if (caseName === 'b2') {
     fs.writeFileSync(path.join(output,'terrain.bin'),binary);fs.writeFileSync(path.join(output,'terrain.json'),JSON.stringify(table))
   }
   fixtureScripts='<script src="terrain.js"></script><script src="acceptance.js"></script>'
+  if (process.env.LIGHTWEIGHT_B2_TILE_AUDIT === '1') {
+    fs.copyFileSync(path.join(root,'tests/benchmarks/web_performance/coverage.js'),path.join(output,'coverage.js'))
+    const code=browserBundle(root,{metric:'sdk/js/terrain/imagery_error.js',scene:'sdk/js/terrain/terrain_scene.js'})
+    fs.writeFileSync(path.join(output,'audit.js'), '(()=>{const sdk=self.TerraWebSdk;'+code+
+      ';self.tileAudit=self.TerraWebSdk;self.TerraWebSdk=sdk})()')
+    fixtureScripts+='<script src="coverage.js"></script><script src="audit.js"></script>'
+  }
 }
 fs.copyFileSync(path.join(root, 'tests/web_sdk/lightweight_' + caseName + '_test.js'), path.join(output, 'test.js'))
 fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><title>Lightweight surface evidence</title><pre id="report"></pre><script src="sdk.js"></script>' + fixtureScripts + '<script src="test.js"></script>')

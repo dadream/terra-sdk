@@ -1,0 +1,127 @@
+"""Summarize every supplied run, including failures and absent measurements."""
+import argparse
+import json
+import math
+from pathlib import Path
+from statistics import mean, stdev
+
+
+def percentile(values, fraction):
+    return sorted(values)[math.ceil(len(values)*fraction)-1] if values else None
+
+
+def metrics(values):
+    return dict(count=len(values), p50=percentile(values,.5), p95=percentile(values,.95),
+                p99=percentile(values,.99), maximum=max(values,default=None))
+
+
+def analyze(folder):
+    run=json.loads((folder/'run.json').read_text())
+    data=json.loads((folder/'measurements.json').read_text())
+    reference=json.loads((folder/'reference.json').read_text()) if (folder/'reference.json').is_file() else {}
+    rows=[]
+    names=[m.get('name','reverse-'+str(i)) for i,m in enumerate(run['trace'].get('motions') or [run['trace']['motion']])]
+    for name in names:
+        label='measure-'+name
+        phase=next((p for p in data.get('phases',[]) if p['name']==label),None)
+        if not phase:
+            rows.append({'name':name,'status':'missing','reason':data.get('error')})
+            continue
+        inputs=[i for i in data['inputs'] if i['phase']==label]
+        submitted=[i for i in inputs if i.get('submitted') is not None]
+        frames=[f for f in data['frames'] if f['phase']==label]
+        origin=phase['origin']
+        cuts={c['id']:c for c in data['cuts']}
+        current=[f for f in frames if f['end']>=origin and f['desired']==cuts[f['cut']]['presented']]
+        detail_level=4 if run['route'] in ('W1','W1X') and name.endswith('near') else 1
+        details=[f['end'] for f in current if not f['fade'] and cuts[f['cut']].get('imagerySSE') is not None and
+                 any(int(z)>=detail_level for z in cuts[f['cut']]['levels'])]
+        jobs=[j for j in data['jobs'] if j['phase']==label]
+        times={m:metrics([j['end']-j['start'] for j in jobs if j['method']==m and 'end' in j])
+               for m in ('request','requestImage','stageCut')}
+        latency=metrics([i['submitted']-i['time'] for i in submitted])
+        delivery=metrics([i['arrival']-i['time'] for i in submitted])
+        app=metrics([i['submitted']-i['arrival'] for i in submitted])
+        skipped=[i['submittedFrame']-i['nextFrame'] for i in submitted if 'submittedFrame' in i]
+        final=phase['state']
+        reasons=[]
+        if not data.get('completed') or run['runnerExit'] or run['errors'] or not run['profileRemoved']: reasons.append('run incomplete')
+        if not data.get('environment',{}).get('renderer') or 'swiftshader' in data['environment']['renderer'].lower() or not data['environment']['webgl'].startswith('WebGL 2'): reasons.append('hardware missing')
+        if run['acquire'] or run.get('recordGeometry'): reasons.append('acquisition run')
+        if inputs and (len(submitted)!=len(inputs) or len(skipped)!=len(inputs) or max(skipped,default=1)>0 or
+                       latency['p95'] is None or latency['p95']>1000/60 or not all(i['trusted'] for i in inputs)):
+            reasons.append('one-frame input')
+        first=min(details)-origin if details else None
+        if run['group']=='I' and (not data.get('geometry',{}).get('resident') or data['geometry'].get('geometryPreparations')!=0):
+            reasons.append('geometry was prepared during imagery replay')
+        if run['group']=='I' and (first is None or first>(500 if run['cache']=='cold' else 250)): reasons.append('first detail')
+        cap_expected=(run['group']!='T' and run['source']=='blue-marble' and run['route'] in ('W1','W1X') and name.endswith('near'))
+        if cap_expected:
+            levels=data.get('masks',{}).get(label,{}).get('histogram',{})
+            if set(levels)!={'7'} or not final['sourceLimited'] or phase.get('limitedFromMs') is None:
+                reasons.append('source ceiling unverified')
+        elif not phase['stable'] or phase['stableFromMs'] is None or phase['stableFromMs']>(1500 if run['group']=='J' else 1000):
+            reasons.append('convergence')
+        start=min([i['time'] for i in inputs]+[f['begin'] for f in frames],default=origin)
+        long=[t for t in data['longTasks'] if t['at']<phase['finished'] and t['at']+t['ms']>start]
+        if long: reasons.append('long task')
+        d=phase['diagnostics']
+        ticks=metrics([t['ms'] for t in data.get('ticks',[]) if t['phase']==label])
+        if not ticks['count'] or ticks['p95']>(12 if run['execution']=='direct' else 8) or ticks['p99']>12:
+            reasons.append('main thread frame')
+        if d['tasks']['maximumAtomicMs']>2.5: reasons.append('atomic work')
+        if phase.get('memoryBudget')!=384*1024**2: reasons.append('working-set budget')
+        check=reference.get(label)
+        if not check: reasons.append('reference missing')
+        elif not check['sameView'] or not check['sameTopology'] or check['missingPixels']:
+            reasons.append('reference mismatch')
+        if run['group']!='T' and not (check or {}).get('pixels',{}).get('matched'):
+            reasons.append('reference colors missing or mismatched')
+        if run['route'] in ('W1','W1X'):
+            sent=[p for p in data.get('dispatch',[]) if p['name']==label]
+            anchor=run['trace'].get('wheelAnchor')
+            if not anchor or any([i.get('x'),i.get('y')]!=anchor for i in inputs): reasons.append('wheel anchor')
+            if not sent or not inputs or abs(sum(x['deltaY'] for x in sent)-sum(x['delta'] for x in inputs))>.01:
+                reasons.append('wheel displacement')
+        if run.get('variant')=='switch-source' and (data.get('wrongSource') or data.get('firstNewSourceMs') is None):
+            reasons.append('source switch')
+        if run['route']=='W2':
+            target=next(m['coordinate'] for m in run['trace']['motions'] if m['name']==name)
+            if run.get('variant')=='reverse-flight' and name==names[0]:
+                start=run['trace']['view']['target'];target=[start['longitudeDegrees'],start['latitudeDegrees']]
+                if not data.get('reversedAt'): reasons.append('flight reversal')
+            actual=phase['view']['target']
+            if abs(actual['longitudeDegrees']-target[0])+abs(actual['latitudeDegrees']-target[1])>.0001:
+                reasons.append('flight endpoint')
+        rows.append({'name':name,'status':'failed' if reasons else ('source-limited' if cap_expected else 'timing-passed'),'reasons':reasons,
+            'inputToSubmit':latency,'inputToDelivery':delivery,'deliveryToSubmit':app,
+            'missedNextFrame':sum(n>0 for n in skipped) if skipped else None,
+            'mainFrameMs':ticks,'frameCount':len(frames),'longTasks':len(long),'firstDetailedFrameMs':first,
+            'fullMs':phase['stableFromMs'] if phase['stable'] else None,'terminal':final,'reference':check,'sourceCeilingMs':phase.get('limitedFromMs'),
+            'stageMs':times,'atomicMaxMs':d['tasks']['maximumAtomicMs'],'coordinator':d['frameCoordinator']['frame']})
+    return {'run':str(folder),'mode':[run[k] for k in ('group','route','source','execution','cache')]+[run.get('variant','standard')],
+            'inputs':run['inputsSha256'],'release':run['release'],'harness':run['harnessSha256'],'rows':rows}
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('runs',nargs='+',type=Path)
+    parser.add_argument('--output',type=Path)
+    args=parser.parse_args()
+    results=[analyze(p) for p in args.runs]
+    groups={}
+    for run in results:
+        for phase in run['rows']:
+            key=tuple([run['release'],run['inputs'],*run['mode'],phase['name']])
+            groups.setdefault(key,[]).append(phase)
+    summary=[]
+    for key,rows in groups.items():
+        values=[r['fullMs'] for r in rows if r.get('fullMs') is not None]
+        cv=stdev(values)/mean(values) if len(values)>1 and mean(values)>0 else None
+        summary.append({'cell':key,'runs':len(rows),'converged':len(values),'convergenceMs':metrics(values),
+                        'runCV':cv,'timingPassed':sum(r['status']=='timing-passed' for r in rows)})
+    out={'runs':results,'groups':summary}
+    if args.output: args.output.write_text(json.dumps(out,indent=2)+'\n')
+    else: print(json.dumps(out,indent=2))
+
+if __name__=='__main__': main()
