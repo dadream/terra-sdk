@@ -720,6 +720,14 @@ Blue Marble 斜视影像 Direct 热缓存的带采样回放中，几何 GPU 上�
 
 跨洲地形 Direct 热缓存使用 V30 时遇到 13 个不同的未录入地形地址，已排除该轮计时。V31 核对了在线数据集清单的摘要，补录这 13 个地址及两段飞行走廊的邻近记录，共 568 项，封存后共有 18,712 项。采集进程正常退出，服务管理状态正常且上游连接清零。V31 已用于统一候选的跨洲分项，正式轮次仍必须零缺失并匹配终点参考。[V30 原始回执](../viewer_verify_output/performance-W2-T-aouvq3x_/run.json) · [V31 采集与清理](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v31-acquisition.json) · [同输入地形对照](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-integrated-flight-terrain-v31/matrix.json)
 
+### 十二月一日统一包的首轮实测
+
+发行包 `d96fa475…` 的七项浏览器产品用例全部通过，包括北京滚轮 Blue Marble 和天地图、Worker 和 Direct 球面、平面、WebGL 1 及消费端加载。七个浏览器均正常退出。统一包首次北京 Direct 冷缓存预热中，首次拉近、返回全球、再次拉近分别在 965.7、105.2、139.1 ms 满收敛，三段都赶上了下一可绘制帧。三段滚轮事件到绘制提交的 P95 分别为 19.3、6.7、9.1 ms。首次拉近超过 16.7 ms 预算 2.6 ms；该段浏览器把事件交给页面的 P95 已达 17.2 ms，页面收到事件到提交的 P95 为 2.6 ms。两个分段的 P95 不能直接相加。[七项入口及退出状态](../viewer_verify_output/web-product-oh6k_v39/report.json) · [北京预热逐段计时](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-integrated-wheel-terrain/runs.jsonl)
+
+同包 Blue Marble 斜视 Direct 热缓存首次预热在 55.7 ms 出现细节，286.1 ms 达到图源上限。参考颜色逐点匹配、无缺口，主线程帧耗时 P99 为 7.0 ms，最长后台单步 1.3 ms。这是图源上限计时，独立于目标分辨率的满收敛计时；十轮及轮间变异仍待验收。[斜视预热及画质参考](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-integrated-oblique-blue/runs.jsonl)
+
+对同包 `d342aa30…`、同一路线和图源重复堆采样，影像测试夹具固定根地形后，累计分配估算从 7.31 GB 降至 187 MB（十进制，含已回收对象）。剩余分配中约 53 MB 来自 GPU 资源准入检查中的集合写入及遍历。实验代码 `50e3e1b` 复用已驻留根地形和画面资源的预算统计。2,048 组对照覆盖容量拒绝、根地形过渡及驱逐，准入结果均与原算法一致。用实际斜视资源清单做八轮交替微基准，每 100 次检查的耗时中位数从 13.5 ms 降至 0.36 ms。该局部结果仍需同条件浏览器复测以确定端到端收益。[修正前采样](../viewer_verify_output/oblique-heap-samples-vyb9l7pa/report.json) · [修正后采样](../viewer_verify_output/oblique-heap-samples-3fqr0356/report.json) · [准入决策和微基准](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-coverage-accounting/final-comparison.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
