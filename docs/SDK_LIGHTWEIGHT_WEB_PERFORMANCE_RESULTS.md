@@ -471,6 +471,10 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 另一轮对 `f0689e98…` 的逐调用诊断中，16 批上传的错误校验均在 0.3 ms 左右或以内完成。有一批等待 132.5 ms，先后收到第 138、139 次绘制的 GPU 栅栏，随后实际校验用时 0.3 ms。同轮仍有两个后台超限：首次近景的一批实际上传耗时 2.6 ms（调度步骤 2.7 ms），再次近景准备第一批中心纹理的生成器有一个步骤耗时 3.7 ms。该调用栈定位到 `firstDetailTiles`，尚未确定超限发生在遍历、末尾排序或运行时暂停。[逐批栅栏、调用和慢步骤](../viewer_verify_output/draw-receipt-cost-t5slxmnh/report.json)
 
+相同包的第二组固定相位对照也已完成。首次近景的实际相位为 8.8 ms（被动）和 8.9 ms（拦截），输入到提交 P95 分别为 14.2、11.1 ms。返回全球分别为 10.1、10.2 ms，再次近景为 11.9、12.4 ms，两种策略三段均在 16.7 ms 内。结合较早相位的结果，浏览器是否拦截滚轮对延迟的影响取决于事件落在显示周期的哪个位置，正式十轮须保留各轮实际相位。[四组固定相位和逐阶段截止时间](../viewer_verify_output/web-perf-baseline.5zOtpV/controlled-wheel-default-two-phases.json)
+
+对 `f0689e98…` 另一次组装绘制方案的逐步测量捕获到 4.3 ms 的步骤。它发生在含 1,212 个片段的再次近景细节方案中，第 525 步处理了一个地块的几何报价，该步新增纹理描述数为零。首次近景另有一个同类步骤耗时 1.6 ms。该回放没有复现上一轮 `firstDetailTiles` 的 3.7 ms 慢步；两个生成器对应不同调用位置。[生成器逐步时间及调度调用栈](../viewer_verify_output/wheel-build-steps-b4h0osqy/report.json)
+
 ## WebGL 2 纹理存储对照
 
 候选 `d73f4e9`（包 `4276f9b8…`）在上述末帧栅栏策略上，为 WebGL 2 一次分配 RGBA8 纹理的各级存储，再上传原始影像、生成 mip 并检查上传结果。WebGL 1 使用其原有上传路径。无插桩的天地图影像独立 Worker 冷缓存回放，三个阶段均通过当轮门槛。
@@ -482,6 +486,8 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 | 再次近景 | 74 / 288 ms | 8.2 ms | 0.5 ms |
 
 该轮 185 个可信滚轮事件全部按时提交。三个阶段的实际输入相位分别为 14.8、14.2、13.6 ms，距离下一显示周期较近，跨相位和十轮表现仍待复核。另用同一张真实解码的北京瓦片在相同 GPU 上分别走新旧上传路径，从 256×256 至 1×1 的 9 个 mip 层共读取并逐字节核对 349,524 B，差异为零。此核对单独执行。候选包核心大小为 348,943 B。[三阶段计时](../viewer_verify_output/performance-W1X-I-oopx6jdd/measurements.json) · [单瓦片各级像素](../viewer_verify_output/immutable-mip-check-5pu51_jn/report.json)
+
+同一固定纹理存储包 `4276f9b8…` 已通过七项离线产品回归，包括独立接入、平面、Globe Worker、Direct、WebGL 1 和两种北京滚轮图源。两台临时原生服务均以 0 退出，数据回放已关闭，仓库响应差异为零。地形与影像的十轮性能复测独立计数。[产品回归与退出回执](../viewer_verify_output/web-product-m2hjviuf/report.json)
 
 在同一包 `be55be9e…` 上另行比较 WebGL 上下文的 `desynchronized` 提示。浏览器分别确认开启和关闭，两轮均使用被动滚轮和 2 ms 注入时机。开启时首次近景输入 P95 为 19.3 ms、最长后台单步为 14.1 ms；关闭时分别为 9.8、3.6 ms。本机此次对照没有给出启用提示的性能依据。[开启](../viewer_verify_output/wheel-gl-context-p0bdc3r8/report.json) · [关闭](../viewer_verify_output/wheel-gl-context-zkeab7zf/report.json)
 
