@@ -68,6 +68,8 @@ def summarize(folder):
                 result['qualified'] = (invalid == 0 and warmups == spec['warmups'] and passed == len(rows) == spec['trials']
                                        and all(d['count'] == spec['trials'] and d['cv'] is not None
                                                and d['cv'] <= .10 for d in required))
+                result['sourceCeilingRuns'] = sum(r['status']=='source-limited' for r in rows)
+                result['qualifiedAtTargetQuality'] = result['qualified'] and result['sourceCeilingRuns']==0
                 results.append(result)
     return {'packages':spec['packages'], 'inputs':spec['inputs'], 'harness':spec['harnessSha256'], 'results':results}
 

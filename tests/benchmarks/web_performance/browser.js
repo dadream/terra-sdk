@@ -34,6 +34,32 @@ void (async () => {
     webgl:gl.getParameter(gl.VERSION)}, phases:[], cuts:[], frames:[], inputs:[], jobs:[], longTasks:[]}
   let lastSpec, lastInputView, appliedCount=0, phase='startup', lastChange, lastMotionAt
   const now = () => performance.now()
+  if (config.profileActions) {
+    report.actionTimes = {}
+    function observe(owner, name, label) {
+      const original = owner[name]
+      if (typeof original !== 'function') return
+      owner[name] = function (...args) {
+        const key = label ? label(...args) : name
+        const rows = report.actionTimes[phase] || (report.actionTimes[phase] = {})
+        const row = rows[key] || (rows[key] = {calls:0, overBudget:0, totalMs:0, maximumMs:0})
+        const start = now()
+        try { return original.apply(this,args) }
+        finally {
+          const ms = now()-start
+          ++row.calls
+          if (ms>2.5) ++row.overBudget
+          row.totalMs += ms
+          row.maximumMs = Math.max(row.maximumMs,ms)
+        }
+      }
+    }
+    observe(pipeline,'advanceSurface',action=>action.kind)
+    observe(pipeline,'advanceCore',action=>action.kind)
+    for (const name of ['startDecode','start','prepareCpuAsset']) observe(pipeline,name)
+    for (const name of ['getError','bufferData','texImage2D','generateMipmap','clientWaitSync','fenceSync'])
+      observe(gl,name)
+  }
   report.ticks=[]
   const clock=runtime.frameClock,tick=clock.tick.bind(clock)
   clock.tick=()=>{

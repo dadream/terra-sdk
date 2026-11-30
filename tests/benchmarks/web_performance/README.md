@@ -59,4 +59,8 @@ Append `--all` to compute texture demand for all visible pixel centres, price vi
 
 Offline trials load every verified response into the local fixture server's memory before input replay. The `replayRamBytes` field measures that fixture, outside the SDK process. The frozen file stays on the verified data volume. DNS, TCP connect, request start and first byte are archived to distinguish browser queueing from delivery time. A harness source change while waiting or running invalidates the trial.
 
+Use `--profile-actions` for a separate diagnostic replay. The `actionTimes` table records the count, total duration, longest call and count above 2.5 ms for each pipeline action and selected WebGL calls by phase. A WebGL call is part of the enclosing upload time. Instrumented runs are excluded from qualification.
+
+For Blue Marble, an all-L7 visible pixel mask can establish the source ceiling at a wheel or flight endpoint. A timed ceiling requires the current view, a completed 250 ms hold, the ordinary endpoint deadline and a passing pixel reference. The matrix reports these runs separately from qualification at 1.25 px.
+
 Read a running or completed matrix with `python3 -B tests/benchmarks/web_performance/oracles/matrix_report.py MATRIX_DIRECTORY`. The report keeps conditioning runs out of timing distributions, counts incomplete attempts, and lists per-phase failure reasons. It reports the variation across trials in terminal time, first imagery detail and median input latency where applicable. Qualification requires all ten measured trials, two conditioning trials, matching package and input identities, passed quality and timing checks, and a coefficient of variation of at most 10% for the reported primary timings.

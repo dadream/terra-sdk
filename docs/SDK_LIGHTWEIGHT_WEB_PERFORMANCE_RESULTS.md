@@ -60,6 +60,14 @@
 
 对该画面全部像素定价，CPU 参考得到的 2,576 个可见象限与 Direct、Worker 硬件回读的标识逐个相同。以象限内实际可见像素的最大误差选片，当前锚点共需 252 张纹理（含根图），88,080,048 B。可见几何与永久根需 39,367,576 B，两者合计 127,447,624 B。唯一仍超标的像素位于左上角为原点的 `(1249, 68)`。优先将 622 张保守需求收窄到实际可见需求，并单独验证该边界像素的局部细分。这里计算的是固定相机下的稳态需求，渐变、飞行中的新视区和在途上传需另行计量。[逐像素选片](../viewer_verify_output/web-perf-baseline.5zOtpV/b2-visible-pixel-tiles.json)
 
+## 北京连续滚轮的快照等待
+
+在标定页面连续滚轮缩放，北京的目标视图已到 19，实际画面在视图 18 保持了近 30 s，地形状态为 `waiting-capture`，影像队列已经清空。相机中断一次已经上屏的地形提交后，导航还持有更早的快照，与永久根和当前画面的快照共同占满三个名额。真实 Wasm 回归在修复前确定性地停在同一状态。提交 `6d4efaf` 在快照不足时释放已过期的导航引用，画面继续持有自己的快照。[浏览器失败记录](../viewer_verify_output/web-product-my3mdquh/wheel-blue-marble/case.json) · [Wasm 回归](../tests/js/terrain_navigation_test.js)
+
+修复包 `70eaa2a3…` 的定向回归在真实中间地形上屏后暂缓下一次地形提交，记录到北京当前视图的中心标定像素。Blue Marble 停手后 371 ms 达到 L7，天地图停手后 124 ms 达到 L10。各一次，运行结束时 CPU、GPU、物理请求计数均为零，两个本地数据夹具正常退出。[双图源标定记录](../viewer_verify_output/web-product-jabw1loa/report.json)
+
+同一冻结输入及天地图几何参考下，Worker 冷缓存 I 组的三个终点（近景、全球、再次近景），包 `3f40235e…` 各用 1756、1087、1613 ms 达到目标，包 `14fa3978…` 各用 640、483、455 ms。后一包的首个终点仍有 12.1 ms 后台原子操作，全球段未通过一帧输入门槛。以上各为一次硬件回放。带调用栈的独立诊断将最长原子操作定位在解码完成后唤醒的资源调度任务，具体 GL 操作可用 `--profile-actions` 分解。[对照包](../viewer_verify_output/performance-W1X-I-nfqejqr8/measurements.json) · [试验包](../viewer_verify_output/performance-W1X-I-pzvzbybd/measurements.json) · [调用栈](../viewer_verify_output/performance-W1X-I-3y6wttpa/measurements.json)
+
 ## 放行条件
 
 当前已确认两图源均能替换根纹理，并复现了精细纹理整批准入失败。保留现有工作站服务作为功能对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)

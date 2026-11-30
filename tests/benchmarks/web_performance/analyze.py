@@ -48,6 +48,7 @@ def analyze(folder):
         if not data.get('completed') or run['runnerExit'] or run['errors'] or not run['profileRemoved']: reasons.append('run incomplete')
         if not data.get('environment',{}).get('renderer') or 'swiftshader' in data['environment']['renderer'].lower() or not data['environment']['webgl'].startswith('WebGL 2'): reasons.append('hardware missing')
         if run['acquire'] or run.get('recordGeometry'): reasons.append('acquisition run')
+        if run.get('profileActions'): reasons.append('instrumented run')
         if inputs and (len(submitted)!=len(inputs) or len(skipped)!=len(inputs) or max(skipped,default=1)>0 or
                        latency['p95'] is None or latency['p95']>1000/60 or not all(i['trusted'] for i in inputs)):
             reasons.append('one-frame input')
@@ -55,12 +56,20 @@ def analyze(folder):
         if run['group']=='I' and (not data.get('geometry',{}).get('resident') or data['geometry'].get('geometryPreparations')!=0):
             reasons.append('geometry was prepared during imagery replay')
         if run['group']=='I' and (first is None or first>(500 if run['cache']=='cold' else 250)): reasons.append('first detail')
-        cap_expected=(run['group']!='T' and run['source']=='blue-marble' and run['route'] in ('W1','W1X') and name.endswith('near'))
+        limit_ms=1500 if run['group']=='J' else 1000
+        levels=data.get('masks',{}).get(label,{}).get('histogram',{})
+        cap_expected=(run['group']!='T' and run['source']=='blue-marble' and
+                      (run['route'] in ('W1','W1X') and name.endswith('near') or
+                       final.get('sourceLimited') and set(levels)=={'7'}))
         if cap_expected:
-            levels=data.get('masks',{}).get(label,{}).get('histogram',{})
-            if set(levels)!={'7'} or not final['sourceLimited'] or phase.get('limitedFromMs') is None:
+            since=phase.get('limitedFromMs')
+            if (set(levels)!={'7'} or not final['sourceLimited'] or final.get('tileLimited')
+                    or not final.get('current') or final.get('pending') or final.get('imageFailure')
+                    or run['group']=='J' and not final.get('terrain') or since is None
+                    or phase['finished']-origin-since<250):
                 reasons.append('source ceiling unverified')
-        elif not phase['stable'] or phase['stableFromMs'] is None or phase['stableFromMs']>(1500 if run['group']=='J' else 1000):
+            elif since>limit_ms: reasons.append('convergence')
+        elif not phase['stable'] or phase['stableFromMs'] is None or phase['stableFromMs']>limit_ms:
             reasons.append('convergence')
         start=min([i['time'] for i in inputs]+[f['begin'] for f in frames],default=origin)
         long=[t for t in data['longTasks'] if t['at']<phase['finished'] and t['at']+t['ms']>start]

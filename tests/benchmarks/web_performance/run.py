@@ -66,6 +66,7 @@ def arguments():
     parser.add_argument('--geometry-dir', type=Path)
     parser.add_argument('--record-colors',action='store_true',help='Freeze center and edge patches from converged imagery-only replay')
     parser.add_argument('--record-geometry', action='store_true')
+    parser.add_argument('--profile-actions', action='store_true', help='Attribute slow pipeline and GL calls in a diagnostic replay')
     parser.add_argument('--source', choices=['blue-marble','tianditu-img-c'], required=True)
     parser.add_argument('--execution', choices=['direct','worker'], required=True)
     parser.add_argument('--cache', choices=['cold','warm'], default='cold')
@@ -112,6 +113,7 @@ def run(parser, args):
     config['traceSha256'] = hashlib.sha256(route).hexdigest()
     config['release'] = release['id']
     config['recordGeometry'] = args.record_geometry
+    config['profileActions'] = args.profile_actions
     if harness_digest()!=LOADED_HARNESS:
         parser.error('Benchmark source changed while waiting for the GPU')
     config['harnessSha256']=LOADED_HARNESS
