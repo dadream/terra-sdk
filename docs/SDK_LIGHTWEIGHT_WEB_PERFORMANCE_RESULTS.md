@@ -299,6 +299,8 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 V19 的两次回放合计还缺 28 个不同地址。V20 按真实服务响应补录这些地址及相邻项后，发布包与组合包仍各有 22、9 个不同地址未被覆盖；四次结果均已剔除。随后改用架构仓库中已有的北京连续导航目录，覆盖 14.5° 至 158.5° 共 145 个航向。验证其固定身份以及全部 2,643 项的响应状态，156 个有效地形记录的内容摘要也逐一相符。补录共读取 1,809 个目录内响应、176,470 B；另从组合包轨迹实取目录外的一个 1,187 B 有效地形块。采集结束时工作站服务仍运行，上游连接为零。V21 封存共 17,955 个真实响应，后续逐包离线验证沿途资源是否已完整覆盖。[原始航向目录](../testdata/benchmarks/beijing-navigation/README.md) · [校验与采集入口](../tests/benchmarks/web_performance/oracles/acquire_oblique_terrain.py) · [V21 输入清单](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-v21.inventory.json)
 
+V21 两包的斜视地形回放仍发现四个目录之外的地址。V22 对这四处所在层级及邻近层级补录 86 个原始响应（32 个 200、54 个 404，共 59,009 B），两包随后的回放合计再遇到六个未录制的地址。这些轮次不计入地形性能结果。后续采集改为使用发布包 Wasm 和实际相机轨迹推导需求，保留每个响应的来源和摘要。[V22 清单](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-v22.inventory.json) · [发布包未捕获项](../viewer_verify_output/performance-W3-T-um3cc0dz/run.json) · [组合包未捕获项](../viewer_verify_output/performance-W3-T-0w0s1lf9/run.json)
+
 ## 北京斜视影像的十轮对照
 
 同一 V17 输入、Worker 冷缓存、真实 GPU，两包各两轮预热、十轮有效回放。发布包十轮均出现了当前视图的细节，但十轮终点都受纹理配额限制，停在约 2.499 px。早期反馈候选 `4dddb9a8…` 有六轮达到了 1.25 px，四轮继续受限；十轮后台单步均超过 2.5 ms，综合通过数为零。[两包各十轮汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json)
