@@ -6,6 +6,7 @@
 
 ## 当前判断
 
+- **12 月 1 日 06:45，连续设定相机的调度修订已通过一次斜视专项回放和七项产品回归。** 同一有窗口浏览器、冻结输入、Direct 热缓存下，统一候选 `41128d37` 两次预热的主线程 P99 为 13.87、12.62 ms；试验包 `e44d6db4` 一轮为 7.98 ms，最长后台单步 2.1 ms，249 次航向均赶上下一可绘制帧。该轮达到 Blue Marble 的 L7 数据上限。正在用同一测试器交替验证两包的重复性。[桌面完整帧对照](../viewer_verify_output/web-perf-baseline.5zOtpV/camera-preview-frame-budget/renderer-warm-orbit.json) · [七项产品回归](../viewer_verify_output/web-product-70otr7l6/report.json) · [交替验收配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-preview-budget-orbit-blue/matrix.json)
 - **12 月 1 日 06:29，统一候选的桌面 A/B 已收到预热实测。** `41128d37` 的地形飞行在第一次预热去程有一次 11.1 ms 后台单步超限，第二次预热的去、返程均通过当轮计时。Blue Marble 斜视两次各提交全部 249 个航向，没有错过下一可绘制帧，主线程 P99 两次均超限。独立组合仍为地形 0/12、影像 0/24 通过正式验收。已建立 11 个组合的账本，含北京滚轮下两图源、Direct/Worker、冷/热缓存的 8 个独立影像组合。其余 25 个组合待排入同一桌面验收。[逐组合状态](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/desktop-independent-qualification-0629.json) · [新实测与后续候选](#统一候选的桌面预热与飞行上传复测)
 - **12 月 1 日 06:14，桌面性能基线仍待放行。** 统一候选 `41128d37` 通过七项 Web 产品回归。按有窗口、回放后校验硬件合成的新口径，地形 0/12、影像 0/24 个组合完成验收；已为三个组合建立 A/B 账本，其余 33 个尚未进入这一口径。分项验收完成后再启动联合优化。本机 18766 继续运行功能基线 `fd6f2810`。[正式组合状态快照](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/desktop-independent-qualification-0614.json) · [统一候选产品回归](../viewer_verify_output/web-product-i8s4anw2/report.json)
 - **12 月 1 日完整主线程复核。** 交互帧共用后台预算的候选通过七项 Web 产品回归。冷缓存跨洲地形一轮去、返程主线程 P95 为 11.22、11.34 ms，目标为 8 ms；首次全面计时矩阵已完成修正版对照包的第一个有效预热。斜视修订在两种图源各五个相同眼点均能保留细节，已与飞行回收修订打成同一 Web 包。独立组合仍为 0/36 完成验收。[新包、控制条件与原始证据](#单帧后台预算与两种图源的转向结果)
@@ -945,6 +946,10 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 在相同 V35 输入、有窗口模式、硬件及采集代码下，统一候选在去程运动期间产生 1 个始终没有被绘制的 GPU 上传（35,376 B），返程为零；上传确认试验包 `64cd6b55` 两段均为零。两包在落点仍实际上传资源，参考视图、地形拓扑、覆盖及关闭检查均通过。与此同时，两包途中被取消的绘制计划数去、返程分别为 67/85 和 172/223。独立的无插桩同条件回放中，统一候选的两段满收敛为 799.6、533.1 ms，试验包为 816.8、500.2 ms，两包均通过当轮计时。较早 V34 无窗口对照中发现的 711 个无效上传属于不同包和运行环境。当前证据不足以据此替换统一候选。[V35 实际上传及取消](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-upload-admission/paired-physical-use-v35.json) · [统一候选完整帧](../viewer_verify_output/performance-W2-T-62mhqe41/renderer-frames.json) · [试验包完整帧](../viewer_verify_output/performance-W2-T-w1zlyrdq/renderer-frames.json)
 
 Blue Marble 斜视 Direct 热缓存首次预热中，统一候选在落点后 0.3 ms 已显示细节，265.1 ms 达到 L7 上限；航向响应 P95 为 0.8 ms，完整主线程 P99 为 13.87 ms。482 个运动显示帧中有 8 个主线程耗时超过 12 ms，一个帧的 DOM 调度任务累计占用 15.33 ms，另一个帧有 12.41 ms 属于 V8 年轻代回收及增量标记任务。重复调用公开的 `camera.setView()` 不会触发滚轮或内置飞行的交互状态。试验提交 `49b5009` 为连续相机预览共用每帧后台额度，在最后一次预览后 50 ms 到期。单次设定视角与连续预览、无 rAF 恢复的调度测试均通过；发行包 `e44d6db4` 核心 358,067 B，已通过重建一致性和 350 KiB 门槛。[斜视预热账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-orbit-blue/runs.jsonl) · [候选包](../viewer_verify_output/web-perf-baseline.5zOtpV/camera-preview-frame-budget/release/current/manifest.json)
+
+连续预览修订的该次斜视回放用相同的 482 个运动显示区间计时。两轮统一候选分别有 8、7 帧的主线程占用超过 12 ms，修订包有 1 帧。修订包主线程 P95 为 2.62 ms，航向调用至提交 P95 为 0.6 ms。落点后 0.2 ms 已有细节，303.7 ms 到达 L7；两轮对照为 265.1、262.3 ms。终点覆盖的 899,149 个像素全为 L7，画面五处参考颜色吻合，GPU、CPU 和在途请求均已释放。修订包该轮到达 L7 比这两轮对照慢约 39–41 ms。[终点画质及清理](../viewer_verify_output/performance-W3-I-v8zldrj5/measurements.json) · [中心和边缘像素](../viewer_verify_output/performance-W3-I-v8zldrj5/reference.json)
+
+北京全屏天地图影像、Worker 冷缓存的前两次正式测试器预热中，`41128d37` 首次近景分别用 402、380 ms 出现细节，693、684 ms 满收敛。第一轮三个阶段均通过该轮计时。第二轮首次近景后台最长单步 3.0 ms，再次近景主线程 P99 为 13.39 ms，两个指标超限。两次预热均排除在正式十轮之外。[北京两图源影像矩阵](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl)
 
 ## 放行条件
 
