@@ -6,7 +6,7 @@
 
 ## 当前判断
 
-- **12 月 1 日 03:00 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。该包的 36 个独立组合均已有交替对照配置，2 个组合取得首轮预热数据，其余 34 个排队，正式十轮验收通过 0/36。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
+- **12 月 1 日 03:18 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。该包的 36 个独立组合均已有交替对照配置，11 个组合取得首轮预热数据，其余 25 个等待首次预热，正式十轮验收通过 0/36。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
 - **斜视地形的缓存驱逐已在真实硬件上消除一次。** Direct 冷缓存修订包满收敛 103.9 ms，统一对照包三轮为 1,001.5–1,041.3 ms。修订包另一次带计数回放也没有驱逐。含相机调度的合并包已构建，正式稳定性仍待十轮对照。[分项结果与合并包](#斜视地形缓存修正与统一发行包)
 - **跨洲和斜视影像要按正确可见范围复测。** 已查实部分冻结网格只覆盖录制视角，旧夹具在相机转向后仍把它们当作完整地形提交。已有十轮记录的四个影像组合中，跨洲和斜视三个受此问题影响。北京滚轮的冻结网格没有被裁剪。地形单测直接运行真实选片。四个受影响的旧影像矩阵已停止并保留账本。[范围和地形驱逐实测](#冻结影像视域与转向中的地形驱逐)
 - **12 月 1 日计时条件修正。** 此前的滚轮与跨洲回放会丢弃 SDK 请求的后台任务优先级。这些记录保留为默认调度对照。24 个滚轮和跨洲组合已切换到保留优先级的探针。斜视首次提前绘制实验有 5 个航向未提交，修订包正在验证。[调度、航向及跨洲输入补录](#调度探针与斜视提前提交复核)
@@ -799,6 +799,26 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 | Blue Marble 影像 Direct 热缓存 | 0.7 | 55.0 首见细节，284.2 达到 L7 图源上限 | 4.8 |
 
 两项预热均因后台单步超限失败。地形与影像按独立轨迹记录，L7 上限单列；稳定性、真实滚轮输入和跨洲飞行要由各自组合检验。34 个组合与 18766 基线交替对照，表中两个组合各自沿用专项对照（地形 `d96fa475`，影像 `8b18321e`）。[地形逐轮记录](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-rendering-latency-direct-terrain/runs.jsonl) · [影像逐轮记录](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-rendering-latency-blue-imagery/runs.jsonl) · [其余组合配置](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/paired-suite.json)
+
+### 同包北京滚轮与跨洲飞行
+
+合并包 `d7e0f6e1` 的原生滚轮采用 SDK 默认嵌入式绑定。天地图独立影像 Worker 冷缓存首次拉近 328.7 ms 出细节、604.7 ms 满收敛，输入到提交 P95 为 9.4 ms；再次拉近时收敛用时 275.4 ms，输入 P95 升至 20.4 ms。这段 63 个可信事件中，43 个在浏览器调用监听器时已超过 16.7 ms，余下 20 个均按时提交。独立地形的返回全球阶段 P95 为 17.8 ms，59 个事件中有 17 个在投递时超时，另有 15 个在投递后至绘制开始前超时、11 个在绘制中超时。全屏产品入口使用被动监听，另外保留自然输入相位的对应测量。[两组逐事件截止时间](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/first-wheel-phases.json)
+
+| 固定北京—巴黎—北京轨迹，首次预热 | 抵达巴黎后满收敛 | 返回北京后满收敛 | 去程 / 返程最长提交间隔 | 去程 / 返程后台最长单步 |
+| --- | ---: | ---: | ---: | ---: |
+| 独立地形，Worker 冷缓存 | 767.7 ms | 934.3 ms | 22.2 / 24.0 ms | 0.8 / 1.3 ms |
+| 天地图独立影像，Direct 热缓存 | 220.1 ms | 235.4 ms | 23.7 / 22.5 ms | 0.3 / 0.3 ms |
+
+上述两组去程、返程各有 240 次飞行中提交，均无超过两个 60 Hz 周期的提交间隔。影像在两地分别用 18.8、32.9 ms 出现首个正确细节。两组各为一次预热，逐轮画质、时限和变异系数继续通过同一包的十轮样本验收。[地形回放](../viewer_verify_output/performance-W2-T-wcugdl4e/measurements.json) · [影像回放](../viewer_verify_output/performance-W2-I-83kjay10/measurements.json)
+
+在 Direct 冷缓存斜视地形的另一次带计数回放中，有 4 个超时单步出现在绘制方案构建（3.0–4.0 ms），另 2 个出现在地形数值核心的控制和几何任务（4.8、3.9 ms）。该轮定位到执行路径，原始计时保留单独统计。布局复用试验 `4554cbf` 将同一绘制方案内的共享 UV、索引和几何字节报价按布局复用，每个地块的位置和纹理绑定仍单独创建；候选 `5940dec7` 核心 358,194 B，已暂存供画面等价和计时对照。[超时执行栈](../viewer_verify_output/oblique-terrain-cost-ylypoekc/report.json) · [试验包构建](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-layout-reuse/release.log)
+
+同一 `d7e0f6e1` / `d96fa475` 硬件对照的首次冷缓存地形预热均已完成。旧包出现 1,440 次 GPU 几何缓存驱逐，满收敛 1,021.2 ms、航向到提交 P95 18.3 ms；合并包相应为 0 次、73.2 ms、15.4 ms。合并包 Direct 热缓存也保持零驱逐，67.7 ms 满收敛，但最长后台单步达 14.8 ms。相机提交和收敛的改善没有消除后台峰值。[同条件逐轮对照](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-rendering-latency-direct-terrain/runs.jsonl) · [热缓存原始回放](../viewer_verify_output/performance-W3-T-8y2ly_j0/measurements.json)
+
+逐操作诊断在独立地形 Direct 冷缓存复现了 4 次绘制方案构建慢步（2.7–4.7 ms），另有一次核心推进（4.8 ms）和两次读取绘制元数据（2.9、4.3 ms）。独立影像 Blue Marble Direct 热缓存另有一次 7.5 ms 慢步，位于包含 1,333 个片段的粗方案第一次生成器推进。两个修订各自打包并独立计时。
+
+- 布局复用修订 `4554cbf` 的北京三段轨迹共 21 种几何、缓存及预算条件全部得到相同的有序绘制描述、UV 绑定、资源字节和质量结果。几何字节报价调用总数从 21,020 降至 216 次。浏览器端单步峰值仍须以无插桩回放验证。[逐方案等价与调用计数](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-layout-reuse/wheel-plans.json)
+- 元数据读取修订 `34021df` 将启用主线程时间预算的每批绘制描述从 64 行降至 32 行，解码三分量坐标时直接读取对应字节偏移。实际 Wasm 的 Direct/Worker 几何一致性、取消、引用及退出回归通过。试验包 `35c31872` 核心 357,936 B，保留相同 Wasm，另行测量分批读取对收敛和单步耗时的影响。[发行包实测](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-draw-decode/release.log) · [Direct 地形逐操作诊断](../viewer_verify_output/oblique-operation-cost-2pigzzgo/report.json) · [独立影像逐操作诊断](../viewer_verify_output/oblique-operation-cost-adqwjv33/report.json)
 
 ## 放行条件
 
