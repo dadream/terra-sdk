@@ -1,6 +1,7 @@
 """Measure frame submissions during each flight, stopping at camera arrival."""
 import argparse
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -30,6 +31,26 @@ def pacing(folder):
                            submitIntervalMs=metrics(gaps),
                            intervalsOverTwo60HzPeriods=sum(ms > 2000 / 60 for ms in gaps),
                            interveningRafCallbacks=sum(max(0, gap - 1) for gap in callback_gaps)))
+        if run['route'] == 'W3':
+            trace = run['trace']
+            motion = trace['motion']
+            start = trace['view']['headingDegrees']
+            # W3 sets 249 discrete headings across eight seconds. Several
+            # frame callbacks intentionally see the same requested camera.
+            expected = []
+            for tick in range(motion['samples'] + 1):
+                progress = tick / motion['samples']
+                leg = 2 * min(progress, 1-progress)
+                eased = leg * leg * (3-2*leg)
+                expected.append(math.radians(start + (motion['headingDegrees']-start) * eased))
+            observed = []
+            for f in data['frames']:
+                if f['phase'] == phase['name'] and (not observed or abs(f['yaw']-observed[-1]) > 1e-9):
+                    observed.append(f['yaw'])
+            phases[-1]['sampledHeadings'] = {
+                'expected': len(expected), 'observedInSequence': len(observed),
+                'allInOrder': len(expected) == len(observed) and
+                              all(abs(a-b) <= 1e-9 for a, b in zip(observed, expected))}
     if not phases:
         raise ValueError('Missing measured flight')
     return dict(run=folder.name, route=run['route'], group=run['group'], execution=run['execution'],
