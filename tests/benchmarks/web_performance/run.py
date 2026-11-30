@@ -30,6 +30,14 @@ from workstation_web_state import upstream_state
 ROUTES = {'W1':'beijing-wheel-v1', 'W2':'beijing-paris-return-v1', 'W3':'beijing-oblique-reverse-v1', 'taian':'taian-rapid-zoom-v1', 'W1X':'beijing-native-wheel-v1'}
 
 
+def harness_digest():
+    inputs = sorted(p for p in HERE.iterdir() if p.suffix in ('.py','.js'))
+    return hashlib.sha256(b''.join(p.read_bytes() for p in inputs)).hexdigest()
+
+
+LOADED_HARNESS = harness_digest()
+
+
 def same_view(actual, reference):
     if actual.keys() != reference.keys(): return False
     for name, expected in reference.items():
@@ -44,7 +52,7 @@ def same_view(actual, reference):
     return True
 
 
-def run():
+def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inputs', type=Path, required=True)
     parser.add_argument('--headed', action='store_true', help='Use the workstation hardware launcher with normal browser presentation')
@@ -63,7 +71,10 @@ def run():
     parser.add_argument('--cache', choices=['cold','warm'], default='cold')
     parser.add_argument('--browser', default=os.getenv('WEB_SDK_BROWSER_BIN'), required=not os.getenv('WEB_SDK_BROWSER_BIN'))
     parser.add_argument('--release', type=Path, default=OUTPUT/'lightweight_batch/verified-release')
-    args = parser.parse_args()
+    return parser, parser.parse_args()
+
+
+def run(parser, args):
     if not args.inputs.resolve().is_relative_to(OUTPUT.resolve()):
         parser.error('Input store must live on the mounted test volume')
     if args.acquire and args.inputs.with_suffix('.inventory.json').exists(): parser.error('Use the acquisition database, this replay is sealed')
@@ -101,7 +112,9 @@ def run():
     config['traceSha256'] = hashlib.sha256(route).hexdigest()
     config['release'] = release['id']
     config['recordGeometry'] = args.record_geometry
-    config['harnessSha256']=hashlib.sha256(b''.join(p.read_bytes() for p in sorted(HERE.iterdir()) if p.suffix in ('.js','.py'))).hexdigest()
+    if harness_digest()!=LOADED_HARNESS:
+        parser.error('Benchmark source changed while waiting for the GPU')
+    config['harnessSha256']=LOADED_HARNESS
     if geometry and not args.record_geometry:
         receipt=json.loads((geometry/'receipt.json').read_text())
         if not receipt.get('usable'): parser.error('Reference geometry lacks converged, error-free endpoints')
@@ -132,6 +145,7 @@ def run():
     next_byte_at=0.0
     class Server(ThreadingHTTPServer):
         daemon_threads = False
+        request_queue_size = 128
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):
             pass
@@ -206,11 +220,13 @@ def run():
                 try: runner.wait(timeout=15)
                 except subprocess.TimeoutExpired: runner.kill();runner.wait()
             server.shutdown(); thread.join();server.server_close()
+            if harness_digest()!=LOADED_HARNESS:
+                failures.append('Benchmark source changed during timing')
             inventory=store.inventory()
             (out/'inputs.json').write_text(json.dumps(inventory))
             meta={**config,'commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
                   'cpu':next(s.split(':',1)[1].strip() for s in Path('/proc/cpuinfo').read_text().splitlines() if s.startswith('model name')),
-                  'inputsSha256':inventory['sha256'],'fetched':store.requests,'fetchedBytes':store.bytes,
+                  'inputsSha256':inventory['sha256'],'replayRamBytes':store.replay_bytes,'fetched':store.requests,'fetchedBytes':store.bytes,
                   'errors':failures,'runnerExit':runner.returncode if runner else None,'profileRemoved':not (out/'profile').exists()}
             if args.acquire:
                 try:
@@ -274,8 +290,9 @@ def run():
 
 if __name__=='__main__':
     signal.signal(signal.SIGTERM,lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    parser, args = arguments()
     subprocess.run(['mountpoint','-q',OUTPUT],check=True)
     next(OUTPUT.iterdir())
     with (OUTPUT/'.web-performance.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        run()
+        run(parser,args)

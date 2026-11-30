@@ -26,10 +26,16 @@ class ReplayStore:
                                   uri=not acquire, check_same_thread=False)
         if acquire:
             self.db.execute(SCHEMA)
-        for route, digest, body in self.db.execute('SELECT path,digest,body FROM responses'):
+        self.replay = None if acquire else {}
+        self.replay_bytes = 0
+        for route, status, mime, checksum, digest, body in self.db.execute(
+                'SELECT path,status,mime,checksum,digest,body FROM responses'):
             if not DATA_ROUTE.fullmatch(route) or hashlib.sha256(body).hexdigest() != digest:
                 self.db.close()
                 raise ValueError('Input integrity failure at ' + route)
+            if self.replay is not None:
+                self.replay[route] = (status, mime, checksum, body)
+                self.replay_bytes += len(body)
 
     def inventory(self):
         with self.lock:
@@ -40,6 +46,14 @@ class ReplayStore:
     def get(self, route):
         if not DATA_ROUTE.fullmatch(route):
             raise ValueError('Unexpected data URL ' + route)
+        # The mounted disk stores the evidence. Its FUSE and block-device
+        # latency must not enter a controlled-network trial's response time.
+        if self.replay is not None:
+            if route in self.replay:
+                return self.replay[route]
+            with self.lock:
+                self.missing.add(route)
+            raise KeyError('Uncaptured URL ' + route)
         with self.lock:
             gate = self.locks.setdefault(route, threading.Lock())
         with gate:
@@ -47,9 +61,6 @@ class ReplayStore:
                 result = self.db.execute('SELECT status,mime,checksum,body FROM responses WHERE path=?', (route,)).fetchone()
                 if result:
                     return result
-                if not self.acquire:
-                    self.missing.add(route)
-                    raise KeyError('Uncaptured URL ' + route)
                 self.requests += 1
                 if self.requests > 20000 or self.bytes > 128 * 1024**2:
                     raise ValueError('Acquisition limit reached')

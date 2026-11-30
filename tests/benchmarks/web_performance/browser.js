@@ -247,7 +247,7 @@ void (async () => {
       viewer.off('cameramotion',motionListener);canvas.removeEventListener('wheel',recordWheel,true)
       observer.disconnect();binding.destroy();cancelAnimationFrame(frameHandle);report.frameTimes=frameTimes
       report.transport=performance.getEntriesByType('resource').filter(e=>e.name.includes('/terra/v1/')).map(
-        e=>({url:new URL(e.name).pathname,start:e.startTime,firstByte:e.responseStart,end:e.responseEnd,bytes:e.encodedBodySize}))
+        e=>({url:new URL(e.name).pathname,start:e.startTime,dns:e.domainLookupEnd-e.domainLookupStart,connect:e.connectEnd-e.connectStart,request:e.requestStart,firstByte:e.responseStart,end:e.responseEnd,bytes:e.encodedBodySize}))
       let timeout
       try {
         await Promise.race([viewer.destroy(),new Promise((_,reject)=>{

@@ -1,6 +1,5 @@
 """Run paired desktop Web cells sequentially and retain a resumable trial ledger."""
 import argparse
-import hashlib
 import itertools
 import json
 from pathlib import Path
@@ -9,7 +8,7 @@ import subprocess
 import sys
 
 from analyze import analyze
-from run import OUTPUT, HERE, ROUTES
+from run import OUTPUT, HERE, ROUTES, harness_digest
 
 
 def main():
@@ -33,8 +32,7 @@ def main():
     inventory=json.loads(args.inputs.with_suffix('.inventory.json').read_text())
     paths={'A':args.baseline.resolve(),'B':args.candidate.resolve()}
     releases={k:json.loads((v/'manifest.json').read_text())['id'] for k,v in paths.items()}
-    files=sorted(p for p in HERE.iterdir() if p.suffix in ('.py','.js'))
-    harness=hashlib.sha256(b''.join(p.read_bytes() for p in files)).hexdigest()
+    harness=harness_digest()
     cells=list(itertools.product(args.routes,args.groups,args.sources,args.executions,args.caches))
     spec={'inputs':inventory['sha256'],'packages':releases,'cells':[list(x) for x in cells],
           'warmups':2,'trials':10,'harnessSha256':harness,'browser':args.browser}
