@@ -287,6 +287,19 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 在同一斜视轨迹测实时地形时，两次 V17 回放合计访问了冻结库以外的 19 个不同地形地址。即使最终切面达到精度，这两次计时也已剔除。通过工作站数据代理分别读取这 19 个地址，取得 2 个有效记录及 17 个服务明确返回的 `404 patch_not_found`，共 6,701 B。V19 在 V18 的 15,999 个真实响应上加入这 19 个，保存状态、原始内容和摘要；采集结束时服务运行、上游连接为零。[组合包缺项](../viewer_verify_output/performance-W3-T-v3mo3dbp/run.json) · [发布包缺项](../viewer_verify_output/performance-W3-T-grcg82nq/run.json) · [V19 清单](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-v19.inventory.json)
 
+## 同一组合包的跨洲地形与影像分项
+
+同一包 `c0d88905…`、V18 冻结输入、Worker 冷缓存，北京→巴黎→北京。地形和天地图影像各跑一次，飞行均为每段 4 s，只在抵达后计收敛时间。地形对照准确拓扑；影像复核实际绘制的中心和四处边缘颜色。两组在两个终点的缺失像素均为零。[地形终点](../viewer_verify_output/performance-W2-T-na3wifiv/reference.json) · [影像终点](../viewer_verify_output/performance-W2-I-7w_4whzt/reference.json)
+
+| 独立测量 | 抵达巴黎 | 回到北京 |
+| --- | ---: | ---: |
+| 地形达到参考精度 | 836 ms | 618 ms |
+| 影像首次出细节 | 259 ms | 252 ms |
+| 影像达到参考精度 | 607 ms | 555 ms |
+| 影像飞行中提交间隔 P95 / 最大 | 18.2 / 20.4 ms | 18.0 / 18.6 ms |
+
+影像两段各提交 240、241 帧，主线程单帧 P95 分别为 3.5、3.4 ms，最长后台单步为 2.5、2.1 ms。两种分项在此航线上均未观察到超过两个 60 Hz 周期的绘制提交间隔；联合竞争和屏幕呈现时间仍待验证。[影像时间线](../viewer_verify_output/performance-W2-I-7w_4whzt/measurements.json) · [两组飞行中的帧间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
