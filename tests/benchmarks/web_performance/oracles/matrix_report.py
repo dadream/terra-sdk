@@ -62,12 +62,20 @@ def summarize(folder):
                     result['firstDetailMs'] = distribution([r['firstDetailedFrameMs'] for r in rows
                                                            if r.get('firstDetailedFrameMs') is not None])
                 input_medians = [r['inputToSubmit']['p50'] for r in rows if r.get('inputToSubmit', {}).get('count')]
-                if input_medians:
+                if route in ('W1', 'W1X') or input_medians:
                     result['inputMedianMs'] = distribution(input_medians)
+                    result['trialInputP95Ms'] = distribution([r['inputToSubmit']['p95'] for r in rows
+                                                              if r.get('inputToSubmit', {}).get('count')])
+                    missed = [r['missedNextFrame'] for r in rows if r.get('missedNextFrame') is not None]
+                    result['missedDrawableFrames'] = sum(missed) if missed and len(missed) == len(rows) else None
+                result['trialAtomicMaximumMs'] = distribution([r['atomicMaxMs'] for r in rows
+                                                               if r.get('atomicMaxMs') is not None])
                 required = [result[k] for k in ('terminalMs', 'firstDetailMs', 'inputMedianMs') if k in result]
-                result['qualified'] = (invalid == 0 and warmups == spec['warmups'] and passed == len(rows) == spec['trials']
-                                       and all(d['count'] == spec['trials'] and d['cv'] is not None
-                                               and d['cv'] <= .10 for d in required))
+                result['sampleComplete'] = (invalid == 0 and warmups == spec['warmups']
+                                            and len(rows) == len(trials) == spec['trials'])
+                result['timingsRepeatable'] = result['sampleComplete'] and all(
+                    d['count'] == spec['trials'] and d['cv'] is not None and d['cv'] <= .10 for d in required)
+                result['qualified'] = result['timingsRepeatable'] and passed == len(rows)
                 result['sourceCeilingRuns'] = sum(r['status']=='source-limited' for r in rows)
                 result['qualifiedAtTargetQuality'] = result['qualified'] and result['sourceCeilingRuns']==0
                 results.append(result)
