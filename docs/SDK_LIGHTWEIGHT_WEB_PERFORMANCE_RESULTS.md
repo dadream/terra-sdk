@@ -922,6 +922,14 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 全屏 Globe 滚轮对照已取得第一个 A/B 预热。共享后台预算候选首次近景 911 ms 满收敛、输入到提交 P95 15.6 ms、完整主线程 P95 7.0 ms，三个阶段均通过该次计时。对照首次近景 935 ms、17.3 ms、9.6 ms，首次近景未通过，另外两个阶段通过。修订后的飞行矩阵首个 A/B 预热中，对照返京 1,068 ms、分批回收包 604 ms，两者的完整主线程预算仍超限。所有预热都排除在十轮正式分布以外。[全屏滚轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-fullscreen-renderer-wheel-work/runs.jsonl) · [跨洲飞行账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-renderer-intervals-flight-retirements/runs.jsonl)
 
+### 桌面硬件合成与飞行上传准入
+
+对同一工作站、浏览器、Intel Vulkan 设备、DPR 1 和 1280×757 的 WebGL2 空画布，连续 160 次 rAF 用颜色和深度清屏。两种模式的可视窗口内部尺寸均为 1280×614，因此这些数值只用于同尺寸显示路径之间的比较。无窗口模式报告 `gpu_compositing=disabled_software`、`webgl=enabled_readback`，完整主线程 P95/P99 为 6.70/8.15 ms。有窗口模式报告两项均 `enabled`，P95/P99 为 0.61/0.75 ms。两次均已关闭浏览器并回收目录。同包 `93271990` 在有窗口的完整 V35 地形飞行中，去、返程 P95 为 6.45、5.97 ms，满收敛 800、533 ms，去程后台单步仍超限。它与前文 V34 无窗口回放使用不同输入，两者只分开报告。[无窗口环境](../viewer_verify_output/compositor-control-tykmabpl/headless/gpu-features.json) · [有窗口环境](../viewer_verify_output/compositor-control-tykmabpl/headed/gpu-features.json) · [有窗口飞行](../viewer_verify_output/performance-W2-T-3r8h_m7s/renderer-frames.json)
+
+一次无窗口 SDK 回放在启动时读到硬件合成已启用，而上述空画布及浏览器阶段追踪都观察到回读。正式测试器 `43fd428` 使用有窗口模式，在真实画布回放后读取 GPU 状态，连同浏览器启动程序一起冻结摘要。统一 SDK 包 `41128d37` 已通过七项本地产品回归。该包的跨洲地形、北京全屏滚轮、Blue Marble 斜视三项已建立正式 A/B 账本。旧无窗口飞行矩阵在等待硬件锁时退出，保留已完成的对照和分批回收各一次预热。[统一包产品用例](../viewer_verify_output/web-product-i8s4anw2/report.json) · [飞行配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-terrain/matrix.json) · [滚轮配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-terrain/matrix.json) · [斜视配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-orbit-blue/matrix.json)
+
+针对在途上传从未被绘制的问题，试验提交 `fea33c8` 在桌面飞行中已有未上屏方案被取代时，让需要新 GPU 资源的后续方案经过一个显示周期的确认。根覆盖和全部资源已驻留的方案可以直接提交；取消会回收等待定时器，到达目标时立即恢复正常准入。帧管线回归覆盖被取代、复用驻留资源、确认到期和飞行结束四种情况。发行包 `64cd6b55` 核心 358,382 B，350 KiB、一致性和重建检查通过。实际节省的上传量、沿途覆盖和落点收敛以同输入硬件 A/B 实测为准。[待比较的发行包](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-upload-admission/release/current/manifest.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
