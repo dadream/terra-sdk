@@ -912,6 +912,12 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 飞行矩阵的首个预热在运动前收到两个完全相同的 rAF 时间戳，原解码器将其记为无效。修订 `a4f9835` 按相邻时间戳之间的实际正时长建立显示区间，保留原索引，拒绝倒退或非有限时钟。三个计时回归通过，旧追踪中该次去、返程各有 241 个实绘提交可以核对；两个先前有效的轨迹重算结果一致。该次失败仍保存在原账本，修订后的两轮预热与十轮交替重新计数。[原失败记录](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-complete-main-flight-retirements/runs.jsonl) · [修订后矩阵](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-renderer-intervals-flight-retirements/matrix.json)
 
+### 飞行中浏览器图层合成的同步回读
+
+在 V34 跨洲地形 Worker 冷缓存轨迹上，为交互调度包 `93271990` 增加浏览器图层和 GPU 追踪。两段各 4 秒的运动中，渲染主线程分别执行了 240 次 `GLES2::ReadPixels`。回读位于浏览器主帧的图层更新内，分别累计占用 834、878 ms；其中等待 GPU 命令缓冲区分别占用约 780、819 ms。去、返程浏览器主帧任务总占用约 1,192、1,321 ms，对应线程 CPU 时间约 428、515 ms。此轮在 1280×757、Intel Vulkan WebGL2、无窗口 Chromium 下取得，终点参考与回收通过。使用相同尺寸的空 WebGL 画布及有窗口回放核对显示路径，在分析中保留同步等待计入的完整帧预算。[Chrome 分层计时](../viewer_verify_output/flight-renderer-stages-bqljwu45/begin-main-frame.json) · [同轮参考及回收](../viewer_verify_output/flight-renderer-stages-bqljwu45/report.json)
+
+同包组合验证中，`5fbf1cbe` 通过七项产品用例。斜视 Blue Marble 的 Direct 热缓存一轮全部 249 次航向均赶上下一可绘制帧，P95 响应 0.7 ms，272 ms 到达 L7 图源上限；完整主线程 P95/P99 为 10.53/15.59 ms，后台最长单步 4.5 ms，超过 P99 和单步门槛。将已独立实测的交互帧调度合入同一工作分支，提交 `c34a216` 的发行包为 `41128d37`，核心 358,015 B，发行包重建一致性、平台边界、调度和帧管线回归均通过。其产品回归和三个地形、影像分项从同一包执行。[组合包产品回归](../viewer_verify_output/web-product-7gb7o9n1/report.json) · [斜视完整帧](../viewer_verify_output/performance-W3-I-1emf9p_j/renderer-frames.json) · [三项修订合并包](../viewer_verify_output/web-perf-baseline.5zOtpV/browser-interactive-flight-orbit/release/current/manifest.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
