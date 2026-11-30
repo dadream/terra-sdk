@@ -6,7 +6,7 @@ const {cameraSnapshot} = require('../camera/terra_camera_snapshot')
 const {depthEncoding, projectionMatrix} = require('../camera/depth_encoding')
 const {sharedTables, explicitUV, layoutKey, planLayout, buildLayout} = require('./layout_assets')
 const {TerrainNavigation, TerrainWork} = require('./terrain_navigation')
-const {projectedTexelBound} = require('./imagery_error')
+const {projectedTexelBound, fragmentBounds, frustumVisibility} = require('./imagery_error')
 const {GroundGrid} = require('./ground_grid')
 const {TerrainHeightQueries} = require('./terrain_height_queries')
 const {groundEnvelope} = require('./ground_envelope')
@@ -27,7 +27,7 @@ function quadrantBinding(adapter, draw, quadrant, level) {
 // pressure the GPU can hold its visible projection and the complete roots.
 class TerrainScene {
   constructor({manifest, imagery, recordUrl, tileUrl, maximumTileBytes, targetPixelError = 1.25, maximumTiles = 96, onState = () => {},
-    onFrame = () => {}, requestPresentation = null, mipmaps = false, shaded = false, imageTransport, ...options}) {
+    onFrame = () => {}, requestPresentation = null, mipmaps = false, shaded = false, preferVisible = false, imageTransport, ...options}) {
     this.adapter = new ImageryAdapter(imagery)
     if (!manifest || !Number.isFinite(manifest.radius) || manifest.radius < 0 || typeof tileUrl !== 'function' ||
         !Number.isInteger(maximumTileBytes) || maximumTileBytes < 1 ||
@@ -35,6 +35,7 @@ class TerrainScene {
       throw Error('Invalid terrain scene configuration')
     this.manifest = manifest; this.resolveTile = tileUrl; this.maximumTileBytes = maximumTileBytes
     this.targetPixelError = targetPixelError; this.maximumTiles = maximumTiles; this.onFrame = onFrame; this.onState = onState
+    this.preferVisible = preferVisible
     this.shaded = shaded; this.requestPresentation = requestPresentation; this.mipmaps = mipmaps && !!options.renderHAL.webgl2
     this.specs = new WeakSet(); this.serial = 0; this.imageryVersion = 0
     this.frame = null; this.frameTask = null; this.paused = false; this.closed = false
@@ -55,7 +56,7 @@ class TerrainScene {
       } else this.scheduleFrame()
     })
     this.navigation = new TerrainNavigation({pipeline: this.pipeline, source: this.source, recordUrl, rootFragments: manifest.radius ? 16 : 2,
-      publish: (cut, root, work, version) => this.publish(cut, root, work, version, false),
+      publish: (cut, root, work, version, error) => this.publish(cut, root, work, version, false, error),
       onState: status => {
         this.onState(status)
         if (this.shaded && (status.phase === 'settled' || status.phase === 'limited' && this.navigation.displayVersion === status.version))
@@ -76,8 +77,18 @@ class TerrainScene {
     this.snapshot = snapshot; this.view = {...camera}
     this.previewVersion = null
     const tangent = Math.tan((camera.verticalFov || Math.PI / 6) / 2)
+    const inView = frustumVisibility(snapshot.projectionView)
     this.frame = {projectionScale: [camera.height / (camera.width * tangent), 1 / tangent], projection: projectionMatrix(snapshot, depth), eyeOrigin: snapshot.cameraPosition, logDepth: depth.factor,
-      cull: 'cw', visible: draw => draw.viewVersion !== this.previewVersion || draw.visible}
+      // Moving an orbit camera forward along the same optical axis produces
+      // a sub-frustum. Keep its detail over the permanent root coverage.
+      reusesProjection: spec => {
+        const past=spec.camera
+        return past && !camera.model && camera.model===past.model && camera.range<=past.range &&
+          Math.abs(camera.longitude-past.longitude)<1e-10 && Math.abs(camera.latitude-past.latitude)<1e-10 &&
+          camera.targetHeight===past.targetHeight && camera.yaw===past.yaw && camera.tilt===past.tilt &&
+          camera.width===past.width && camera.height===past.height && camera.verticalFov===past.verticalFov
+      },
+      cull: 'cw', visible: draw => draw.viewVersion === this.previewVersion ? draw.visible : inView(draw.bounds)}
     this.scheduleFrame()
     return snapshot
   }
@@ -138,13 +149,13 @@ class TerrainScene {
       }
     } finally { shared.release() }
   }
-  *build(capture, layouts, root, version, fine, viewRestricted = false) {
+  *build(capture, layouts, root, version, fine, unavailable, firstTiles = null, viewRestricted = false, tileLimit = this.maximumTiles, allocationError = this.targetPixelError) {
     const resources = new Map(), draws = [], tiles = new Set(), adapter = this.adapter
     // Geometry and imagery can publish at different rates. Rebind each new
     // quadrant to its finest displayed ancestor in the active source.
     const displayed = this.pipeline.displayedCut && this.pipeline.displayedCut.spec
     const resident = !root && displayed && displayed.images === this.images && displayed.tiles
-    let imageryError = 0, sourceLimited = false, tileLimited = false, fade = false
+    let imageryError = 0, sourceLimited = false, tileLimited = false, fade = false, oversubscribed = false
     const buffer = (key, data, target = 'vertex') => {
       if (!resources.has(key)) resources.set(key, {key, kind: 'buffer', bytes: data.byteLength, target, *prepare() { return {data} }})
       return key
@@ -167,24 +178,29 @@ class TerrainScene {
       resources.set(position, {key: position, kind: 'buffer', target: 'vertex', bytes: quote.bytes, workspaceBytes: quote.workspaceBytes,
         prepare: () => this.pipeline.core.prepareGeometry(capture, draw.slot, layout, shading)})
       const metric = this.pipeline.geometryMetric(this.source, position), bindings = [], previous = []
-      const errorAt = (q, binding) => projectedTexelBound(metric, q, draw.origin, this.snapshot, this.view, binding, adapter.source.tile_size)
       for (let quadrant = 0; quadrant < 4; ++quadrant) {
         const ceiling = Math.min(draw.anchor[0] + adapter.levelOffset + 1, adapter.source.maximum_level)
+        const unitError = draw.visible ? projectedTexelBound(metric, quadrant, draw.origin, this.snapshot, this.view,
+          {uvScale: 1}, adapter.source.tile_size) : 0
         const bind = level => quadrantBinding(adapter, draw, quadrant, level)
         let ancestorLevel = resident ? ceiling : 0
         while (ancestorLevel && !resident.has(tileId(bind(ancestorLevel).resource))) --ancestorLevel
         const ancestor = bind(ancestorLevel)
         let level = fine ? 0 : ancestorLevel, bound = fine ? bind(0) : ancestor
-        while (fine && draw.visible && level < ceiling && errorAt(quadrant, bound) > this.targetPixelError)
-          bound = bind(++level)
+        if (fine && draw.visible && unitError > allocationError * bound.uvScale) {
+          level = Math.min(ceiling, Math.ceil(Math.log2(unitError / (bound.uvScale * allocationError))))
+          bound = bind(level)
+        }
+        while (firstTiles && level>ancestorLevel && !firstTiles.has(tileId(bound.resource))) bound=bind(--level)
         const desired = level
-        while (level && !tiles.has(tileId(bound.resource)) && tiles.size >= this.maximumTiles)
+        while (level && !tiles.has(tileId(bound.resource)) && tiles.size >= tileLimit)
           bound = bind(--level)
-        while (level && this.missingTiles.has(tileId(bound.resource))) bound = bind(--level)
+        if (level < desired) oversubscribed = true
+        while (level && unavailable.has(tileId(bound.resource))) bound = bind(--level)
         if (draw.visible) {
-          const actual = errorAt(quadrant, bound)
+          const actual = unitError / bound.uvScale
           imageryError = Math.max(imageryError, actual)
-          tileLimited = tileLimited || level < desired
+          tileLimited = tileLimited || level < desired || allocationError > this.targetPixelError && level < ceiling && actual > this.targetPixelError
           sourceLimited = sourceLimited || level === adapter.source.maximum_level && actual > this.targetPixelError
         }
         tiles.add(tileId(bound.resource))
@@ -201,56 +217,88 @@ class TerrainScene {
         cellType: 'uint8', shaded: this.shaded, worldOrigin: draw.origin, origin: draw.origin, bindings, previous: fine ? previous : undefined, visible: draw.visible, viewVersion: root ? -1 : version})
       yield
     }
-    if (!root && !viewRestricted && this.pipeline.rootCut) {
-      let bytes = 0
-      for (const row of resources.values()) if (row.kind === 'buffer') bytes += row.bytes
-      for (const row of this.pipeline.rootCut.spec.resources)
-        if (row.kind === 'buffer' && !resources.has(row.key)) bytes += row.bytes
-      if (bytes > this.pipeline.maximumGeometryBytes && capture.draws.some(draw => draw.visible) && capture.draws.some(draw => !draw.visible))
-        return yield* this.build(capture, layouts, root, version, fine, true)
+    if (!root && this.pipeline.rootCut) {
+      let geometryBytes = 0
+      const rootTextures = new Set()
+      for (const row of resources.values()) if (row.kind === 'buffer') geometryBytes += row.bytes
+      for (const row of this.pipeline.rootCut.spec.resources) {
+        if (row.kind === 'texture') rootTextures.add(row.key)
+        else if (!resources.has(row.key)) geometryBytes += row.bytes
+      }
+      const tileBytes = rgbaBytes(adapter.source.tile_size, adapter.source.tile_size, this.mipmaps)
+      const slots = Math.floor(Math.min(this.pipeline.maximumTextureBytes,
+        this.pipeline.maximumGpuBytes - geometryBytes) / tileBytes)
+      const active = new Set([...tiles].map(id => 'imagery/' + this.imageryVersion + '/' + id))
+      let permanent = 0
+      for (const key of rootTextures) if (!active.has(key)) ++permanent
+      if (!viewRestricted && (geometryBytes > this.pipeline.maximumGeometryBytes || fine && active.size + permanent > slots) &&
+          capture.draws.some(draw => draw.visible) && capture.draws.some(draw => !draw.visible))
+        return yield* this.build(capture, layouts, root, version, fine, unavailable, firstTiles, true, tileLimit, allocationError)
+      if (fine && active.size + permanent > slots && slots - permanent >= adapter.source.level_zero_columns * adapter.source.level_zero_rows)
+        return yield* this.build(capture, layouts, root, version, fine, unavailable, firstTiles, viewRestricted, slots - permanent, allocationError)
+      // A depth-first traversal can spend the last slot before reaching the
+      // centre of the screen. Coarsen the common error allowance until the
+      // entire view fits, while reporting error against the original target.
+      if (oversubscribed && allocationError < this.targetPixelError * 2 ** adapter.source.maximum_level)
+        return yield* this.build(capture, layouts, root, version, fine, unavailable, firstTiles, viewRestricted, tileLimit, allocationError * 2)
+      // Reserve complete coverage and primary textures first. A superseded
+      // fade texture may be retained only in the remaining funded slots.
+      if (fade) {
+        const keep = new Set([...rootTextures, ...active])
+        fade = false
+        for (const draw of draws) {
+          for (let q = 0; q < draw.previous.length; ++q) {
+            const old = draw.previous[q]
+            if (keep.has(old.texture) || keep.size < slots) keep.add(old.texture)
+            else draw.previous[q] = draw.bindings[q]
+            if (draw.previous[q].texture !== draw.bindings[q].texture) fade = true
+          }
+          yield
+        }
+        for (const [key,row] of resources) if (row.kind === 'texture' && !keep.has(key)) resources.delete(key)
+      }
     }
-    return {id: String(++this.serial), revision: capture.revision, tiles, images: this.images, fade, groundCapture: capture, viewRestricted, viewVersion: root ? -1 : version,
+    return {id: String(++this.serial), fragmentBounds, camera: this.view, revision: capture.revision, tiles, images: this.images, fade, viewRestricted, viewVersion: root ? -1 : version,
       imageryError: Number.isFinite(imageryError) ? imageryError : null, tileLimited, sourceLimited,
-      achievedError: !root && this.navigation.latest ? this.navigation.latest.feasibleThreshold : null, source: this.source, resources: [...resources.values()], cpuAssets: [...layouts.values()],
-      draws, release: () => capture.release()}
+      source: this.source, resources: [...resources.values()], cpuAssets: [...layouts.values()],
+      draws}
   }
-  async publish(cut, root, work, version, fine) {
+  *firstDetailTiles(spec) {
+    const shown=this.pipeline.displayedCut && this.pipeline.displayedCut.spec
+    if (!shown || shown.images!==this.images || shown.revision!==spec.revision) return null
+    const owner=this.pipeline.sources.get(this.images), candidates=new Map(), m=this.snapshot.projectionView
+    for(const draw of spec.draws) {
+      if(draw.visible) {
+        const origin=draw.worldOrigin
+        const coord=row=>m[row+3]+m[row]*origin[0]+m[row+1]*origin[1]+m[row+2]*origin[2]
+        const w=coord(12), distance=w>0?Math.hypot(coord(0),coord(4))/w:Infinity
+        for(const binding of draw.bindings) {
+          const key=binding.texture, tile=key.split('/').slice(2).join('/')
+          const cached=owner.entries.get(key)
+          if(shown.tiles.has(tile) || cached && cached.state==='ready')continue
+          if(!candidates.has(tile) || distance<candidates.get(tile)) candidates.set(tile,distance)
+        }
+      }
+      yield
+    }
+    // Cover the focus with one request wave, then publish the complete cut.
+    // Both stages use the same source, target tiles and normal resource limits.
+    const count=this.pipeline.maximumConcurrentRequests
+    if(candidates.size<=count)return null
+    return new Set([...candidates].sort((a,b)=>a[1]-b[1]).slice(0,count).map(x=>x[0]))
+  }
+  async publish(cut, root, work, version, fine, achievedError) {
     work.check()
     if (!fine) this.cancelImagery()
     const capture = cut.retain(), layouts = new Map(), images = this.images
-    let transferred = false
     try {
       await this.layouts(capture, work, layouts)
-      let spec = await work.wait(this.tasks.runBackground(this.build(capture, layouts, root, version, fine)))
-      if (fine) {
-        const checked = new Set()
-        for (;;) {
-          let missing = false
-          for (const row of spec.resources) {
-            const request = row.imageRequest
-            if (!request || this.roots.has(row.key) || checked.has(row.key)) continue
-            checked.add(row.key)
-            let ok = false
-            for (let attempt = 0; attempt < 2; ++attempt) {
-              work.check()
-              let input
-              try {
-                input = await work.wait(this.pipeline.request(request))
-                ok = input.status === 200
-                if (ok || input.status < 500) break
-              } catch (error) {
-                work.check()
-                if (error.retryable || error.code === 'core_fatal') throw error
-              } finally { if (input) input.release({cache: ok}) }
-            }
-            if (!ok) {
-              this.missingTiles.add(row.key.split('/').slice(2).join('/')); missing = true
-            }
-          }
-          if (!missing) break
-          spec = await work.wait(this.tasks.runBackground(this.build(capture, layouts, root, version, fine)))
-        }
-      }
+      const unavailable = fine ? new Set(this.missingTiles) : this.missingTiles
+      const projected = !root && this.preferVisible && capture.draws.some(draw=>!draw.visible)
+      const build = first => work.wait(this.tasks.runBackground(this.build(capture, layouts, root, version, fine, unavailable, first, projected)))
+      let spec = await build()
+      let firstTiles = fine && await work.wait(this.tasks.runBackground(this.firstDetailTiles(spec)))
+      if(firstTiles) spec=await build(firstTiles)
       if (root) for (const row of spec.resources) {
         if (!row.imageRequest || this.roots.has(row.key)) continue
         const lease = await work.wait(this.pipeline.request(row.imageRequest))
@@ -271,21 +319,50 @@ class TerrainScene {
         this.navigation.nativeMeshBudget = Math.max(1, Math.floor((this.pipeline.maximumGeometryBytes - rootBytes) *
           nativePositions / largestPositions))
       }
-      work.check(); this.specs.add(spec)
-      const stage = this.pipeline.stageCut(spec, {root})
-      transferred = true
-      await work.wait(stage)
-      if (!root && !fine && version === this.navigation.version) this.refineImagery(capture, version)
+      const retried = new Set()
+      for (;;) {
+        work.check()
+        spec.achievedError = achievedError
+        const held = capture.retain()
+        spec.groundCapture = held
+        spec.release = () => held.release()
+        this.specs.add(spec)
+        let stage
+        try { stage = this.pipeline.stageCut(spec, {root}) }
+        catch (error) { held.release(); throw error }
+        try {
+          // The stage already shares inputs, funds concurrent decode and
+          // keeps the displayed cut pinned until all required tiles exist.
+          await work.wait(stage)
+          if(firstTiles) {
+            firstTiles=null
+            spec=await build()
+            continue
+          }
+          break
+        } catch (error) {
+          work.check()
+          if (!fine || error.code !== 'image_http') throw error
+          const id = error.imageKey.split('/').slice(2).join('/')
+          if (unavailable.has(id) || id.startsWith('0/')) throw error
+          if (error.status === 404 || error.status === 410) {
+            this.missingTiles.add(id); unavailable.add(id)
+          } else if (error.status >= 500 && !retried.has(id)) retried.add(id)
+          else unavailable.add(id)
+          spec = await build(firstTiles)
+        }
+      }
+      if (!root && !fine && version === this.navigation.version) this.refineImagery(capture, version, achievedError)
       if (root && images === this.images) { this.committedImages = images; this.retirePreviousSources() }
     } finally {
       for (const lease of layouts.values()) lease.release()
-      if (!transferred) capture.release()
+      capture.release()
     }
   }
-  refineImagery(cut, version) {
+  refineImagery(cut, version, achievedError) {
     const work = new TerrainWork()
     this.imageryWork = work
-    const job = this.publish(cut, false, work, version, true).catch(error => {
+    const job = this.publish(cut, false, work, version, true, achievedError).catch(error => {
       if (error.name !== 'AbortError') this.onState({phase: 'imagery-limited', error})
     }).finally(() => { this.imageryJobs.delete(job); if (this.imageryWork === work) this.imageryWork = null })
     this.imageryJobs.add(job)

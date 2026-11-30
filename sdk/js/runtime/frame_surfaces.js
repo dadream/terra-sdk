@@ -14,7 +14,7 @@ function key(source, name) { return source.id + '/' + name }
 const surfaceMethods = {
   initializeSurfaces({renderHAL = null, maximumGpuBytes = 64 * 1024 * 1024,
     maximumGeometryBytes = maximumGpuBytes, maximumTextureBytes = maximumGpuBytes,
-    maximumSurfaceEntries = 8192, maximumSurfacePlans = 8, maximumUploadBatch = 4, validateCut = null} = {}) {
+    retainGeometry = false, maximumSurfaceEntries = 8192, maximumSurfacePlans = 8, maximumUploadBatch = 4, validateCut = null} = {}) {
     for (const [value, maximum] of [[maximumGpuBytes, Number.MAX_SAFE_INTEGER], [maximumSurfaceEntries, 65536],
       [maximumSurfacePlans, 64], [maximumUploadBatch, 32], [maximumGeometryBytes, maximumGpuBytes], [maximumTextureBytes, maximumGpuBytes]])
       if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw Error('Invalid surface capacity')
@@ -28,6 +28,7 @@ const surfaceMethods = {
     this.maximumSurfaceEntries = Math.min(maximumSurfaceEntries, renderHAL && renderHAL.stats().maximumResources || maximumSurfaceEntries)
     this.maximumSurfacePlans = maximumSurfacePlans
     this.maximumUploadBatch = Math.min(maximumUploadBatch, renderHAL && renderHAL.maximumBatch || maximumUploadBatch); this.validateCut = validateCut
+    this.idleGeometry = retainGeometry ? new Set() : null
     this.gpuEntries = new Map(); this.surfacePlans = new Set(); this.surfaceWork = new RequestQueue(); this.surfaceUploads = new RequestQueue()
     this.surfaceRetirements = new RequestQueue()
     this.surfaceStage = null; this.displayedCut = null; this.rootCut = null; this.surfaceFrame = null
@@ -36,7 +37,7 @@ const surfaceMethods = {
     this.surfaceEpoch = renderHAL ? renderHAL.stats().epoch : 0
     this.surfaceLost = false; this.surfaceDestroyed = !renderHAL; this.surfaceBridge = false
     this.surfaceListeners = new Set()
-    this.surfaceMetrics = {peakGpuBytes: 0, peakSurfaceWorkBytes: 0, cutsPublished: 0, rootBridges: 0, surfaceFailures: 0}
+    this.surfaceMetrics = {geometryCacheHits:0, geometryCacheEvictions:0, peakGpuBytes: 0, peakSurfaceWorkBytes: 0, cutsPublished: 0, rootBridges: 0, surfaceFailures: 0}
     if (renderHAL) this.unsubscribeSurface = renderHAL.onContextChange(event => this.surfaceContextChanged(event))
   },
   onSurfaceChange(listener) {
@@ -154,7 +155,20 @@ const surfaceMethods = {
         yield
       }
       if (rootTargetCount > pipeline.maximumSurfaceEntries) throw capacity('Root coverage and the complete target cut exceed GPU handle capacity')
-      plan.admission = {missingBytes, missingTextures, missingCount, retiring,
+      const eviction = []
+      if (pipeline.idleGeometry) {
+        let bytes = Math.max(pipeline.gpuBytes + missingBytes - pipeline.maximumGpuBytes,
+          pipeline.gpuBytes - pipeline.gpuTextureBytes + missingBytes - missingTextures - pipeline.maximumGeometryBytes)
+        let count = pipeline.gpuEntries.size + missingCount - pipeline.maximumSurfaceEntries
+        for (const entry of pipeline.idleGeometry) {
+          if (bytes <= 0 && count <= 0) break
+          if (!wanted.has(entry.descriptor.identity)) {
+            eviction.push(entry); bytes -= entry.descriptor.bytes; --count
+          }
+          yield
+        }
+      }
+      plan.admission = {eviction, missingBytes, missingTextures, missingCount, retiring,
         bridge: exceedsPools(targetBytes + rootBytes + displayBytes) || shared.size > pipeline.maximumSurfaceEntries}
       plan.version = version
     })())
@@ -176,7 +190,15 @@ const surfaceMethods = {
     if (queued) {
       const cost = this.surfacePreparationCost(queued)
       if (cost !== null && this.inputBytes() + cost <= this.inputCapacity()) return {kind: 'surface-prepare', entry: queued}
-      if (this.lruHead) return {kind: 'evict', entry: this.lruHead}
+      // A full transfer slot or active upload will wake the pump when its
+      // credit returns. Reclaim cached assets only for a persistent deficit.
+      if (cost !== null && this.inputBytes() - this.surfaceWorkBytes + cost > this.inputCapacity()) {
+        if (this.lruHead) return {kind: 'evict', entry: this.lruHead}
+        if (this.idleGeometry && this.inputCapacity()<this.maximumInputBytes &&
+            !this.surfacePendingRetirements && !this.surfaceRetirements.length) {
+          for(const entry of this.idleGeometry) if(entry.metric)return {kind:'surface-evict',entry}
+        }
+      }
     }
     const plan = this.surfaceStage
     if (plan && plan.state === 'waiting') {
@@ -189,6 +211,7 @@ const surfaceMethods = {
             this.gpuTextureBytes + plan.admission.missingTextures <= this.maximumTextureBytes &&
             this.gpuBytes - this.gpuTextureBytes + plan.admission.missingBytes - plan.admission.missingTextures <= this.maximumGeometryBytes &&
             this.gpuEntries.size + plan.admission.missingCount <= this.maximumSurfaceEntries) return {kind: 'surface-admit', plan}
+        else if (plan.admission.eviction.length) return {kind:'surface-evict', entry:plan.admission.eviction[plan.admission.eviction.length-1], eviction:plan.admission.eviction}
         // Unpinning queues retirement directly. Wait for that receipt; no
         // cache-wide scan or repeated retirement of an already queued row.
       }
@@ -201,6 +224,13 @@ const surfaceMethods = {
   advanceSurface(action) {
     if (action.kind === 'surface-admit') this.admitSurfacePlan(action.plan)
     else if (action.kind === 'surface-prepare') this.prepareSurfaceEntry(action.entry)
+    else if (action.kind === 'surface-evict') {
+      if (action.eviction) action.eviction.pop()
+      if (this.idleGeometry.delete(action.entry)) {
+        ++this.surfaceMetrics.geometryCacheEvictions
+        this.retireSurfaceEntry(action.entry)
+      }
+    }
     else if (action.kind === 'surface-upload') this.uploadSurfaceBatch()
     else if (action.kind === 'surface-retire-batch') this.retireSurfaceBatch()
     else if (action.kind === 'surface-pressure') this.renderHAL.finishPending('pressure')
@@ -222,6 +252,7 @@ const surfaceMethods = {
           plan.uninstalledBytes -= row.descriptor.bytes
           if (row.descriptor.kind === 'texture') plan.uninstalledTextures -= row.descriptor.bytes
         } else if (!entry.available) entry.descriptor = row.descriptor
+        if (pipeline.idleGeometry && pipeline.idleGeometry.delete(entry)) ++pipeline.surfaceMetrics.geometryCacheHits
         entry.pins.add(plan); plan.held.add(entry)
         if (!entry.available) ++plan.pending
         yield
@@ -344,10 +375,12 @@ const surfaceMethods = {
       --this.surfacePendingUploads
       for (const entry of entries) {
         entry.uploadPending = false; this.releaseSurfaceWorkspace(entry)
-        if (!batch.accepted || this.surfaceLost || entry.epoch !== this.surfaceEpoch) this.dropSurfaceEntry(entry)
+        // Retirement can finish while this upload still owns its workspace.
+        // The last receipt releases the entry once both physical owners are gone.
+        if (!entry.handle || this.surfaceLost || entry.epoch !== this.surfaceEpoch) this.dropSurfaceEntry(entry)
         else if (!['retiring', 'retireQueued'].includes(entry.state)) {
           entry.state = 'resident'
-          if (!entry.pins.size || this.destroyed) this.retireSurfaceEntry(entry)
+          if (this.destroyed || !entry.pins.size && !(this.idleGeometry && this.idleGeometry.has(entry))) this.retireSurfaceEntry(entry)
         }
       }
       if (this.destroyed) this.flushSurfaceDestroy()
@@ -365,6 +398,7 @@ const surfaceMethods = {
   },
   dropSurfaceEntry(entry) {
     if (entry.producer || entry.uploadPending || entry.handle) return
+    if (this.idleGeometry) this.idleGeometry.delete(entry)
     if (entry.queueIndex >= 0) (entry.state === 'prepared' ? this.surfaceUploads : entry.state === 'retireQueued' ? this.surfaceRetirements : this.surfaceWork).remove(entry)
     if (this.gpuEntries.get(entry.descriptor.identity) === entry) {
       this.gpuEntries.delete(entry.descriptor.identity); this.gpuBytes -= entry.descriptor.bytes; ++this.surfaceVersion
@@ -431,7 +465,8 @@ const surfaceMethods = {
       }
       const bindings = values => Object.freeze(values.map(binding => Object.freeze({...binding, texture: resource(binding.texture)})))
       for (const draw of plan.draws) {
-        const resolved = {...draw, positions: resource(draw.positions), uv: resource(draw.uv), cell: resource(draw.cell),
+        const bounds = plan.spec.fragmentBounds && plan.spec.fragmentBounds(pipeline.geometryMetric(plan.spec.source,draw.positions),draw.origin)
+        const resolved = {...draw, bounds, positions: resource(draw.positions), uv: resource(draw.uv), cell: resource(draw.cell),
           indices: resource(draw.indices), anchorOrigin: draw.origin, origin: new Float64Array(draw.origin),
           bindings: bindings(draw.bindings), previous: draw.previous && bindings(draw.previous)}
         if (pipeline.renderHAL.prepareDraw) pipeline.renderHAL.prepareDraw(resolved)
@@ -452,7 +487,8 @@ const surfaceMethods = {
     if (next && next.spec.viewRestricted && next.spec.viewVersion !== frame.viewVersion) {
       if (next === this.surfaceStage) this.cancelSurfacePlan(next)
       next = this.displayedCut
-      if (next && next.spec.viewRestricted && next.spec.viewVersion !== frame.viewVersion) next = this.rootCut
+      if (next && next.spec.viewRestricted && next.spec.viewVersion !== frame.viewVersion &&
+          !(frame.reusesProjection && frame.reusesProjection(next.spec))) next = this.rootCut
     }
     if (!next) return false
     const draws = next.visible
@@ -463,6 +499,13 @@ const surfaceMethods = {
       mix = Math.min(1, Math.max(0, (frame.time - next.fadeStart) / 150))
     }
     this.fading = mix < 1
+    const oldProjection=next.spec.viewRestricted && next.spec.viewVersion!==frame.viewVersion
+    if (oldProjection && this.rootCut) {
+      for(const draw of this.rootCut.resolved) {
+        for(let axis=0;axis<3;++axis)draw.origin[axis]=draw.anchorOrigin[axis]-(frame.eyeOrigin?frame.eyeOrigin[axis]:0)
+        draws.push(draw)
+      }
+    }
     for (const draw of next.resolved) {
       if (frame.visible && !frame.visible(draw)) continue
       for (let axis = 0; axis < 3; ++axis) draw.origin[axis] = draw.anchorOrigin[axis] - (frame.eyeOrigin ? frame.eyeOrigin[axis] : 0)
@@ -503,7 +546,14 @@ const surfaceMethods = {
     const cleanup = (function* () {
       for (const entry of plan.held) {
         entry.pins.delete(plan); plan.held.delete(entry)
-        if (!entry.pins.size) pipeline.retireSurfaceEntry(entry)
+        if (!entry.pins.size) {
+          if (pipeline.idleGeometry && entry.available && entry.descriptor.kind === 'buffer' &&
+              pipeline.sources.has(plan.spec.source) && !pipeline.destroyed && !pipeline.surfaceLost) {
+            entry.cacheOwner = plan.spec.source
+            entry.descriptor = {...entry.descriptor, prepare:null}
+            pipeline.idleGeometry.add(entry); ++pipeline.surfaceVersion
+          } else pipeline.retireSurfaceEntry(entry)
+        }
         yield
       }
     })()
@@ -529,6 +579,9 @@ const surfaceMethods = {
     Promise.resolve().then(() => { if (typeof plan.spec.release === 'function') return plan.spec.release() }).then(() => finished(), finished)
   },
   releaseSurfaceSource(source) {
+    if (this.idleGeometry) for (const entry of this.idleGeometry) if (entry.cacheOwner === source) {
+      this.idleGeometry.delete(entry); this.retireSurfaceEntry(entry)
+    }
     if (this.surfaceStage && (this.surfaceStage.spec.source === source ||
         this.surfaceStage.rows.some(row => row.descriptor.imageRequest && row.descriptor.imageRequest.source === source)))
       this.cancelSurfacePlan(this.surfaceStage)
@@ -554,6 +607,10 @@ const surfaceMethods = {
     if (!this.renderHAL) return
     if (this.surfaceFrame !== null) { this.tasks.cancelFrame(this.surfaceFrame); this.surfaceFrame = null }
     this.displayedCut = this.rootCut = null
+    if (this.idleGeometry) {
+      for (const entry of this.idleGeometry) this.retireSurfaceEntry(entry)
+      this.idleGeometry.clear()
+    }
     for (const plan of [...this.surfacePlans]) this.cancelSurfacePlan(plan)
     // Plan cleanup queues bounded retirement batches. Later completions also
     // retire any orphaned upload; they keep their credits until that receipt.

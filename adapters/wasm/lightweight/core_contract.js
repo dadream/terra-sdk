@@ -1,5 +1,7 @@
 'use strict'
 
+const {metricBytes} = require('../../../sdk/js/terrain/imagery_error')
+
 const {maximumEncodedRecordBytes} = require('../../../sdk/js/terrain/terrain_record')
 
 const WORKER_PROTOCOL = 3, MAXIMUM_BATCH = 4
@@ -48,7 +50,7 @@ function geometryQuote(dimension, layout, worker = false, shading = null) {
   const bytes = vertices * (shading ? 16 : 12), sourceVertices = (dimension + 1) * (dimension + 2) / 2
   // Output + driver envelope, sampled source, and one bounded ABI sample.
   // Worker additionally reserves a full source while ownership is in transit.
-  return {bytes, workspaceBytes: bytes * 2 + sourceVertices * ((worker ? 24 : 12) + (shading ? 3 : 0)) + (shading ? 224 : 0) + 256 * 20, sourceVertices}
+  return {bytes, workspaceBytes: bytes * 2 + sourceVertices * ((worker ? 24 : 12) + (shading ? 3 : 0)) + (shading ? metricBytes : 0) + 256 * 20, sourceVertices}
 }
 function sharedSelection(patterns, maximumBytes) {
   if (!Array.isArray(patterns) || !patterns.length || patterns.length > 9 || new Set(patterns).size !== patterns.length ||

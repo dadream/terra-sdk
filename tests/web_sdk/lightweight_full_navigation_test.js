@@ -27,7 +27,10 @@ void (async () => {
       recordUrl:row=>'/records/'+[row.kind,...row.id].join('_')+'.bin',tileUrl:()=>'/tile.jpg',
       onState:state=>{if(state.error)errors.push([state.phase,state.error.message])},
       onFrame:()=>{
-        const capture=scene.pipeline.displayedCut.spec.groundCapture
+        const published=scene.pipeline.displayedCut.spec, capture=published.groundCapture
+        const expected=reference.cuts.find(c=>c.closedSurfaceCount===capture.draws.length)
+        if(expected) assert(Math.abs(published.achievedError-expected.threshold)<1e-8,
+          'Imagery publication changed terrain precision for revision '+capture.revision)
         if(observed.has(capture.revision))return
         observed.add(capture.revision)
         const draws=capture.draws, keys=draws.map(d=>[d.level,...d.id,d.fragment].join('/')).sort().join('\n')
@@ -48,6 +51,9 @@ void (async () => {
     let colored=0
     for(let i=0;i<pixels.length;i+=4) if(pixels[i]>40 || pixels[i+1]>40) ++colored
     const projected=scene.pipeline.displayedCut.spec
+    const displayedCapture=projected.groundCapture.retain()
+    assert(displayedCapture.revision===projected.revision,'Displayed surface lost its terrain lease')
+    displayedCapture.release()
     assert(projected.viewRestricted && projected.draws.length===reference.cuts[2].visibleSurfaces &&
       scene.pipeline.stats().gpuGeometryBytes<=20*1048576,'Visible-cut geometry exceeded its quota or dropped a visible member')
     scene.preview({...camera,yaw:camera.yaw+Math.PI})

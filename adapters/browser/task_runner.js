@@ -2,6 +2,8 @@
 
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 
+const {createBrowserTaskTimers} = require('./task_timers')
+
 function createBrowserTaskRunner(canvas, options = {}) {
   const view = canvas && canvas.ownerDocument && canvas.ownerDocument.defaultView
   if (!view || !view.performance || typeof view.performance.now !== 'function' ||
@@ -13,9 +15,8 @@ function createBrowserTaskRunner(canvas, options = {}) {
     nowMs: () => view.performance.now(),
     scheduleFrame: callback => view.requestAnimationFrame(callback),
     cancelFrame: handle => view.cancelAnimationFrame(handle),
-    setTimer: (callback, delay) => view.setTimeout(callback, delay),
-    clearTimer: handle => view.clearTimeout(handle)
-  }, options)
+    ...createBrowserTaskTimers(view)
+  }, {maximumSteps:512, ...options})
 }
 
 module.exports = {createBrowserTaskRunner}

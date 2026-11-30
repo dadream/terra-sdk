@@ -5,7 +5,7 @@ const {TerrainCoreFacade} = require('./core_facade')
 const {TerrainCoreWorkerEndpoint} = require('./core_worker_endpoint')
 const {wireError} = require('./core_contract')
 
-function installTerrainCoreWorker(scope, {createCore, taskOptions, facadeOptions} = {}) {
+function installTerrainCoreWorker(scope, {createCore, taskOptions, facadeOptions, timers} = {}) {
   if (!scope || typeof scope.addEventListener !== 'function' || typeof scope.postMessage !== 'function' ||
       typeof scope.close !== 'function' || typeof createCore !== 'function') throw Error('Invalid terrain Worker bootstrap')
   let stopRequested = false, core = null, tasks = null, facade = null
@@ -16,7 +16,7 @@ function installTerrainCoreWorker(scope, {createCore, taskOptions, facadeOptions
   const ready = (async () => {
     core = await createCore()
     tasks = new TaskRunner({nowMs: () => scope.performance.now(),
-      setTimer: (callback, delay) => scope.setTimeout(callback, delay), clearTimer: handle => scope.clearTimeout(handle),
+      setTimer: (callback, delay) => scope.setTimeout(callback, delay), clearTimer: handle => scope.clearTimeout(handle), ...timers,
       scheduleFrame() { throw Error('Numeric Worker cannot schedule a render frame') }, cancelFrame() {}}, taskOptions)
     facade = new TerrainCoreFacade({...facadeOptions, core, tasks})
     const endpoint = new TerrainCoreWorkerEndpoint({facade, tasks, port: {

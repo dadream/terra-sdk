@@ -1,5 +1,6 @@
 'use strict'
 
+const {createBrowserTaskTimers} = require('./task_timers')
 const {installTerrainCoreWorker} = require('../wasm/lightweight/core_worker_bootstrap')
 const {instantiate} = require('../wasm/lightweight/terra_abi')
 const {createBrowserTransport} = require('./transport')
@@ -20,7 +21,7 @@ function install(scope) {
     config = message.config; url = message.url; resolve()
   }
   scope.addEventListener('message', start)
-  installTerrainCoreWorker(scope, {async createCore() {
+  installTerrainCoreWorker(scope, {timers:createBrowserTaskTimers(scope), taskOptions:{maximumSteps:512}, async createCore() {
     await setup
     if (!config || typeof url !== 'string') throw Error('Numeric worker initialization was cancelled')
     return instantiate(await loadTerrainWasm(createBrowserTransport(scope), url), config)

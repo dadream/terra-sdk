@@ -29,7 +29,7 @@ function lightweightProfile(name, options = {}) {
   return {name, framebufferBytes, dpr: value.dpr, sse: value.sse,
     core: {maximumMemoryBytes: wasm, recordBytes: Math.min(geometry, value.records * MiB, Math.floor(wasm / 5)),
       heightBytes: Math.min(geometry * 2, value.heights * MiB, Math.floor(wasm / 2)), maximumNodes: 8192},
-    pipeline: {maximumCpuBytes: cpu, maximumInputBytes: input, maximumGpuBytes: gpu, maximumGeometryBytes: geometry,
+    pipeline: {preferVisible: name === 'desktop', retainGeometry: name === 'desktop', maximumCpuBytes: cpu, maximumInputBytes: input, maximumGpuBytes: gpu, maximumGeometryBytes: geometry,
       maximumTextureBytes: textures, maximumTiles: value.tiles, maximumCpuAssets: 256,
       maximumConcurrentRequests: cap(options, 'maximumTextureRequests', name === 'mini' ? 4 : 6), mipmaps: name === 'desktop'}}
 }

@@ -18,7 +18,7 @@ function observe(promise) {
 }
 async function flush() { for (let i = 0; i < 32; ++i) await Promise.resolve() }
 function setup({maximumGpuBytes = 220, maximumInputBytes = 160, maximumCompletions = 8,
-  maximumSurfaceEntries = 8192, fallback = false, imageDecoder = null,
+  maximumSurfaceEntries = 8192, retainGeometry = false, fallback = false, imageDecoder = null,
   transport = {fetch() { throw Error('Unexpected request') }}} = {}) {
   const timers = new Map(), frames = new Map(); let serial = 0
   const clock = {nowMs: () => 0, setTimer(fn) { const id = ++serial; timers.set(id, fn); return id }, clearTimer(id) { timers.delete(id) },
@@ -76,7 +76,7 @@ function setup({maximumGpuBytes = 220, maximumInputBytes = 160, maximumCompletio
   }
   const tasks = new TaskRunner(clock, {maximumSteps: 3})
   const p = new FramePipeline({tasks, transport, imageDecoder, renderHAL: hal,
-    maximumGpuBytes, maximumInputBytes, maximumSurfaceEntries, maximumUploadBatch: 2, validateCut: cut => {
+    maximumGpuBytes, maximumInputBytes, maximumSurfaceEntries, retainGeometry, maximumUploadBatch: 2, validateCut: cut => {
       const ordered = cut.draws.slice().sort((a, b) => a.interval[0] - b.interval[0])
       return ordered.length === cut.fragments && ordered[0].interval[0] === 0 && ordered[ordered.length - 1].interval[1] === 1 &&
         ordered.every((draw, index) => index === 0 || ordered[index - 1].interval[1] === draw.interval[0])
@@ -157,6 +157,65 @@ async function failureAndCancellation() {
   assert.throws(() => t.p.stageCut(invalid), /complete closed cut/)
   const cancelled = t.cut('cancelled', 2).start(); cancelled.cancel(); await t.drain()
   assert(cancelled.result.error); assert.strictEqual(t.p.stats().gpuBytes, 94)
+  await t.clean()
+}
+
+async function projectedZoomCoverage() {
+  const t=setup()
+  t.cut('world',1).start(true);await t.ready();t.draw()
+  t.cut('visible',2,{viewRestricted:true,viewVersion:1}).start()
+  await t.ready();t.p.renderFrame({viewVersion:1})
+  assert.strictEqual(t.p.lastDrawCount,2)
+  t.p.renderFrame({viewVersion:2,reusesProjection:()=>true})
+  assert.strictEqual(t.p.lastDrawCount,3)
+  assert.strictEqual(t.p.displayedCut.spec.id,'visible')
+  t.p.renderFrame({viewVersion:3,reusesProjection:()=>false})
+  assert.strictEqual(t.p.lastDrawCount,1)
+  assert.strictEqual(t.p.displayedCut,t.p.rootCut)
+  await t.clean()
+}
+
+async function reuseIdleGeometry() {
+  const t = setup({retainGeometry:true, maximumGpuBytes:220, maximumInputBytes:512})
+  async function show(id, count, root=false) {
+    const cut=t.cut(id,count).start(root)
+    await t.ready(); t.draw(); await t.drain()
+    assert.strictEqual(cut.result.value,id)
+  }
+  await show('root',1,true)
+  await show('a',1)
+  const handle=[...t.p.gpuEntries.values()].find(e=>e.descriptor.key==='a/0').handle
+  await show('b',1)
+  assert(t.handles.has(handle))
+  await show('a',1)
+  assert.strictEqual([...t.p.gpuEntries.values()].find(e=>e.descriptor.key==='a/0').handle,handle)
+  // The target and permanent root fit, while retaining a and b would exceed
+  // the existing GPU budget. The root bridge and idle eviction must cooperate.
+  const target=t.cut('c',3).start()
+  await t.drain(); t.draw(); await t.ready(); t.draw(); await t.drain()
+  assert.strictEqual(target.result.value,'c')
+  assert(t.p.stats().geometryCacheHits>0 && t.p.stats().geometryCacheEvictions>0)
+  await t.clean()
+}
+
+async function retirementBeforeUploadReceipt() {
+  const t = setup({maximumInputBytes:512})
+  t.cut('root',1).start(true)
+  await t.ready(); t.draw(); await t.drain()
+  const barrier = deferred(), upload = t.hal.uploadBatch.bind(t.hal)
+  t.hal.uploadBatch = items => {
+    const batch = upload(items)
+    return {...batch, completion:Promise.all([batch.completion,barrier.promise])}
+  }
+  const staged = t.cut('superseded',2).start()
+  await t.ready()
+  staged.cancel()
+  await t.drain()
+  while (t.jobs.length) await t.gpu()
+  assert(t.p.stats().gpuBytes>94)
+  barrier.resolve()
+  await t.drain()
+  assert.strictEqual(t.p.stats().gpuBytes,94,'Retirement preceding the upload receipt stranded its credit')
   await t.clean()
 }
 
@@ -289,7 +348,7 @@ async function physicalGeometryPreparation() {
 async function main() {
   await closedHandoffAndBridge(); await failureAndCancellation(); await contextAndCompletionPressure(); await immediateContextRestore()
   await admissionAndFallback(); await imageUploadOwnership()
-  await physicalGeometryPreparation()
+  await physicalGeometryPreparation(); await retirementBeforeUploadReceipt(); await projectedZoomCoverage(); await reuseIdleGeometry()
   console.log('FramePipeline surfaces: whole-cut admission, no partial publication, root bridge, failed upload retention, context fencing and drained ownership passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

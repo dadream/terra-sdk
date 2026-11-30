@@ -293,10 +293,22 @@ class WebGLRenderHAL {
       gl.uniform1i(program.uniforms['texture' + index], index); gl.uniform1i(program.uniforms['old' + index], index + 4)
     }
     const rects = new Float32Array(16), previousRects = new Float32Array(16)
+    // The environment pass can change GL state between frames. Within a
+    // surface batch, consecutive terrain fragments share layouts and tiles.
+    const boundTextures = []
+    let lastDraw
+    const bindTexture = (unit, handle) => {
+      if (boundTextures[unit] === handle) return
+      gl.activeTexture(gl.TEXTURE0 + unit)
+      gl.bindTexture(gl.TEXTURE_2D, this.resources.get(handle).native)
+      boundTextures[unit] = handle
+    }
     for (const draw of draws) {
       for (const [name, handle, size] of [['position', draw.positions, 3], ['uv', draw.uv, 2], ['cell', draw.cell, 2]]) {
+        if (lastDraw && (name === 'uv' && draw.uv === lastDraw.uv ||
+            name === 'cell' && draw.cell === lastDraw.cell && draw.cellType === lastDraw.cellType)) continue
         gl.bindBuffer(gl.ARRAY_BUFFER, this.resources.get(handle).native)
-        gl.enableVertexAttribArray(program.attributes[name])
+        if (!lastDraw) gl.enableVertexAttribArray(program.attributes[name])
         gl.vertexAttribPointer(program.attributes[name], size, name === 'cell' && draw.cellType === 'uint8' ? gl.UNSIGNED_BYTE : gl.FLOAT, false, name === 'position' && shaded ? 16 : 0, 0)
       }
       if (shaded) {
@@ -304,16 +316,17 @@ class WebGLRenderHAL {
         gl.enableVertexAttribArray(program.attributes.normal); gl.vertexAttribPointer(program.attributes.normal, 4, gl.BYTE, true, 16, 12)
         gl.uniform3fv(program.uniforms.world, draw.worldOrigin)
       }
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.resources.get(draw.indices).native)
+      if (!lastDraw || draw.indices !== lastDraw.indices) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.resources.get(draw.indices).native)
       gl.uniform3fv(program.uniforms.origin, draw.origin); gl.uniform1f(program.uniforms.mix, draw.mix === undefined ? 1 : draw.mix)
       for (let index = 0; index < 4; ++index) {
         const current = draw.bindings[index], previous = draw.previous ? draw.previous[index] : current
-        gl.activeTexture(gl.TEXTURE0 + index); gl.bindTexture(gl.TEXTURE_2D, this.resources.get(current.texture).native)
-        gl.activeTexture(gl.TEXTURE0 + index + 4); gl.bindTexture(gl.TEXTURE_2D, this.resources.get(previous.texture).native)
+        bindTexture(index,current.texture)
+        bindTexture(index + 4,previous.texture)
         rects.set(current.rect, index * 4); previousRects.set(previous.rect, index * 4)
       }
       gl.uniform4fv(program.uniforms['rect[0]'], rects); gl.uniform4fv(program.uniforms['old_rect[0]'], previousRects)
       gl.drawElements(gl.TRIANGLES, draw.count, gl.UNSIGNED_SHORT, 0); ++this.metrics.drawCalls
+      lastDraw = draw
     }
     if (this.environmentPass) this.environmentPass.overlays(frame)
     if (gl.isContextLost()) { this.contextLost(); return false }

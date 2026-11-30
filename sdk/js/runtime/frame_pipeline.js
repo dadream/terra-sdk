@@ -26,7 +26,7 @@ class FramePipeline {
     maximumCpuBytes = 64 * 1024 * 1024,
     maximumEntries = 4096, maximumDemands = 8192, maximumSources = 16,
     imageDecoder = null, maximumConcurrentDecodes = 2, maximumImageEntries = 256,
-    renderHAL = null, maximumGpuBytes, maximumGeometryBytes, maximumTextureBytes, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut,
+    renderHAL = null, maximumGpuBytes, maximumGeometryBytes, maximumTextureBytes, retainGeometry, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut,
     core = null, maximumCoreJobs, maximumCpuAssets}) {
     for (const method of ['runBackground', 'destroy'])
       if (!tasks || typeof tasks[method] !== 'function') throw Error('Pipeline requires TaskRunner ' + method)
@@ -62,7 +62,7 @@ class FramePipeline {
     this.drained = new Promise((resolve, reject) => { this.resolveDrained = resolve; this.rejectDrained = reject })
     this.initializeCore({core, maximumCoreJobs})
     this.initializeCpuAssets({maximumCpuAssets})
-    this.initializeSurfaces({renderHAL, maximumGpuBytes, maximumGeometryBytes, maximumTextureBytes, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut})
+    this.initializeSurfaces({renderHAL, maximumGpuBytes, maximumGeometryBytes, maximumTextureBytes, retainGeometry, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut})
     this.observeBytes()
   }
   nextSerial() {
@@ -368,7 +368,7 @@ class FramePipeline {
         entry.inputLease = lease
         if (lease.status < 200 || lease.status >= 300) {
           entry.cacheInput = false
-          this.failImage(entry, Object.assign(Error('Image request returned HTTP ' + lease.status), {code: 'image_http', status: lease.status}))
+          this.failImage(entry, Object.assign(Error('Image request returned HTTP ' + lease.status), {code: 'image_http', status: lease.status, imageKey: entry.key}))
         } else this.inspectImage(entry)
       }, error => { if (entry.state !== 'released') this.failImage(entry, error) })
       // Reserve both continuation and response before any dispatch. An admitted

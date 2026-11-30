@@ -18,7 +18,7 @@ module.exports = async ({evaluate, call, deadline}) => {
     const sourceDisplayed=cut?.resources.some(r=>r.imageRequest?.source===scene.images) || false
     return {time:performance.now(), view:nav.version, presented:cut?.viewVersion, phase:nav.phase, sourceDisplayed,
       heldTerrainVersion:window.__wheelTerrainGate?.version,
-      range:v.getStatus().view.rangeMeters, source:scene.adapter.source.id, level:Math.max(-1,...levels),
+      target:v.getStatus().view.target, motion:v.getStatus().cameraMotion, range:v.getStatus().view.rangeMeters, source:scene.adapter.source.id, level:Math.max(-1,...levels),
       cut:cut?.id, fade:p.fading, imageJobs:scene.imageryJobs.size, error:v.getStatus().error}
   })()`)
   async function waitFor(test,label,ms=30000) {
@@ -42,14 +42,32 @@ module.exports = async ({evaluate, call, deadline}) => {
       await waitFor(s=>s.source===source && s.sourceDisplayed && s.level>=0,'switch to Tianditu')
     }
     const point=await evaluate("(()=>{const b=document.querySelector('canvas').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()")
+    if(name.startsWith('flight-')) {
+      const route=require('../../testdata/benchmarks/beijing-paris-return-v1.json')
+      report.destinations=[]
+      await evaluate('window.__terraProductDemo.viewer.camera.setView('+JSON.stringify(route.view)+');true')
+      for(const leg of route.motions) {
+        const options={path:leg.path,durationMs:leg.durationMs,rangeMeters:route.view.rangeMeters,
+          headingDegrees:route.view.headingDegrees,tiltDegrees:route.view.tiltDegrees}
+        await evaluate('window.__terraProductDemo.viewer.camera.flyTo('+JSON.stringify(leg.coordinate)+','+JSON.stringify(options)+');true')
+        const target=await waitFor(s=>s.motion.mode==='idle' && s.motion.progress===1 && s.presented===s.view &&
+          s.sourceDisplayed && s.level>=4 && !s.fade && !s.error &&
+          Math.abs(s.target.longitudeDegrees-leg.coordinate[0])+Math.abs(s.target.latitudeDegrees-leg.coordinate[1])<.0001,
+          leg.name+' detailed endpoint',60000)
+        report.destinations.push({name:leg.name,...target})
+        await capture(leg.name,point)
+      }
+      report.status='passed'
+      return
+    }
     const before=await sample()
     // Model a slow next terrain refinement after a real intermediate cut has
     // reached the screen. Its imagery must become visible while terrain waits.
     if (calibrated) await evaluate(`(() => {
       const nav=window.__terraProductDemo.viewer.runtime.scene.navigation
       const publish=nav.publish
-      nav.publish=async (cut,root,work,version) => {
-        await publish(cut,root,work,version)
+      nav.publish=async (cut,root,work,version,achievedError) => {
+        await publish(cut,root,work,version,achievedError)
         if (root || version!==nav.version || nav.view.camera.range>=${before.range/100}) return
         let release
         const promise=new Promise(resolve=>{release=resolve})

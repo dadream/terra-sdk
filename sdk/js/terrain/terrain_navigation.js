@@ -78,8 +78,12 @@ class TerrainNavigation {
       try {
         if (this.restore) {
           this.state('restoring')
-          if (this.root) await this.publish(this.root, true, work, version)
-          if (this.display) await this.publish(this.display, false, work, this.displayVersion)
+          if (this.root) await this.publish(this.root, true, work, version, null)
+          // The restored root covers any pose. A view-restricted detail cut
+          // can only be restored at its owning view; otherwise refine the
+          // latest view directly, as a stale GPU stage would be cancelled.
+          if (this.display && this.displayVersion === version && this.version === version)
+            await this.publish(this.display, false, work, version, this.displayError)
           work.check(); this.restore = false
         }
         if (!this.root) {
@@ -150,7 +154,7 @@ class TerrainNavigation {
     return {current, queue, capacity, rootsReady: readyRoots.size * 2 === this.rootFragments}
   }
   async converge(view, version, work, root) {
-    const request = {threshold: view.threshold, budget: root ? {...view.budget, topologyChanges: 0} : view.budget}
+    const request = {threshold: view.threshold, requestBatches: 4, budget: root ? {...view.budget, topologyChanges: 0} : view.budget}
     let stalled = false
     let current = await this.exchange(work, {...request, camera: view.camera})
     for (;;) {
@@ -216,11 +220,14 @@ class TerrainNavigation {
           work.check()
           if (!capture.draws.length || root && capture.draws.length !== this.rootFragments) throw Error('Incomplete terrain root coverage')
           this.preparedVersion = version
-          await this.publish(capture, root, work, version)
+          // Every imagery-only publication of this capture must keep its
+          // own precision, including while a finer numeric revision is busy.
+          const achievedError = root ? null : result.state.feasibleThreshold
+          await this.publish(capture, root, work, version, achievedError)
           work.check()
           const held = capture.retain()
           if (root) this.root = held
-          else { if (this.display) this.display.release(); this.display = held; this.displayVersion = version; this.displayCamera = view.camera }
+          else { if (this.display) this.display.release(); this.display = held; this.displayVersion = version; this.displayCamera = view.camera; this.displayError = achievedError }
           ++this.metrics.captures
         } finally { capture.release() }
         return true

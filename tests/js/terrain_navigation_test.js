@@ -31,9 +31,9 @@ async function main() {
   const source = pipeline.createSource('offline'), published = [], phases = []
   const navigation = new TerrainNavigation({source, pipeline, recordUrl: row => '/' + [row.kind, ...row.id].join('/'),
     onState: status => phases.push(status),
-    async publish(capture, isRoot) {
+    async publish(capture, isRoot, work, version) {
       const ids = capture.draws.map(draw => [draw.level, ...draw.id, draw.fragment].join('/')).sort()
-      published.push({isRoot, count: ids.length, hash: digest(Buffer.from(ids.join('\n')))})
+      published.push({isRoot, version, count: ids.length, hash: digest(Buffer.from(ids.join('\n')))})
     }})
   try {
     const camera = {width: 1280, height: 720, longitude: 116.5623, latitude: 40.74863,
@@ -50,6 +50,16 @@ async function main() {
     const sample = await core.queryHeight(navigation.display, camera.longitude, camera.latitude).promise
     const draw = navigation.display.draws.find(row => row.slot === sample.slot)
     assert(draw && draw.minimum <= sample.heightMeters && sample.heightMeters <= draw.maximum && draw.sampleSpacingMeters > 0)
+    // A source replacement restores roots while the camera's new view is
+    // pending. A projected GPU stage for the old version cannot be displayed.
+    const restored=published.length
+    navigation.restore=true
+    navigation.setView(camera,reference.cuts[2].threshold)
+    await navigation.whenIdle()
+    const replacement=published.slice(restored)
+    assert(replacement[0].isRoot && replacement.some(row=>!row.isRoot))
+    assert(replacement.every(row=>row.version===navigation.version),'Restored a stale projected cut')
+    assert.strictEqual(navigation.phase,'settled')
     assert.strictEqual(data.network.requests, 0)
   } finally {
     await navigation.destroy(); await pipeline.destroy(); await data.close()

@@ -22,6 +22,7 @@ import time
 from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw, ImageChops, ImageStat
+from workstation_web_state import upstream_state
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'viewer_verify_output'
@@ -94,8 +95,8 @@ def marker_tile(z, x, y, wheel_source=None):
 
 def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False):
     case=out/name
-    wheel = name.startswith('wheel-')
-    driver = 'imagery_wheel_driver.js' if wheel else 'product_release_driver.js'
+    imagery_case = name.startswith(('wheel-', 'flight-'))
+    driver = 'imagery_wheel_driver.js' if imagery_case else 'product_release_driver.js'
     profile=case/'profile'
     profile.mkdir(parents=True)
     with (case/'runner.log').open('w') as stream:
@@ -149,20 +150,13 @@ def deployed(browser):
         assert report['downloadSha256']==release['webSha256']
         for mode in ('globe','planar'):
             exercise(out,'deployed-'+mode,f'http://127.0.0.1:{port}/demo/{mode}/',browser,bootstrap,report)
-        for name in ('wheel-blue-marble','wheel-tianditu'):
+        for name in ('wheel-blue-marble','wheel-tianditu','flight-blue-marble','flight-tianditu'):
             exercise(out,name,f'http://127.0.0.1:{port}/demo/globe/',browser,bootstrap,report)
         report['passed']=True
     finally:
         try:
-            state = subprocess.check_output(['systemctl','--user','show','terra-sdk-web-local.service',
-                '-p','ActiveState','-p','MainPID'],text=True)
-            pid = int(re.search(r'^MainPID=(\d+)$',state,re.M)[1])
-            assert pid>0 and 'ActiveState=active' in state
-            # Inspect transport state on the workstation after browser teardown.
-            sockets = subprocess.check_output(['ss','-Hntp','state','established'],text=True)
-            remaining = [line for line in sockets.splitlines() if f'pid={pid},' in line and '49.233.185.96:80' in line]
-            report.update(servicePid=pid,upstreamSockets=remaining)
-            assert not remaining, remaining
+            report.update(upstream_state())
+            assert report['serviceActive'] and not report['upstreamSockets'], report['upstreamSockets']
         except BaseException:
             report['passed']=False
             raise
@@ -374,6 +368,10 @@ def main():
 def check_pixels(case,name):
     def read(label):
         with Image.open(case/(label+'.png')) as im: return im.convert('RGB')
+    if name.startswith('flight-'):
+        paris, beijing = read('paris'), read('beijing')
+        assert ImageChops.difference(paris,beijing).getbbox(), 'Flight destinations rendered identical center pixels'
+        return
     if name.startswith('wheel-'):
         assert ImageChops.difference(read('before'),read('after')).getbbox(), 'Wheel input left the map unchanged'
         return
