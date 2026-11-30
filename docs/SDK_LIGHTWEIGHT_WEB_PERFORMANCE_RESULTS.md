@@ -6,7 +6,7 @@
 
 ## 当前判断
 
-- **12 月 1 日 04:28 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。36 个独立组合中，11 个各取得首轮正式样本，25 个排队，完成十轮并通过的组合为 0/36。首轮有 3 个组合的全部阶段通过，另有 8 个组合至少一个阶段超限。北京地形 Worker 冷缓存首次放大的输入 P95 为 20.7 ms，跨洲地形 Worker 冷缓存返回北京的收敛时间为 1,033.3 ms；七个已有正式数据的斜视组合中，六个因后台单步 3.2–4.5 ms 超限，Blue Marble Direct 热缓存以 1.4 ms 通过该轮。地形和影像分项通过后再启动联合性能验收。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
+- **12 月 1 日 04:58 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。36 个独立组合中，11 个各取得首轮正式样本，25 个排队，完成十轮并通过的组合为 0/36。首轮有 3 个组合的全部阶段通过，另有 8 个组合至少一个阶段超限。北京地形 Worker 冷缓存首次放大的输入 P95 为 20.7 ms，跨洲地形 Worker 冷缓存返回北京的收敛时间为 1,033.3 ms；七个已有正式数据的斜视组合中，六个因后台单步 3.2–4.5 ms 超限，Blue Marble Direct 热缓存以 1.4 ms 通过该轮。地形和影像分项通过后再启动联合性能验收。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
 - **斜视影像仍有后台慢步。** 布局复用包 `5940dec7` 在 Blue Marble、Direct、热缓存下，首次专项回放的最长后台单步为 1.3 ms；交替对照的首次预热升至 8.7 ms，超过 2.5 ms 门槛。该预热提交了全部 249 次航向，均赶上下一可绘制帧，响应 P95 为 0.7 ms，38.1 ms 首见细节，263.1 ms 达到 L7 图源上限。元数据解码包 `35c31872` 也已通过七项产品回归，地形冷缓存回放的最长后台单步仍有 4.7 ms。[影像专项回放](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-layout-reuse/first-hardware.json) · [影像交替预热](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-layout-blue-oblique-direct-warm/runs.jsonl) · [地形冷缓存回放](../viewer_verify_output/performance-W3-T-k_ccrzic/measurements.json) · [解码包产品回归](../viewer_verify_output/web-product-e1sjffj1/report.json)
 - **斜视地形的缓存驱逐已在真实硬件上消除一次。** Direct 冷缓存修订包满收敛 103.9 ms，统一对照包三轮为 1,001.5–1,041.3 ms。修订包另一次带计数回放也没有驱逐。含相机调度的合并包已构建，正式稳定性仍待十轮对照。[分项结果与合并包](#斜视地形缓存修正与统一发行包)
 - **跨洲和斜视影像要按正确可见范围复测。** 已查实部分冻结网格只覆盖录制视角，旧夹具在相机转向后仍把它们当作完整地形提交。已有十轮记录的四个影像组合中，跨洲和斜视三个受此问题影响。北京滚轮的冻结网格没有被裁剪。地形单测直接运行真实选片。四个受影响的旧影像矩阵已停止并保留账本。[范围和地形驱逐实测](#冻结影像视域与转向中的地形驱逐)
@@ -863,11 +863,13 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 同一候选的地形冷缓存回放遇到两个 V33 未录入的地形请求，该轮作废。已补录并封存 V34，共 19,264 条记录；采集结束时本地服务正常，上游连接为零。对照包与候选包均使用 V34 重测该组合。[补录范围和退出状态](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v34-acquisition.json)
 
+飞行调度候选在 V34 又请求到一处尚未封存的沿途地形，三次请求同一地址；该轮退出清理正常，未计入速度对照。通过本机代理复核后，该地址及邻域共 71 条均为上游实际返回的 404。V35 保留这些原始响应，共 19,335 条；采集完成时上游连接为零，已对候选和对照分别启动同输入复测。[V34 无效尝试](../viewer_verify_output/performance-W2-T-xi8r6teb/run.json) · [V35 封存及关闭记录](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v35-acquisition.json)
+
 ### 跨洲地形返京的最终绘制批次
 
 从合并包的同一 Worker 冷缓存矩阵提取两轮预热和首轮正式记录。返京后最后一项地形传输分别在 233、242、255 ms 完成。随后，最终 588 个地形片段从送入绘制管线到提交画面分别花费 675、848、752 ms，三轮满收敛为 934、1,120、1,033 ms。同轮巴黎的最终批次为 592 个片段，用时 322、364、315 ms。巴黎终点累计 GPU 几何缓存驱逐均为零，返京终点分别为 191、384、211 个。阶段耗时包含准备、上传、等待和提交，具体各项继续分别测量。[同包逐航段的传输、暂存与展示时间](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/flight-terrain-final-stage.json)
 
-在可控 GPU 回执测试中，已确认的六个待驱逐缓冲区原先触发六个独立回收栅栏。修订 `a04801c` 按平台已配置的批量上限一起回收；测试上限为 2 时触发三个栅栏。测试同时检查物理回执前预算未释放、取消过时视图以及替换方案成功提交。试验包 `6bcf2d05` 核心为 357,995 B，已构建并进入 V34 硬件对照。首次正式记录的 33.3 ms 收敛差距继续以无插桩回放验收。[修订构建](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-retirement-batches/release.log)
+在可控 GPU 回执测试中，已确认的六个待驱逐缓冲区原先触发六个独立回收栅栏。修订 `a04801c` 按平台已配置的批量上限一起回收；测试上限为 2 时触发三个栅栏。测试同时检查物理回执前预算未释放、取消过时视图以及替换方案成功提交。试验包 `6bcf2d05` 核心为 357,995 B，已构建并进入 V34 硬件对照。首次正式记录的 33.3 ms 收敛差距继续以无插桩回放验收。 同包 `d7e0f6e1` 在 V34 输入的一轮无插桩复测中，巴黎 752.7 ms 达标，返京 1,003.9 ms，超出 3.9 ms。两程各有 240 次在途提交，资源回收检查通过。[修订构建](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-retirement-batches/release.log) · [V34 对照回放](../viewer_verify_output/performance-W2-T-lwmn2r29/measurements.json)
 
 在同一北京斜视地形依赖流上，精确数值键试验的十轮查找中位耗时为 1.153 ms，原字符串键为 10.556 ms；该数字仅衡量整批查找。另一次不透明表面采样器对照按旧、新、新、旧顺序重复绘制，相同的三个画面分别有 968,960 个像素，画面内各次比较差异均为零。第一次实验的单像素差异保留，继续作为合并前复核项。[冻结依赖查找](../viewer_verify_output/web-perf-baseline.5zOtpV/numeric-tracked-patch-keys/lookup-comparison.json) · [重复像素检查](../viewer_verify_output/sampler-repeat-pixels-vee4_3vp/report.json)
 
