@@ -918,6 +918,10 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 同包组合验证中，`5fbf1cbe` 通过七项产品用例。斜视 Blue Marble 的 Direct 热缓存一轮全部 249 次航向均赶上下一可绘制帧，P95 响应 0.7 ms，272 ms 到达 L7 图源上限；完整主线程 P95/P99 为 10.53/15.59 ms，后台最长单步 4.5 ms，超过 P99 和单步门槛。将已独立实测的交互帧调度合入同一工作分支，提交 `c34a216` 的发行包为 `41128d37`，核心 358,015 B，发行包重建一致性、平台边界、调度和帧管线回归均通过。其产品回归和三个地形、影像分项从同一包执行。[组合包产品回归](../viewer_verify_output/web-product-7gb7o9n1/report.json) · [斜视完整帧](../viewer_verify_output/performance-W3-I-1emf9p_j/renderer-frames.json) · [三项修订合并包](../viewer_verify_output/web-perf-baseline.5zOtpV/browser-interactive-flight-orbit/release/current/manifest.json)
 
+在保留产品的延迟上传校验后再比较 V34 跨洲地形，每一批都核对原调用参数、校验回执及首次真正引用句柄的成功绘制。对照包返京最终阶段用 161 批回收 161 个缓冲区，分批回收版用 8 批回收 128 个，全部为 16 个一批；阶段耗时分别为 659.5、338.1 ms。这次诊断验证了原产品路径中的批次变化。分批回收版在去程运动中又上传了 443 个 GPU 资源，其中 3 个在抵达后被绘制、440 个全轮都没有被绘制。返程运动中上传的 271 个资源全轮都没有被绘制。两段未被使用的上传合计 25,658,496 B。对照包同样出现 795 个全轮未被绘制的在途上传资源。下一项 SDK 优化可在快速换视区时推迟短命计划的首次 GPU 上传，保留根覆盖、驻留资源的重投影以及抵达后的立即精化；效果以沿途画面、上传量和落点收敛同时核对。[保留延迟校验的对照包](../viewer_verify_output/flight-upload-use-tfcqc03v/report.json) · [保留延迟校验的分批回收包](../viewer_verify_output/flight-upload-use-05ms6zzn/report.json)
+
+全屏 Globe 滚轮对照已取得第一个 A/B 预热。共享后台预算候选首次近景 911 ms 满收敛、输入到提交 P95 15.6 ms、完整主线程 P95 7.0 ms，三个阶段均通过该次计时。对照首次近景 935 ms、17.3 ms、9.6 ms，首次近景未通过，另外两个阶段通过。修订后的飞行矩阵首个 A/B 预热中，对照返京 1,068 ms、分批回收包 604 ms，两者的完整主线程预算仍超限。所有预热都排除在十轮正式分布以外。[全屏滚轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-fullscreen-renderer-wheel-work/runs.jsonl) · [跨洲飞行账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-renderer-intervals-flight-retirements/runs.jsonl)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
