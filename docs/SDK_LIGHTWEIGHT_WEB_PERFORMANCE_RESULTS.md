@@ -6,6 +6,7 @@
 
 ## 当前判断
 
+- **12 月 1 日 06:29，统一候选的桌面 A/B 已收到预热实测。** `41128d37` 的地形飞行在第一次预热去程有一次 11.1 ms 后台单步超限，第二次预热的去、返程均通过当轮计时。Blue Marble 斜视两次各提交全部 249 个航向，没有错过下一可绘制帧，主线程 P99 两次均超限。独立组合仍为地形 0/12、影像 0/24 通过正式验收。已建立 11 个组合的账本，含北京滚轮下两图源、Direct/Worker、冷/热缓存的 8 个独立影像组合。其余 25 个组合待排入同一桌面验收。[逐组合状态](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/desktop-independent-qualification-0629.json) · [新实测与后续候选](#统一候选的桌面预热与飞行上传复测)
 - **12 月 1 日 06:14，桌面性能基线仍待放行。** 统一候选 `41128d37` 通过七项 Web 产品回归。按有窗口、回放后校验硬件合成的新口径，地形 0/12、影像 0/24 个组合完成验收；已为三个组合建立 A/B 账本，其余 33 个尚未进入这一口径。分项验收完成后再启动联合优化。本机 18766 继续运行功能基线 `fd6f2810`。[正式组合状态快照](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/desktop-independent-qualification-0614.json) · [统一候选产品回归](../viewer_verify_output/web-product-i8s4anw2/report.json)
 - **12 月 1 日完整主线程复核。** 交互帧共用后台预算的候选通过七项 Web 产品回归。冷缓存跨洲地形一轮去、返程主线程 P95 为 11.22、11.34 ms，目标为 8 ms；首次全面计时矩阵已完成修正版对照包的第一个有效预热。斜视修订在两种图源各五个相同眼点均能保留细节，已与飞行回收修订打成同一 Web 包。独立组合仍为 0/36 完成验收。[新包、控制条件与原始证据](#单帧后台预算与两种图源的转向结果)
 - **12 月 1 日 05:11 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。旧矩阵的 36 个独立组合中，11 个各保留一轮正式样本，25 个未开始；完成十轮并通过完整门槛的组合为 0/36。11 项旧矩阵调度已在子用例等待硬件锁、没有活动浏览器时结束，账本保留。按原帧回调计时口径，有 3 个组合首轮各阶段均通过，8 个至少一个阶段超限。完整主线程占用尚待复测。北京地形 Worker 冷缓存首次放大的输入 P95 为 20.7 ms，跨洲地形 Worker 冷缓存返回北京的收敛时间为 1,033.3 ms；七个已有正式数据的斜视组合中，六个因后台单步 3.2–4.5 ms 超限，Blue Marble Direct 热缓存以 1.4 ms 通过该轮。地形和影像分项通过后再启动联合性能验收。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
@@ -936,6 +937,14 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 北京全屏原生滚轮、天地图影像独立、Worker 冷缓存的有窗口专项回放中，统一候选 `41128d37` 首次拉近在 373.6 ms 出现首个细节，666.1 ms 满收敛。首次拉近、返回全球、再次拉近的输入到提交 P95 为 11.6、8.0、8.3 ms，三段都没有错过下一可绘制帧。首次拉近主线程 P95 为 5.67 ms，P99 为 12.79 ms，超出 12 ms 门槛；另外两段分别在 373.8、377.8 ms 满收敛，通过该轮各项计时。此轮早于正式测试器，不能计入十轮验收。[输入、终点与参考画质](../viewer_verify_output/performance-W1X-I-8rmol4dn/measurements.json) · [逐帧主线程占用](../viewer_verify_output/performance-W1X-I-8rmol4dn/renderer-frames.json)
 
 同一专项包 `93271990` 使用相同 V35 输入、相同跨洲地形 Worker 冷缓存轨迹。有窗口时去、返程主线程 P95 为 6.45、5.97 ms，无窗口时为 10.82、11.68 ms；两种模式去程满收敛均约 800 ms，返程分别为 533、552 ms。有窗口去程最长后台单步仍为 9.8 ms，较 2.5 ms 预算多 7.3 ms。正式桌面验收保留有窗口合成校验和逐帧占用两项。[有窗口完整帧](../viewer_verify_output/performance-W2-T-3r8h_m7s/renderer-frames.json) · [无窗口完整帧](../viewer_verify_output/performance-W2-T-lr48jxvk/renderer-frames.json)
+
+### 统一候选的桌面预热与飞行上传复测
+
+在正式测试器上，`41128d37` 的首次跨洲地形 Worker 冷缓存预热去、返程分别在 766.6、549.4 ms 满收敛，主线程 P95 为 6.42、6.06 ms。去程后台单步为 11.1 ms，返程各项通过。第二次预热两段均通过，满收敛为 799.1、533.0 ms，最长单步降到 2.0、0.9 ms。北京滚轮地形首次预热的近景单步也曾达到 5.6 ms。在两轮对应的完整主线程追踪中，去程与近景各只有一个浏览器 DOM 调度任务长到足以容纳该超时单步。两项任务的墙钟耗时分别为 11.53、5.69 ms，线程 CPU 时间分别为 0.395、0.200 ms。等待期间是否涉及 GPU、操作系统调度或其他同步点，需用单步标记区分。[跨洲账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-terrain/runs.jsonl) · [完整帧任务区间](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/desktop-warmup-task-attribution.json)
+
+在相同 V35 输入、有窗口模式、硬件及采集代码下，统一候选在去程运动期间产生 1 个始终没有被绘制的 GPU 上传（35,376 B），返程为零；上传确认试验包 `64cd6b55` 两段均为零。两包在落点仍实际上传资源，参考视图、地形拓扑、覆盖及关闭检查均通过。与此同时，两包途中被取消的绘制计划数去、返程分别为 67/85 和 172/223。独立的无插桩同条件回放中，统一候选的两段满收敛为 799.6、533.1 ms，试验包为 816.8、500.2 ms，两包均通过当轮计时。较早 V34 无窗口对照中发现的 711 个无效上传属于不同包和运行环境。当前证据不足以据此替换统一候选。[V35 实际上传及取消](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-upload-admission/paired-physical-use-v35.json) · [统一候选完整帧](../viewer_verify_output/performance-W2-T-62mhqe41/renderer-frames.json) · [试验包完整帧](../viewer_verify_output/performance-W2-T-w1zlyrdq/renderer-frames.json)
+
+Blue Marble 斜视 Direct 热缓存首次预热中，统一候选在落点后 0.3 ms 已显示细节，265.1 ms 达到 L7 上限；航向响应 P95 为 0.8 ms，完整主线程 P99 为 13.87 ms。482 个运动显示帧中有 8 个主线程耗时超过 12 ms，一个帧的 DOM 调度任务累计占用 15.33 ms，另一个帧有 12.41 ms 属于 V8 年轻代回收及增量标记任务。重复调用公开的 `camera.setView()` 不会触发滚轮或内置飞行的交互状态。试验提交 `49b5009` 为连续相机预览共用每帧后台额度，在最后一次预览后 50 ms 到期。单次设定视角与连续预览、无 rAF 恢复的调度测试均通过；发行包 `e44d6db4` 核心 358,067 B，已通过重建一致性和 350 KiB 门槛。[斜视预热账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-orbit-blue/runs.jsonl) · [候选包](../viewer_verify_output/web-perf-baseline.5zOtpV/camera-preview-frame-budget/release/current/manifest.json)
 
 ## 放行条件
 
