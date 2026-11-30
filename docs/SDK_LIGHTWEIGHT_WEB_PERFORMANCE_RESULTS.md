@@ -636,6 +636,29 @@ V25 北京—巴黎往返，两个包各经过两轮预热及十轮 Worker 热�
 
 对跨洲返航候选 `a590115` 单测真实数值核心。使用冻结的初始及两个落点相机，热缓存重置到已完成的北京相机。父版本返回巴黎依次发布 200、292、1,166 个片段，返回北京发布 220、298、1,136 个；候选各只发布最终的 1,166 和 1,136 个。两者使用相同的 1,380 个输入，两地完整地形成员与外部参考相同。硬件 V25 初测也在两个落点直接提交精细地形，但中途有两个未冻结响应，整次回放未计入达标数据。[冻结相机数值对照](../viewer_verify_output/native-flight-endpoints-s41ka3v8/summary.json) · [V25 失败回执](../viewer_verify_output/performance-W2-T-ood8f0oh/run.json)
 
+### 返航时的地形依赖扫描
+
+候选 `56d1636` 只对已经按目标精度收敛、此后未发生驱逐的相机位置合并依赖查询。每次交换最多推进八个原有预算步，每步仍可让出执行。发现待处理输入、高程或容量压力时交回导航层。实际 Wasm 的取消、资源清理、Worker 与 Direct 几何一致性测试通过，包 `bf02dee3…` 的核心大小为 351,298 B。
+
+在同一条 249 航向斜视轨迹上，对每个中间航向分别限制数值推进次数。两包逐航向执行的推进次数、使用的输入、发布的地形和终点依赖缺失记录均可核对。四种设置下，完整地形均为 2,097 个片段，其中 1,333 个可见片段均与外部参考一致。下表只计返回终点的工作。[逐组数据及重放程序](../viewer_verify_output/native-orbit-frontier-5v_7b2_b/fixed-summary.json)
+
+| 每航向最多推进步数 | 终点数值推进，两包相同 | 依赖读取行数，父包 → 候选 | 导航与内核交换次数，父包 → 候选 |
+| --- | ---: | ---: | ---: |
+| 4 | 10 | 1,050 → 1,050 | 5 → 5 |
+| 10 | 51 | 20,099 → 2,100 | 55 → 13 |
+| 12 | 13 | 3,150 → 2,100 | 11 → 8 |
+| 16，途中驱逐 1,368 次 | 169 | 27,447 → 27,447 | 199 → 199 |
+
+跨洲数值回放中，两包冷启动和首次抵达两地的推进及交换次数一致。热缓存回访巴黎的交换从 56 降到 18 次，返回北京从 55 降到 16 次，均保持地形成员、精度、发布序列及输入集合。上一版返航候选 `a590115` 在完整 V26 离线硬件回放中，巴黎和北京各一次提交目标地形，分别为 592、588 个可见地块，满收敛分别为 203、184 ms。北京有一次 3.0 ms 后台单步。合并依赖扫描后的硬件表现另行测量。[跨洲数值对照](../viewer_verify_output/native-flight-endpoints-s41ka3v8/frontier-checkpoint-summary.json) · [V26 硬件回放](../viewer_verify_output/performance-W2-T-p9pp7a8i/measurements.json)
+
+### 北京冷缓存与内核排序
+
+Direct 限时包 `5b80391f…` 在一轮北京冷缓存硬件回放中，首次近景、返回全球、再次近景分别在 1,021、121、194 ms 满收敛。三段输入 P95 为 7.6、6.6、13.2 ms，均赶上下一可绘制帧；最长后台单步为 2.0、2.0、1.9 ms。仅首次近景超出收敛门槛 21 ms。七项独立产品入口回归通过。[冷缓存端到端计时](../viewer_verify_output/performance-W1X-T-9nc9j_48/measurements.json) · [产品回归](../viewer_verify_output/web-product-xhht1hhv/report.json)
+
+地形细化与依赖排序使用反向 Morton 顺序。候选 `eb90c1d` 直接比较坐标各位，在同一位按 z、y、x 的顺序判断，省去两次逐位展开编码。对 32 个位位置、轴间同位决胜、相等点及随机坐标进行了 1,162,322 次新旧实现比较，顺序全部相同。Native 与 Wasm ABI 输出也与发布基线逐字节一致。候选发行包 `7aba4db9…` 为 351,379 B，JavaScript 相同的原内核包为 `35baad79…`。[坐标比较结果](../viewer_verify_output/web-perf-baseline.5zOtpV/direct-morton-order/order-equivalence.json) · [编译与发行验证](../viewer_verify_output/web-perf-baseline.5zOtpV/direct-morton-order/wasm-build.log)
+
+在同一组 767 个输入上跑北京全球与近景八个终点，两种内核各交错执行三次。关闭时间上限、固定每次数值工作量时，每轮均为 928 次推进，八个终点的地块顺序逐一相同；推进调用累计耗时中位数由 700 ms 降至 305 ms。开启 1.25 ms 时间预算后，两包仍在全部终点达到外部参考地形成员和精度，但按时间分片会改变实际地块提交顺序。该组数值计时不包含浏览器输入、绘制和网络。Direct 冷缓存十轮使用相同 JavaScript 的两包做端到端对照。[分轮结果与 Wasm 摘要](../viewer_verify_output/web-perf-baseline.5zOtpV/direct-morton-order/numeric-summary.json) · [硬件对照配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-direct-morton-cold/matrix.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
