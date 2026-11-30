@@ -750,6 +750,14 @@ Blue Marble 斜视 Direct 热缓存各一次，统一包 `d96fa475…` 实际提
 
 跨洲地形 Direct 热缓存用 V31 回放统一候选时，另有 7 个不同的地块地址未录入，该轮排除。V32 对照数据清单后补采 357 个响应，其中这 7 项均是上游明确返回的缺片。输入库现有 19,069 项，采集进程已退出，服务正常，上游连接清零。跨洲地形与影像两组已使用同一份 V32 输入。[V31 失败回执](../viewer_verify_output/performance-W2-T-n88xa380/run.json) · [V32 补录](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v32-acquisition.json) · [组间条件与清理](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-priority-v32-migration.json)
 
+### 真实后台优先级与 GPU 回收
+
+修正后的统一候选北京滚轮预热已在支持 `scheduler.postTask` 的 Chromium 上实际运行。首次地形拉近记录到 372 次后台优先级和 734 次默认优先级的零延时任务，首次影像拉近分别为 93 和 90 次。Direct 冷缓存地形三段满收敛 972.8、106.1、163.9 ms，可信滚轮输入 P95 为 11.5、7.0、16.70 ms。最后一段略超测试器使用的精确 60 Hz 周期 16.6667 ms。Blue Marble 独立影像 Worker 冷缓存三段输入 P95 为 22.7、8.2、20.4 ms；两次近景到页面采样时已经分别达到 18.9 和 17.9 ms。两组每个事件都赶上下一可绘制帧。这是各自第一轮预热。[原始条件、各阶段计时及任务优先级](../viewer_verify_output/web-perf-baseline.5zOtpV/first-priority-preserved-wheel.json)
+
+同一硬件及地形夹具下，Worker 冷缓存斜视首轮对照中，统一包和提前绘制包均提交 249/249 个航向。调用至提交 P95 从 17.4 ms 降到 0.4 ms，满收敛从 68.7 ms 变为 86.6 ms，最长后台单步从 4.5 ms 降到 0.5 ms。影像首次实验漏过五个航向的记录仍独立判为失败。[地形首次交替回放](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-external-camera-oblique-worker-cold/runs.jsonl)
+
+统一包的斜视地形 Direct 冷缓存首次预热在 1,018.2 ms 达到目标，超出 18.2 ms。终点提交从停手后约 77 ms 持续至 1,003 ms，测量期内 GPU 几何缓存发生 1,429 次驱逐；同包 Worker 冷缓存的终点提交约为 29–53 ms，几何缓存驱逐为零。对生产资源管线单独重放六次快速更换目标，发现旧目标安排的 GPU 回收尚在等待物理回执时，新目标会为同一缺口额外驱逐缓存。只需腾出一或两个句柄的两组测试，旧实现最终各驱逐四个，修正 `d140359` 分别只驱逐一个和两个；两版均在物理回执前保留原字节计数。此问题已在资源管线复现。该次硬件回放中 1,429 次驱逐的具体触发仍需查实。[Direct 冷缓存逐阶段记录](../viewer_verify_output/performance-W3-T-d3d19tuw/measurements.json) · [六次替换与回收数据](../viewer_verify_output/web-perf-baseline.5zOtpV/retiring-surface-budget/replacement.json) · [修复包](../viewer_verify_output/web-perf-baseline.5zOtpV/retiring-surface-budget/release.log)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
