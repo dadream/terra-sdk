@@ -44,6 +44,12 @@
 
 自然相位无插桩复核中，使用同一 `be55be9e…` 全屏发行包分开跑了一轮地形和一轮影像。地形首次近景 879 ms 满收敛、输入 P95 17.6 ms；返回全球 113 ms，各项通过；再次近景 202 ms，后台最长单步 9.2 ms。正式回放检查到全部滚轮均未取消，三个终点页面均无偏移或缩放。影像首次近景 297 ms 出细节、506 ms 满收敛、输入 P95 10.8 ms，最长单步 4.2 ms；返回全球和再次近景各项通过。[地形与实际事件状态](../viewer_verify_output/performance-W1X-T-ln3yera0/measurements.json) · [天地图无插桩回放](../viewer_verify_output/performance-W1X-I-6qbnvva7/measurements.json)
 
+另做自然相位 A、B、B、A 四次交替回放。A 使用原先的拦截绑定，首次近景输入 P95 为 19.2、12.1 ms，最长单步为 14.0、1.7 ms；B 使用被动绑定，两轮对应为 10.8、6.5 ms 和 4.2、4.5 ms。两轮 B 三个阶段输入均在 16.7 ms 内；各轮间的差异仍须纳入十轮统计。使用加入事件取消核对的正式回放再测同一个 B 包，被动模式首次近景输入 P95 为 25.4 ms、最长单步 3.6 ms；默认拦截的另一轮为 13.2、12.8 ms。自然相位下，单轮输入表现存在反转。[四次交替无插桩回放](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-default-natural-abba.json) · [被动模式](../viewer_verify_output/performance-W1X-I-2an43sj2/measurements.json) · [默认拦截](../viewer_verify_output/performance-W1X-I-iybfv3m3/measurements.json)
+
+用发行包的真实输入绑定另测可滚动宿主和全屏宿主。嵌入页默认绑定接管普通滚轮和 Ctrl+滚轮；解除绑定后，一格滚轮令页面滚动 120 px。全屏被动绑定把普通滚轮交给地图，Ctrl+滚轮使浏览器 DPR 从 1 变为 1.1，未再触发地图缩放。此项使用记录交互调用的 Viewer 测试替身。产品候选只在顶层全屏 Globe 选择被动模式，首页 iframe、嵌入模式与 Planar 使用默认绑定。[五种原生输入及退出回执](../viewer_verify_output/wheel-host-input-e9ogo8ux/report.json)
+
+后台逐步计时把地形分项的一次 5.4 ms 超时和影像分项的一次 2.8 ms 超时都定位到上传后的错误校验。一次延后一帧的影像候选在首次近景 603 ms 满收敛，后台单步达 8.2 ms；另次诊断还观察到错误查询 5.7 ms、一次上传批次 4.2 ms、组装细节绘制方案的一个步骤 3.7 ms。把该帧等待和全屏被动绑定放入同一包后，影像首次近景为 564 ms 满收敛、输入 P95 18.0 ms、最长后台单步 14.6 ms。当前继续在隔离包验证上传栅栏之后又发生绘制的情况。[地形调用位置](../viewer_verify_output/wheel-terrain-cost-xzlqtjqg/report.json) · [影像调用位置](../viewer_verify_output/wheel-fade-cost-ycabg04o/report.json) · [延后一帧](../viewer_verify_output/performance-W1X-I-qm0zcazs/measurements.json) · [逐任务复核](../viewer_verify_output/wheel-fade-cost-ndwxm7jk/report.json) · [组合包影像](../viewer_verify_output/performance-W1X-I-4yd04_n7/measurements.json)
+
 `6501d008…` 在同一 V25 数据上分开跑跨洲地形和天地图影像，均为 Worker 冷缓存单轮。抵达巴黎、返回北京的地形满收敛分别为 834、635 ms；巴黎最长单步 6.5 ms，北京各项通过。影像分别在 257、35 ms 出细节，582、632 ms 满收敛，两处各项通过。[跨洲地形](../viewer_verify_output/performance-W2-T-e8k2rlg9/measurements.json) · [跨洲影像](../viewer_verify_output/performance-W2-I-or6jeeyw/measurements.json)
 
 Blue Marble 的另一轮独立验证在首次和再次北京近景分别用 393、394 ms 达到源上限 L7；返回全球用 363 ms 满足目标精度。三个终点的输入到提交 P95 分别为 13.8、15.5、13.9 ms，后台单步最大 1.7 ms。北京近景的源上限时间单列，不计入天地图的 1.25 px 验收。[Blue Marble 真实滚轮回放](../viewer_verify_output/performance-W1X-I-p6106s28/measurements.json)
