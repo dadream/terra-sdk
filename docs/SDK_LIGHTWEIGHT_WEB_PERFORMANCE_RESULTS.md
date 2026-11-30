@@ -8,7 +8,7 @@
 
 - **功能基线可用。** 本机 18766 的产品页在北京缩放后实际显示了 Blue Marble L7 和天地图 L10 纹理，两个图源的近景中心各核对 1,600 个像素。[部署回执](../viewer_verify_output/web-deployment-kbtagt_h/report.json)
 - **北京滚轮已有可重复的地形对照。** 当前发布包首次近景十轮收敛 P50 为 1,045 ms，P95 为 1,075 ms，0/10 同时达到所有要求。隔离组合包一次实测将地形降至 912 ms；同包影像 303 ms 首次出细节、550 ms 满收敛，输入 P95 和最长单步仍超限。[十轮地形汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-terrain-paired-v7.json) · [组合包影像](../viewer_verify_output/performance-W1X-I-8rccnj3n/measurements.json)
-- **联合性能暂缓放行。** 组合包单次地形飞行的巴黎、北京落点分别用 836/618 ms 满收敛；斜视影像候选在 Direct 热缓存下 856 ms 满收敛，首次细节仍用了 321 ms。两种执行模式、冷/热缓存和各路线的完整十轮验收仍在进行。分项稳定后再验收联合 1.5 s 和下一帧交互。[跨洲帧间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-submit-intervals.json) · [斜视影像](../viewer_verify_output/performance-W3-I-wsb4wgzm/measurements.json)
+- **联合性能暂缓放行。** 天地图斜视反向的十轮冷缓存影像回放中，发布包达到 1.25 px 为 0/10，早期反馈候选为 6/10，两包综合通过均为 0/10。另一个组合包单次飞行到达巴黎、北京后，地形用 836/618 ms、影像用 607/555 ms 满收敛。继续验收各路线的分项稳定性和 16.7 ms 输入门槛。[斜视十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json) · [跨洲两组绘制间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
 
 ## 已部署版本的真实图源复验
 
