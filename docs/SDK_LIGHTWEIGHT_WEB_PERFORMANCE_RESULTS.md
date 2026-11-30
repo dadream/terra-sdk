@@ -758,6 +758,12 @@ Blue Marble 斜视 Direct 热缓存各一次，统一包 `d96fa475…` 实际提
 
 统一包的斜视地形 Direct 冷缓存首次预热在 1,018.2 ms 达到目标，超出 18.2 ms。终点提交从停手后约 77 ms 持续至 1,003 ms，测量期内 GPU 几何缓存发生 1,429 次驱逐；同包 Worker 冷缓存的终点提交约为 29–53 ms，几何缓存驱逐为零。对生产资源管线单独重放六次快速更换目标，发现旧目标安排的 GPU 回收尚在等待物理回执时，新目标会为同一缺口额外驱逐缓存。只需腾出一或两个句柄的两组测试，旧实现最终各驱逐四个，修正 `d140359` 分别只驱逐一个和两个；两版均在物理回执前保留原字节计数。此问题已在资源管线复现。该次硬件回放中 1,429 次驱逐的具体触发仍需查实。[Direct 冷缓存逐阶段记录](../viewer_verify_output/performance-W3-T-d3d19tuw/measurements.json) · [六次替换与回收数据](../viewer_verify_output/web-perf-baseline.5zOtpV/retiring-surface-budget/replacement.json) · [修复包](../viewer_verify_output/web-perf-baseline.5zOtpV/retiring-surface-budget/release.log)
 
+### 北京、跨洲与斜视的验收差距
+
+修正调度探针后，统一包在 V32 上完成一次天地图影像 Worker 冷缓存跨洲往返。巴黎在 238.9 ms 出现细节，570.6 ms 满收敛；北京返程分别为 34.8、538.2 ms。两段飞行分别提交 241、240 帧，最长提交间隔 21.2、18.2 ms，后台单步最长 0.6、1.2 ms。该轮支持继续测量两地的收敛稳定性。[端点记录](../viewer_verify_output/performance-W2-I-qwswczul/measurements.json) · [飞行中提交间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/priority-v32-tdt-flight-pacing.json)
+
+显示时间修订包 `6bb8c120…` 通过七项浏览器产品用例。斜视影像 Direct 热缓存恢复到 249/249 个航向，各次均赶上下一可绘制帧，但调用至提交 P95 达到 24.2 ms，超过 60 Hz 一帧约 7.5 ms。Blue Marble 达到 L7 图源上限用时 293.0 ms，后台单步最长 2.6 ms。同包斜视地形 Worker 冷缓存也提交 249/249 个航向，该轮 P95 为 16.5 ms、满收敛 84.4 ms、后台单步最长 1.5 ms。后续实验包 `8b18321e…` 根据上次实际绘制耗时决定能否提前绘制，同条件影像及地形分别验证。[影像回放](../viewer_verify_output/performance-W3-I-3wk_60d4/measurements.json) · [地形回放](../viewer_verify_output/performance-W3-T-fy0wwjp_/measurements.json) · [七项产品用例](../viewer_verify_output/web-product-afsl54hu/report.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
