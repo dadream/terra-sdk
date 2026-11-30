@@ -859,9 +859,17 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 在天地图独立影像、Direct 热缓存、相同 V33 输入下，飞行调度候选 `416130c5` 将北京—巴黎往返途中随后取消的计划从 479 个降至 96 个。两版每程都提交 240 个不同相机位置，飞行中均使用根纹理 L0。候选抵达巴黎、北京后分别用 34.2、36.9 ms 显示当前细节，236.6、232.8 ms 满收敛，两端参考像素和拓扑均匹配。对照的满收敛为 220.1、235.4 ms。这轮证实了重复选片减少，沿途画质仍停留在 L0。[逐航段同输入对照](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-selection-cadence/first-imagery.json) · [七项 Web 产品回归](../viewer_verify_output/web-product-9ogrwsll/report.json)
 
-独立画面检查在每程进度达到 10%、30%、50%、70%、90% 时，取实际提交的绘制列表，与同一相机下全部根网格逐像素比较。往返共十个视图，每个视图覆盖 968,960 个参考地表像素；缺失、错源和高于 L0 的像素均为零。该检查单独运行，插桩耗时排除在正式矩阵外。另在两程共 34 个相机位置抽取 850 条射线，最近地表交点均落在冻结根网格录制时标为可见的片段内。[逐视图覆盖与结束回收](../viewer_verify_output/flight-coverage-es288rrc/report.json) · [射线采样](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-selection-cadence/root-visible-rays.json)
+独立画面检查在每程进度达到 10%、30%、50%、70%、90% 时，取实际提交的绘制列表，与同一相机下全部根网格逐像素比较。往返共十个视图，每个视图覆盖 968,960 个参考地表像素；缺失、错源和高于 L0 的像素均为零。该检查单独运行，插桩耗时排除在正式矩阵外。补充的 850 条射线使用 34 个提交位置的经纬度和距离，但沿用根网格录制时的目标高程 0 m。实测返京终点的目标高程约为 10,093 m。这组射线仅用于检查固定高程下的片段分布，沿途画面覆盖以使用真实眼点的十组 GPU 掩膜为准。[逐视图覆盖与结束回收](../viewer_verify_output/flight-coverage-es288rrc/report.json) · [射线采样](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-selection-cadence/root-visible-rays.json)
 
 同一候选的地形冷缓存回放遇到两个 V33 未录入的地形请求，该轮作废。已补录并封存 V34，共 19,264 条记录；采集结束时本地服务正常，上游连接为零。对照包与候选包均使用 V34 重测该组合。[补录范围和退出状态](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v34-acquisition.json)
+
+### 跨洲地形返京的最终绘制批次
+
+从合并包的同一 Worker 冷缓存矩阵提取两轮预热和首轮正式记录。返京后最后一项地形传输分别在 233、242、255 ms 完成。随后，最终 588 个地形片段从送入绘制管线到提交画面分别花费 675、848、752 ms，三轮满收敛为 934、1,120、1,033 ms。同轮巴黎的最终批次为 592 个片段，用时 322、364、315 ms。巴黎终点累计 GPU 几何缓存驱逐均为零，返京终点分别为 191、384、211 个。阶段耗时包含准备、上传、等待和提交，具体各项继续分别测量。[同包逐航段的传输、暂存与展示时间](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/flight-terrain-final-stage.json)
+
+在可控 GPU 回执测试中，已确认的六个待驱逐缓冲区原先触发六个独立回收栅栏。修订 `a04801c` 按平台已配置的批量上限一起回收；测试上限为 2 时触发三个栅栏。测试同时检查物理回执前预算未释放、取消过时视图以及替换方案成功提交。试验包 `6bcf2d05` 核心为 357,995 B，已构建并进入 V34 硬件对照。首次正式记录的 33.3 ms 收敛差距继续以无插桩回放验收。[修订构建](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-retirement-batches/release.log)
+
+在同一北京斜视地形依赖流上，精确数值键试验的十轮查找中位耗时为 1.153 ms，原字符串键为 10.556 ms；该数字仅衡量整批查找。另一次不透明表面采样器对照按旧、新、新、旧顺序重复绘制，相同的三个画面分别有 968,960 个像素，画面内各次比较差异均为零。第一次实验的单像素差异保留，继续作为合并前复核项。[冻结依赖查找](../viewer_verify_output/web-perf-baseline.5zOtpV/numeric-tracked-patch-keys/lookup-comparison.json) · [重复像素检查](../viewer_verify_output/sampler-repeat-pixels-vee4_3vp/report.json)
 
 ## 放行条件
 
