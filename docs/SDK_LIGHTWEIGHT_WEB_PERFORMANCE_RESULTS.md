@@ -299,6 +299,17 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 V19 的两次回放合计还缺 28 个不同地址。V20 按真实服务响应补录这些地址及相邻项后，发布包与组合包仍各有 22、9 个不同地址未被覆盖；四次结果均已剔除。随后改用架构仓库中已有的北京连续导航目录，覆盖 14.5° 至 158.5° 共 145 个航向。验证其固定身份以及全部 2,643 项的响应状态，156 个有效地形记录的内容摘要也逐一相符。补录共读取 1,809 个目录内响应、176,470 B；另从组合包轨迹实取目录外的一个 1,187 B 有效地形块。采集结束时工作站服务仍运行，上游连接为零。V21 封存共 17,955 个真实响应，后续逐包离线验证沿途资源是否已完整覆盖。[原始航向目录](../testdata/benchmarks/beijing-navigation/README.md) · [校验与采集入口](../tests/benchmarks/web_performance/oracles/acquire_oblique_terrain.py) · [V21 输入清单](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-v21.inventory.json)
 
+## 北京斜视影像的十轮对照
+
+同一 V17 输入、Worker 冷缓存、真实 GPU，两包各两轮预热、十轮有效回放。发布包十轮均出现了当前视图的细节，但十轮终点都受纹理配额限制，停在约 2.499 px。早期反馈候选 `4dddb9a8…` 有六轮达到了 1.25 px，四轮继续受限；十轮后台单步均超过 2.5 ms，综合通过数为零。[两包各十轮汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json)
+
+| 斜视反向终点 | 首次细节 P50 / P95 | 达到 1.25 px | 达标子集收敛 P50 / P95 | 各项同时通过 |
+| --- | ---: | ---: | ---: | ---: |
+| 当前发布包 `fd6f2810…` | 307 / 329 ms | 0/10 | 无有效耗时 | 0/10 |
+| 早期反馈候选 `4dddb9a8…` | 361 / 386 ms | 6/10 | 629 / 691 ms，按六轮统计 | 0/10 |
+
+汇总工具现逐项检查终点画质，将配额受限时首次保持稳定的时间排除在目标画质耗时之外。只有 Blue Marble 的有效 L7 上限可以单列，须同时核对实际绘制的层级掩码。十轮分母包含全部有效回放。后续反馈回收候选 `f25af64` 的冷、热缓存各一次结果另行保留，尚未达到相同的重复测量规模。[汇总判定](../tests/benchmarks/web_performance/oracles/matrix_report.py)
+
 ## 同一组合包的跨洲地形与影像分项
 
 同一包 `c0d88905…`、V18 冻结输入、Worker 冷缓存，北京→巴黎→北京。地形和天地图影像各跑一次，飞行均为每段 4 s，只在抵达后计收敛时间。地形对照准确拓扑；影像复核实际绘制的中心和四处边缘颜色。两组在两个终点的缺失像素均为零。[地形终点](../viewer_verify_output/performance-W2-T-na3wifiv/reference.json) · [影像终点](../viewer_verify_output/performance-W2-I-7w_4whzt/reference.json)
