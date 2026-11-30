@@ -212,6 +212,53 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 同一工作站的空白 WebGL 对照页在三个阶段分别收到 63、59、63 个可信滚轮事件，监听器立即提交一次清屏。事件产生到提交的 P95 分别为 2.7、2.8、2.7 ms，监听器内的 P95 不超过 0.2 ms。这说明该设备的输入路径可以达到一帧，SDK 工作负载下的派发延迟仍须计入端到端门槛。对照与 SDK 分轮串行运行。[原生输入对照页](../viewer_verify_output/performance-W1X-C-fi0_mw0v/measurements.json)
 
+## 北京滚轮地形的十轮发布包基线
+
+在本机发布包 `fd6f2810…` 上，用同一批 V7 冻结地形数据、硬件 WebGL2、Worker 和原生滚轮测量。每轮从冷缓存开始，按首次北京近景、返回全球、再次北京近景运行，先做两轮预热，再统计十轮。表中 P95 为十个对应阶段收敛时间的 P95，通过轮数同时要求画质、输入、主线程、内存和时限达标。[原始记录](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-geometry-frontier-release/runs.jsonl)
+
+| 发布包 T 组阶段 | 收敛 P50 | 收敛 P95 | 收敛时间变异系数 | 全部门槛通过 |
+| --- | ---: | ---: | ---: | ---: |
+| 首次北京近景 | 1,045 ms | 1,075 ms | 1.52% | 0/10 |
+| 返回全球 | 198 ms | 213 ms | 4.10% | 5/10 |
+| 再次北京近景 | 243 ms | 266 ms | 11.62% | 6/10 |
+
+相同条件下，前一个对照包 `aff3a794…` 首次近景的收敛 P50、P95 分别为 1,207 ms、1,230 ms。发布包的 P50 缩短约 161 ms。[两包各十轮汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-terrain-paired-v7.json)
+
+首次近景十轮都得到与参考一致的地形，全部超过 1 s 和 2.5 ms 单步预算，其中三轮还超过输入到提交 P95 的一帧门槛。最慢轮次的输入 P95 为 22.0 ms，最长后台单步为 13.9 ms。三个阶段合计没有错过任何一次输入后的下一可绘制帧。首次近景的瓶颈可以稳定复现，返回近景的收敛波动仍高于 10%。
+
+### 分别核对主线程网格准备和 GPU 上传
+
+用同一 V7 输入测试三个隔离候选，各一次无插桩 Worker 冷缓存。三者的首次近景地形与终点参考匹配；输入延迟和单步耗时仍超过门槛。
+
+| 候选及首次近景 | 收敛 | 输入到提交 P95 | 最长后台单步 |
+| --- | ---: | ---: | ---: |
+| 每批最多上传 16 个资源，`6363a72` | 1,046 ms | 17.3 ms | 8.5 ms |
+| Worker 准备带法线顶点及误差，`d5eedeb` | 1,051 ms | 22.8 ms | 10.5 ms |
+| 缓冲和纹理在 GPU 栅栏后校验，`2fadbd7` | 1,051 ms | 22.1 ms | 5.7 ms |
+
+每批 16 个资源将首次近景的 GL 错误查询从 184 次降至 66 次，查询总耗时从 84.2 ms 降至 36.0 ms。加入缓冲栅栏后，一次插桩回放中的 53 次上传提交合计 5.5 ms，单次最长 0.2 ms，后续的 53 次 GL 错误查询仍耗时 20.0 ms，最长 6.5 ms。校验仍计入后台任务计时；在错误查询通过前，产品继续显示已验证的地形。[16 项批次](../viewer_verify_output/performance-W1X-T-lzxoqb4h/measurements.json) · [栅栏插桩](../viewer_verify_output/performance-W1X-T-w9_sjoec/measurements.json) · [栅栏无插桩](../viewer_verify_output/performance-W1X-T-nqmamgek/measurements.json)
+
+将网格计算移入 Worker 后，首次近景结束时主线程后台步骤累计从 127,954 降至 25,666。最后一批地形仍花了 371 ms 准备、上传并上屏；对照为 366 ms。该候选的真实 Wasm 与 Direct 输出逐字节一致，七项离线产品回归通过，两项本地夹具服务均以 0 退出。保留这些结果用于拆分流水线成本。[Worker 无插桩](../viewer_verify_output/performance-W1X-T-9ru4gbn7/measurements.json) · [产品回执](../viewer_verify_output/web-product-_pmdlyuf/report.json)
+
+### 重叠已发现的地形输入
+
+候选 `03fb27d` 在前一对地形记录解码时，允许后一对已发现的记录先下载。两对各自预留响应、复制和解码空间；只有前一对返回且当前相机工作仍有效，后一对才能进入数值核心。真实 Wasm 导航回放同时检查了中途换相机、终点拓扑和退出时的资源归还。
+
+一次无插桩北京原生滚轮中，首次近景用 944 ms 满收敛，输入到提交 P95 为 14.9 ms，最长后台单步为 7.3 ms。相对于同源实验基线，停手到发起最后一批地形从 674 ms 缩短到 550 ms，两次都在停手后读了 496 个地形响应，终点均无缺失像素。返回全球、再次近景分别用 139 ms、215 ms；再次近景输入 P95 为 19.1 ms。已启动该包与当前发布包的独立交替十轮，首次近景单轮低于 1 s 尚不足以放行。[一次无插桩回放](../viewer_verify_output/performance-W1X-T-n6c9vgry/measurements.json) · [独立参考](../viewer_verify_output/performance-W1X-T-n6c9vgry/reference.json) · [交替测试配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-input-overlap/matrix.json)
+
+### 斜视反向的缓存与执行模式交叉对照
+
+在同一包 `865c4c26…`、V17 影像字节和固定地形上，分别测量 Worker、Direct 的冷、热缓存，各一次。纹理淘汰数是本次测量阶段的增量；影像准备次数从抵达视角开始统计，包括重新取得已缓存的输入。
+
+| W3 影像单次回放 | 首次细节 | 满收敛 | 阶段内纹理淘汰 | 抵达后影像准备 |
+| --- | ---: | ---: | ---: | ---: |
+| Worker，冷 | 333 ms | 630 ms | 4 | 4 |
+| Worker，热 | 334 ms | 1,130 ms | 172 | 103 |
+| Direct，冷 | 300 ms | 终点 2.499 px | 187 | 150 |
+| Direct，热 | 298 ms | 1,191 ms | 266 | 142 |
+
+两个热缓存样本都经过一次完整反向及视角复位，首次细节超过 250 ms，满收敛超过 1 s。Direct 冷缓存终点相机、地形和图源均正确，误差超过 1.25 px，继续归为画质失败。四次回放均无冻结输入缺失。后续比较反馈附件申请时等待物理回收的成本，并单列输入预算、可回收空间和回收超时。在每种执行模式拿到十轮前，保留各自的观察值。[Worker 冷](../viewer_verify_output/performance-W3-I-tlw680o4/measurements.json) · [Worker 热](../viewer_verify_output/performance-W3-I-p5bxxtom/measurements.json) · [Direct 冷](../viewer_verify_output/performance-W3-I-t3ar3y1h/measurements.json) · [Direct 热](../viewer_verify_output/performance-W3-I-5eyrg6f5/measurements.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
