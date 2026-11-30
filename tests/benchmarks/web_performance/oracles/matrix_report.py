@@ -36,10 +36,11 @@ def managed_memory(phase):
             'upperBoundBytes': cpu + gpu + FRAMEBUFFER_RESERVE}
 
 
-def verified_source_ceiling(cell, row):
+def verified_source_ceiling(cell, row, mask):
     terminal = row.get('terminal', {})
     if (cell[1] == 'T' or cell[2] != 'blue-marble' or not terminal.get('sourceLimited')
-            or terminal.get('tileLimited') or 'source ceiling unverified' in row.get('reasons', [])):
+            or terminal.get('tileLimited') or set(mask.get('histogram', {})) != {'7'}
+            or 'source ceiling unverified' in row.get('reasons', [])):
         return None
     return row.get('sourceCeilingMs')
 
@@ -64,7 +65,9 @@ def summarize(folder):
         raw = json.loads((Path(trial['directory'])/'measurements.json').read_text())
         memory = {p['name']: managed_memory(p) for p in raw['phases']}
         for row in run['rows']:
-            row['memory'] = memory.get('measure-' + row['name'], {'verified': False, 'upperBoundBytes': None})
+            label = 'measure-' + row['name']
+            row['memory'] = memory.get(label, {'verified': False, 'upperBoundBytes': None})
+            row['verifiedCeilingMs'] = verified_source_ceiling(cell, row, raw.get('masks', {}).get(label, {}))
         admitted[key] = run
 
     results = []
@@ -82,8 +85,8 @@ def summarize(folder):
                 phase = motion.get('name', 'reverse-' + str(i))
                 rows = [row for trial in trials for row in trial['rows'] if row['name'] == phase]
                 full = [r['fullMs'] for r in rows if r.get('fullMs') is not None]
-                capped = [value for row in rows if row.get('fullMs') is None
-                          for value in [verified_source_ceiling(cell, row)] if value is not None]
+                capped = [r['verifiedCeilingMs'] for r in rows
+                          if r.get('fullMs') is None and r['verifiedCeilingMs'] is not None]
                 elapsed = full + capped
                 timing = distribution(elapsed)
                 reasons = Counter(reason for r in rows for reason in r.get('reasons', []))
