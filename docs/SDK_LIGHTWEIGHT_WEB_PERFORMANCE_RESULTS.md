@@ -25,6 +25,8 @@
 
 这项时间包含真实上游、调度和轮询，结束条件为出现 L4 或更高层级的细节。早期部署按同一首次细节口径为 2.58 s、14.13 s。另在当前发布包上实飞北京→巴黎→北京，Blue Marble 两个落点中心均为 L7，天地图分别为 L10、L11，每处均核对了 1,600 个像素。部署前七个产品用例、部署后的地球、平面、双图源滚轮及往返飞行六个用例全部通过，测试浏览器已退出，服务保持运行且复核时上游连接为零。1.25 px 满收敛和一帧输入按分项基线另行验收。[当前发行包七项回归](../viewer_verify_output/web-product-p1bcgfws/report.json) · [部署后六项及退出回执](../viewer_verify_output/web-deployment-kbtagt_h/report.json)
 
+在冻结真实响应的影像分项中，以同一组原生滚轮事件再次检查 Blue Marble。发布包首次北京近景在 181 ms 出现细节，378 ms 达到 L7；再次放大用 372 ms 达到 L7。隔离组合包首次近景为 268/279 ms，再次放大为 268/281 ms。两者在该高度都已用尽图源分辨率，最大误差约 56.34 px。把相机拉回全球后，两包分别用 354/297 ms 达到 1.2475 px。组合包两次近景输入到绘制提交的 P95 为 18.0/18.6 ms，仍超过 16.7 ms。以上每包各一次；发布页真实上游表格和受控分项的计时条件不同。[发布包回放](../viewer_verify_output/performance-W1X-I-_dwglku6/measurements.json) · [组合包回放](../viewer_verify_output/performance-W1X-I-0mcp80q6/measurements.json) · [中心与边缘参考](../viewer_verify_output/performance-W1X-I-0mcp80q6/reference.json)
+
 ## 北京滚轮放大
 
 硬件 WebGL2，Worker，画布 1280 × 757，DPR 1。使用真实滚轮事件，从北京区域全球视图放大至约 17 km。计时起点为最后一次滚轮事件。下表的“提交”指带该层级的切面首次绘制，渐变和目标精度另行计时。
