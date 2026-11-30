@@ -222,6 +222,12 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 原来的空白页在滚轮监听器中立即清屏。另用同一硬件、同一原生滚轮轨迹，给空白页加上与 SDK 测量页相同的连续帧时钟。无连续帧时钟、监听器内清屏的三段输入 P95 均为 2.6 ms；开启连续帧时钟后，监听器内清屏为 5.4/13.4/14.7 ms；在下一帧清屏为 15.6/9.7/9.4 ms。最后一种对照的 185 个可信事件全部在下一帧提交，各段派发到提交 P95 都为 0.2 ms。两个有帧时钟的对照说明派发延迟会随显示调度变化，原先的 2.7 ms 数值只代表无帧时钟的输入下界。产品仍按端到端 16.7 ms 和下一可绘制帧双门槛判定。这三种对照各一次，不能直接用两个 P95 相减估算 SDK 耗时。[逐阶段统计](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-frame-clock-controls.json) · [下一帧原始事件](../viewer_verify_output/performance-W1X-C-id_vasow/measurements.json)
 
+### 一帧期限在何处被越过
+
+将每个可信滚轮的事件时间戳、捕获监听器入口、该事件对应绘制的开始及提交逐一配对。发布包冷缓存 T 组十轮共 1,850 个事件，其中 397 个超过 16.7 ms。310 个在捕获监听器收到时已经超时，23 个在监听器入口到绘制开始之间越过期限，64 个在绘制期间越过期限。浏览器派发等待可能受之前的 SDK 或 GPU 工作影响，单凭这些时间戳无法确定原因。保留端到端门槛，同时用这个分解选择后续实验。[十轮逐事件汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-release-ten-deadline-origins.json) · [计算方式](../tests/benchmarks/web_performance/oracles/input_deadlines.py)
+
+同一组合包各跑一次，首次近景 I 组 63 个事件中，49 个到监听器时已超时、9 个在绘制开始前越限、4 个在绘制中越限、1 个按时。T 组返回全球时，59 个事件中有 57 个到监听器时已经超时，而监听器入口到启动绘制的 P95 仅 0.4 ms。后续复测同时保留浏览器帧时钟对照、输入派发相位、前一帧开销和当帧绘制开销。[分项逐阶段统计](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-event-deadline-origin.json)
+
 ## 北京滚轮地形的十轮发布包基线
 
 在本机发布包 `fd6f2810…` 上，用同一批 V7 冻结地形数据、硬件 WebGL2、Worker 和原生滚轮测量。每轮从冷缓存开始，按首次北京近景、返回全球、再次北京近景运行，先做两轮预热，再统计十轮。表中 P95 为十个对应阶段收敛时间的 P95，通过轮数同时要求画质、输入、主线程、内存和时限达标。[原始记录](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-geometry-frontier-release/runs.jsonl)
