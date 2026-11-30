@@ -6,6 +6,7 @@
 
 ## 当前判断
 
+- **斜视地形的缓存驱逐已在真实硬件上消除一次。** Direct 冷缓存修订包满收敛 103.9 ms，统一对照包三轮为 1,001.5–1,041.3 ms。修订包另一次带计数回放也没有驱逐。含相机调度的合并包已构建，正式稳定性仍待十轮对照。[分项结果与合并包](#斜视地形缓存修正与统一发行包)
 - **跨洲和斜视影像要按正确可见范围复测。** 已查实部分冻结网格只覆盖录制视角，旧夹具在相机转向后仍把它们当作完整地形提交。已有十轮记录的四个影像组合中，跨洲和斜视三个受此问题影响。北京滚轮的冻结网格没有被裁剪。地形单测直接运行真实选片。四个受影响的旧影像矩阵已停止并保留账本。[范围和地形驱逐实测](#冻结影像视域与转向中的地形驱逐)
 - **12 月 1 日计时条件修正。** 此前的滚轮与跨洲回放会丢弃 SDK 请求的后台任务优先级。这些记录保留为默认调度对照。24 个滚轮和跨洲组合已切换到保留优先级的探针。斜视首次提前绘制实验有 5 个航向未提交，修订包正在验证。[调度、航向及跨洲输入补录](#调度探针与斜视提前提交复核)
 - **统一候选首轮。** 两种图源的北京滚轮产品用例均通过。天地图独立影像 Worker 冷缓存从北京飞抵巴黎后 583 ms 满收敛，返回北京后 571 ms 满收敛。北京独立地形 Direct 冷缓存两次预热中，各有一段原生输入超过一帧时限。斜视 12 个分项已切换到逐次核对相机调用的测试器。[端点和输入数据](#跨洲首轮与斜视相机提交) · [斜视组合迁移记录](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-heading-matrix-migration.json)
@@ -780,6 +781,12 @@ Blue Marble 斜视 Direct 热缓存使用同一冻结几何与同一发行包比
 GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐归因回放中，三个未画出的中间计划仍驱逐 1,121 个资源，终点需要其中 1,061 个，满收敛 835.4 ms。航向响应 P95 为 18.3 ms，最长后台单步 6.5 ms。该结果用于核实仍有中间目标触发批量驱逐。[GPU 回收硬件回放](../viewer_verify_output/orbit-gpu-pressure-5m41279s/report.json) · [产品回归](../viewer_verify_output/web-product-8tthvg0x/report.json)
 
 跨洲地形 Direct 热缓存的 V32 回放又遇到两个未录入地址。实取确认一项 HTTP 200，另一项是 404 缺片。V33 保留全部 19,069 个原始条目，新增 108 项，其中 4 项 HTTP 200、104 项 HTTP 404，共 19,177 项。采集进程已退出，上游连接清零。新输入已用于地形交替对照。跨洲影像已在修正视域的夹具上用 V32 恢复八个组合，分项采用各自的输入摘要。[缺失地址](../viewer_verify_output/performance-W2-T-x_t6l38c/run.json) · [实取回执和清理](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v33-acquisition.json) · [V33 地形矩阵](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-flight-terrain-v33/matrix.json) · [V32 影像矩阵](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-projected-flight-imagery-v32/matrix.json)
+
+### 斜视地形缓存修正与统一发行包
+
+同一冻结输入、Direct 冷缓存、相同终点拓扑，统一对照包三轮分别驱逐 1,429、1,417、1,418 个缓存几何资源，满收敛 1,018.2、1,001.5、1,041.3 ms。批量驱逐修订包 `017804f9…` 首轮无插桩回放驱逐数为 0，满收敛 103.9 ms，单次绘制计划暂存最长耗时从对照的 909.1–943.6 ms 降至 33.8 ms。该轮 249 个航向全部提交，响应 P95 为 18.4 ms，后台单步最长 6.8 ms。另一次独立驱逐归因回放中，终点 1,358 个资源里有 0 个因途中驱逐而需要重新取得，对照为 1,235 个；该插桩轮收敛 69.2 ms。[无插桩对照及回归门槛](../viewer_verify_output/web-perf-baseline.5zOtpV/transient-surface-eviction/direct-cold.json) · [修订包驱逐归因](../viewer_verify_output/orbit-gpu-pressure-v3alb_hx/report.json)
+
+候选提交 `4d49406` 合入 GPU 预算统计复用、物理回收记账、批量驱逐延迟和限时相机提前绘制。相机、资源管线、WebGL、任务调度及冻结几何的六项回归均通过，合并发行包 `d7e0f6e1…` 核心 357,921 B，ABI 52、Worker 协议 3。测试站点已暂存。分别针对 Direct 冷缓存地形与 Blue Marble Direct 热缓存影像启动交替对照，每包两轮预热、十轮测量。两项分开验证缓存修正和相机修正同时启用时的收益与回归。[发行包](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/release.log) · [地形对照配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-rendering-latency-direct-terrain/matrix.json) · [影像对照配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-rendering-latency-blue-imagery/matrix.json)
 
 ## 放行条件
 
