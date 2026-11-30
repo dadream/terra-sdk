@@ -802,7 +802,7 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 ### 同包北京滚轮与跨洲飞行
 
-合并包 `d7e0f6e1` 的原生滚轮采用 SDK 默认嵌入式绑定。天地图独立影像 Worker 冷缓存首次拉近 328.7 ms 出细节、604.7 ms 满收敛，输入到提交 P95 为 9.4 ms；再次拉近时收敛用时 275.4 ms，输入 P95 升至 20.4 ms。这段 63 个可信事件中，43 个在浏览器调用监听器时已超过 16.7 ms，余下 20 个均按时提交。独立地形的返回全球阶段 P95 为 17.8 ms，59 个事件中有 17 个在投递时超时，另有 15 个在投递后至绘制开始前超时、11 个在绘制中超时。全屏产品入口使用被动监听，另外保留自然输入相位的对应测量。[两组逐事件截止时间](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/first-wheel-phases.json)
+合并包 `d7e0f6e1` 的原生滚轮采用 SDK 默认嵌入式绑定。天地图独立影像 Worker 冷缓存首次拉近 328.7 ms 出细节、604.7 ms 满收敛，输入到提交 P95 为 9.4 ms；再次拉近时收敛用时 275.4 ms，输入 P95 升至 20.4 ms。这段 63 个可信事件中，43 个在画布捕获监听器读取画布边界并取时后已超过 16.7 ms，余下 20 个均按时提交。独立地形的返回全球阶段 P95 为 17.8 ms，59 个事件中有 17 个在同一捕获取样点已超时，另有 15 个在投递后至绘制开始前超时、11 个在绘制中超时。这些记录点包含读取画布边界的耗时，更早的浏览器派发与主线程占用另做对照。[两组逐事件截止时间](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/first-wheel-phases.json)
 
 | 固定北京—巴黎—北京轨迹，首次预热 | 抵达巴黎后满收敛 | 返回北京后满收敛 | 去程 / 返程最长提交间隔 | 去程 / 返程后台最长单步 |
 | --- | ---: | ---: | ---: | ---: |
@@ -819,6 +819,16 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 - 布局复用修订 `4554cbf` 的北京三段轨迹共 21 种几何、缓存及预算条件全部得到相同的有序绘制描述、UV 绑定、资源字节和质量结果。几何字节报价调用总数从 21,020 降至 216 次。浏览器端单步峰值仍须以无插桩回放验证。[逐方案等价与调用计数](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-layout-reuse/wheel-plans.json)
 - 元数据读取修订 `34021df` 将启用主线程时间预算的每批绘制描述从 64 行降至 32 行，解码三分量坐标时直接读取对应字节偏移。实际 Wasm 的 Direct/Worker 几何一致性、取消、引用及退出回归通过。试验包 `35c31872` 核心 357,936 B，保留相同 Wasm，另行测量分批读取对收敛和单步耗时的影响。[发行包实测](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-draw-decode/release.log) · [Direct 地形逐操作诊断](../viewer_verify_output/oblique-operation-cost-2pigzzgo/report.json) · [独立影像逐操作诊断](../viewer_verify_output/oblique-operation-cost-adqwjv33/report.json)
+
+### 斜视慢步与全屏滚轮复测
+
+布局复用包 `5940dec7` 通过七项 Web 产品用例。斜视 Blue Marble Direct 热缓存首轮中，249 个航向全部赶上下一可绘制帧，P95 为 0.7 ms，54.8 ms 首见细节，279.0 ms 达到 L7，最长后台单步 1.3 ms；同条件合并包预热为 4.8 ms。独立地形 Direct 冷缓存同样提交全部航向、零几何驱逐、71.0 ms 满收敛，但最长后台单步仍达 4.6 ms。影像两版正在同一测试器上交替各测十轮。[分项原始回放和画面核对](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-layout-reuse/first-hardware.json) · [七项产品回归](../viewer_verify_output/web-product-rnml798_/report.json) · [交替对照配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-layout-blue-oblique-direct-warm/matrix.json)
+
+对 `d7e0f6e1` 的独立地形 Direct 热缓存做 Chromium 主线程跟踪。同一轮 18 个超时单步中，16 个与垃圾回收重叠。构建绘制方案的 12 个慢步累计 38.3 ms，其中 30.8 ms 与回收重叠；地形核心任务的 6 个慢步累计 20.8 ms，其中 19.7 ms 与回收重叠。地形元数据的独立测试使用同一 Wasm 快照，三种读法返回的 3,002 行数据摘要完全相同。十轮读取整份快照的中位数为原解码 64 行/批 1.550 ms、新解码 64 行/批 0.895 ms、新解码 32 行/批 0.886 ms；对应原生调用累计中位数在 0.709–0.736 ms 之间。元数据修订包 `35c31872` 的无插桩 Direct 冷缓存回放在 70.0 ms 满收敛，航向提交 P95 为 16.2 ms，最长后台单步为 4.7 ms，仍超出 2.5 ms 门槛。[浏览器回放](../viewer_verify_output/performance-W3-T-k_ccrzic/measurements.json)[主线程回收区间](../viewer_verify_output/oblique-task-gc-zvmhfraa/report.json) · [同快照三种读取方式](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-draw-decode/native-draws.json)
+
+在全屏 Globe 的被动绑定下，`d7e0f6e1` 的地形与天地图影像各做一次 Worker 冷缓存自然滚轮。地形首次近景、回到全球、再次近景的输入至提交 P95 为 19.6 / 12.3 / 5.7 ms，影像为 16.0 / 4.6 / 11.8 ms。两轮均无错过的下一可绘制帧，分别记录 184 和 185 个可信事件。地形首次近景在画布记录点的延迟 P95 已达 18.4 ms。单独试验包 `382b01b8` 将桌面交互中的协作任务每轮预算从 2.5 ms 缩到 1.0 ms；常规原子步仍按 2.5 ms 计量。固定输入相位的对照额外记录窗口捕获入口、画布记录点和各后台执行区间。[全屏两组计时](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/fullscreen-natural-wheel.json) · [短切片试验包](../viewer_verify_output/web-perf-baseline.5zOtpV/desktop-interaction-slices/release.log)
+
+对跨洲两组首次预热另按每次提交的相机经纬度复算大圆航线。地形和天地图的去返四段每段均有 240 次不同相机位置的提交，顺序正确，覆盖完整航线的四个四分段，最大横向角误差小于 0.000001°。影像这轮在飞行中的 480 帧使用固定根几何和 L0 纹理，两个落点的首个正确细节及满收敛耗时见上表。沿途相机更新和落点纹理质量分别取证。[逐航段相机进度](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/first-flight-pacing.json) · [逐帧绑定](../viewer_verify_output/performance-W2-I-83kjay10/measurements.json)
 
 ## 放行条件
 
