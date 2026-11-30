@@ -58,10 +58,8 @@ class TerrainScene {
       publish: (cut, root, work, version) => this.publish(cut, root, work, version, false),
       onState: status => {
         this.onState(status)
-        if (status.phase === 'settled' || status.phase === 'limited' && this.navigation.displayVersion === status.version) {
-          this.refineImagery()
-          if (this.shaded) this.groundGrid.update(this.view)
-        }
+        if (this.shaded && (status.phase === 'settled' || status.phase === 'limited' && this.navigation.displayVersion === status.version))
+          this.groundGrid.update(this.view)
       }})
   }
   preview(camera) {
@@ -142,10 +140,19 @@ class TerrainScene {
   }
   *build(capture, layouts, root, version, fine, viewRestricted = false) {
     const resources = new Map(), draws = [], tiles = new Set(), adapter = this.adapter
+    // Geometry and imagery can publish at different rates. Rebind each new
+    // quadrant to its finest displayed ancestor in the active source.
+    const displayed = this.pipeline.displayedCut && this.pipeline.displayedCut.spec
+    const resident = !root && displayed && displayed.images === this.images && displayed.tiles
     let imageryError = 0, sourceLimited = false, tileLimited = false, fade = false
     const buffer = (key, data, target = 'vertex') => {
       if (!resources.has(key)) resources.set(key, {key, kind: 'buffer', bytes: data.byteLength, target, *prepare() { return {data} }})
       return key
+    }
+    const bindingForDraw = binding => {
+      const texture = this.texture(binding)
+      if (!resources.has(texture.key)) resources.set(texture.key, texture)
+      return {texture: texture.key, rect: [binding.uvScale, binding.uvScale, ...binding.uvOffset]}
     }
     // Price every permanent root before assigning detail. Offscreen members
     // keep the same globe coverage when input changes before the next cut.
@@ -163,13 +170,17 @@ class TerrainScene {
       const errorAt = (q, binding) => projectedTexelBound(metric, q, draw.origin, this.snapshot, this.view, binding, adapter.source.tile_size)
       for (let quadrant = 0; quadrant < 4; ++quadrant) {
         const ceiling = Math.min(draw.anchor[0] + adapter.levelOffset + 1, adapter.source.maximum_level)
-        let level = 0, bound = quadrantBinding(adapter, draw, quadrant, level)
+        const bind = level => quadrantBinding(adapter, draw, quadrant, level)
+        let ancestorLevel = resident ? ceiling : 0
+        while (ancestorLevel && !resident.has(tileId(bind(ancestorLevel).resource))) --ancestorLevel
+        const ancestor = bind(ancestorLevel)
+        let level = fine ? 0 : ancestorLevel, bound = fine ? bind(0) : ancestor
         while (fine && draw.visible && level < ceiling && errorAt(quadrant, bound) > this.targetPixelError)
-          bound = quadrantBinding(adapter, draw, quadrant, ++level)
+          bound = bind(++level)
         const desired = level
         while (level && !tiles.has(tileId(bound.resource)) && tiles.size >= this.maximumTiles)
-          bound = quadrantBinding(adapter, draw, quadrant, --level)
-        while (level && this.missingTiles.has(tileId(bound.resource))) bound = quadrantBinding(adapter, draw, quadrant, --level)
+          bound = bind(--level)
+        while (level && this.missingTiles.has(tileId(bound.resource))) bound = bind(--level)
         if (draw.visible) {
           const actual = errorAt(quadrant, bound)
           imageryError = Math.max(imageryError, actual)
@@ -177,15 +188,13 @@ class TerrainScene {
           sourceLimited = sourceLimited || level === adapter.source.maximum_level && actual > this.targetPixelError
         }
         tiles.add(tileId(bound.resource))
-        const texture = this.texture(bound)
-        if (!resources.has(texture.key)) resources.set(texture.key, texture)
+        const current = bindingForDraw(bound)
+        bindings.push(current)
         if (fine) {
-          const old = quadrantBinding(adapter, draw, quadrant, 0), oldTexture = this.texture(old)
-          if (!resources.has(oldTexture.key)) resources.set(oldTexture.key, oldTexture)
-          previous.push({texture: oldTexture.key, rect: [old.uvScale, old.uvScale, ...old.uvOffset]})
-          fade = fade || oldTexture.key !== texture.key
+          const old = bindingForDraw(ancestor)
+          previous.push(old)
+          fade = fade || old.texture !== current.texture
         }
-        bindings.push({texture: texture.key, rect: [bound.uvScale, bound.uvScale, ...bound.uvOffset]})
       }
       draws.push({positions: position, uv: buffer('uv/' + key, layout.uv), cell: buffer('cell/' + key, layout.cells),
         indices: buffer('index/' + key, layout.indices, 'index'), count: layout.indices.length, vertexCount: layout.uv.length / 2,
@@ -200,13 +209,14 @@ class TerrainScene {
       if (bytes > this.pipeline.maximumGeometryBytes && capture.draws.some(draw => draw.visible) && capture.draws.some(draw => !draw.visible))
         return yield* this.build(capture, layouts, root, version, fine, true)
     }
-    return {id: String(++this.serial), revision: capture.revision, fade, groundCapture: capture, viewRestricted, viewVersion: root ? -1 : version,
+    return {id: String(++this.serial), revision: capture.revision, tiles, images: this.images, fade, groundCapture: capture, viewRestricted, viewVersion: root ? -1 : version,
       imageryError: Number.isFinite(imageryError) ? imageryError : null, tileLimited, sourceLimited,
       achievedError: !root && this.navigation.latest ? this.navigation.latest.feasibleThreshold : null, source: this.source, resources: [...resources.values()], cpuAssets: [...layouts.values()],
       draws, release: () => capture.release()}
   }
   async publish(cut, root, work, version, fine) {
     work.check()
+    if (!fine) this.cancelImagery()
     const capture = cut.retain(), layouts = new Map(), images = this.images
     let transferred = false
     try {
@@ -265,18 +275,17 @@ class TerrainScene {
       const stage = this.pipeline.stageCut(spec, {root})
       transferred = true
       await work.wait(stage)
+      if (!root && !fine && version === this.navigation.version) this.refineImagery(capture, version)
       if (root && images === this.images) { this.committedImages = images; this.retirePreviousSources() }
     } finally {
       for (const lease of layouts.values()) lease.release()
       if (!transferred) capture.release()
     }
   }
-  refineImagery() {
-    this.cancelImagery()
-    const cut = this.navigation.display, work = new TerrainWork()
-    if (!cut || this.closed || this.paused || this.pipeline.surfaceLost) return
+  refineImagery(cut, version) {
+    const work = new TerrainWork()
     this.imageryWork = work
-    const job = this.publish(cut, false, work, this.navigation.displayVersion, true).catch(error => {
+    const job = this.publish(cut, false, work, version, true).catch(error => {
       if (error.name !== 'AbortError') this.onState({phase: 'imagery-limited', error})
     }).finally(() => { this.imageryJobs.delete(job); if (this.imageryWork === work) this.imageryWork = null })
     this.imageryJobs.add(job)

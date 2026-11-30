@@ -71,7 +71,7 @@ def records():
 
 
 @functools.lru_cache(maxsize=128)
-def marker_tile(z, x, y):
+def marker_tile(z, x, y, wheel_source=None):
     # Render the fixed geographic destination rectangle in red. Its screen
     # position is determined by the SDK's actual tile selection and UVs.
     span = 180 / (2**z)
@@ -79,24 +79,32 @@ def marker_tile(z, x, y):
     image = Image.new('RGB', (256,256), (32,112,190))
     draw = ImageDraw.Draw(image)
     draw.line((0,0,255,255), fill=(45,142,198), width=3)
-    draw.rectangle(((116.25-west)*256/span,(north-41.05)*256/span,
-                    (116.85-west)*256/span,(north-40.45)*256/span),fill=(235,35,24))
+    # Overview tiles deliberately cannot satisfy the destination pixel oracle.
+    if z >= 4 and wheel_source:
+        color = (25,210,35) if wheel_source == 'blue-marble' else (220,200,22)
+        draw.rectangle(((110-west)*256/span,(north-47)*256/span,
+                        (123-west)*256/span,(north-33)*256/span),fill=color)
+    elif z >= 4:
+        draw.rectangle(((116.25-west)*256/span,(north-41.05)*256/span,
+                        (116.85-west)*256/span,(north-40.45)*256/span),fill=(235,35,24))
     out = io.BytesIO()
     image.save(out, format='PNG')
     return out.getvalue()
 
 
-def exercise(out, name, url, browser, bootstrap, report):
+def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False):
     case=out/name
+    wheel = name.startswith('wheel-')
+    driver = 'imagery_wheel_driver.js' if wheel else 'product_release_driver.js'
     profile=case/'profile'
     profile.mkdir(parents=True)
     with (case/'runner.log').open('w') as stream:
         args_run=['node','scripts/run_chromium_evidence.js','--browser',browser,'--profile',profile,
             '--url',url,'--local-fixture','1','--width','880','--height','660',
-            '--driver-file',bootstrap,'--input-driver',ROOT/'tests/web_sdk/product_release_driver.js',
+            '--driver-file',bootstrap,'--input-driver',ROOT/'tests/web_sdk'/driver,
             '--dom-output',case/'result.html','--log-output',case/'browser.log','--timeout','180']
         runner=subprocess.Popen(args_run,cwd=ROOT,stdout=stream,stderr=stream,
-            env={**os.environ,'TERRA_PRODUCT_CASE_DIR':str(case)})
+            env={**os.environ,'TERRA_PRODUCT_CASE_DIR':str(case),'TERRA_WHEEL_CALIBRATION':'1' if calibrated else '0'})
         try: rc=runner.wait(timeout=200)
         finally:
             if runner.poll() is None:
@@ -141,6 +149,8 @@ def deployed(browser):
         assert report['downloadSha256']==release['webSha256']
         for mode in ('globe','planar'):
             exercise(out,'deployed-'+mode,f'http://127.0.0.1:{port}/demo/{mode}/',browser,bootstrap,report)
+        for name in ('wheel-blue-marble','wheel-tianditu'):
+            exercise(out,name,f'http://127.0.0.1:{port}/demo/globe/',browser,bootstrap,report)
         report['passed']=True
     finally:
         try:
@@ -219,6 +229,7 @@ def main():
     fault = {'status': 0, 'served': 0}
     counts = {200:0,404:0}
     failures = []
+    wheel_calibration = False
     ports = {}
     planar = ROOT/'testdata/datasets/ps_1k/reference'
 
@@ -254,9 +265,9 @@ def main():
                     return 500,'text/plain',b'Frozen repository response mismatch',None
                 counts[status] += 1
                 return response
-            m = re.fullmatch(r'/terra/v1/imagery/blue-marble/(\d+)/(\d+)/(\d+)\.jpg',route)
+            m = re.fullmatch(r'/terra/v1/imagery/(blue-marble|tianditu/img-c)/(\d+)/(\d+)/(\d+)\.jpg',route)
             if m:
-                return 200,'image/png',marker_tile(*map(int,m.groups())),None
+                return 200,'image/png',marker_tile(*map(int,m.groups()[1:]),m[1] if wheel_calibration else None),None
             m = re.fullmatch(r'/terra/v1/imagery/ps-1k/(\d+)/(\d+)/(\d+)\.jpg',route)
             if m:
                 z,x,y=map(int,m.groups())
@@ -297,6 +308,7 @@ def main():
     report={'fixtureId':fixture_id,'release':release['runtime'],'cases':{},'passed':False}
     cases={'consumer':'consumer/example.html','globe-worker':'demo/globe/','planar':'demo/planar/','globe-direct':'demo/globe/?execution=direct',
            'globe-webgl1':'demo/globe/?webgl=1'}
+    cases.update({'wheel-blue-marble':'demo/globe/','wheel-tianditu':'demo/globe/'})
     class FixtureServer(http.server.ThreadingHTTPServer):
         daemon_threads = False
 
@@ -348,7 +360,9 @@ def main():
                     assert response.status==200 and digest(response.read())==release['webSha256']
             report['downloadSha256']=release['webSha256']
             for name, route in cases.items():
-                exercise(out, name, f'http://127.0.0.1:{server.server_port}/{route}', args.browser, bootstrap, report)
+                wheel_calibration = name.startswith('wheel-')
+                exercise(out, name, f'http://127.0.0.1:{server.server_port}/{route}', args.browser, bootstrap, report,
+                         calibrated=wheel_calibration)
             assert not failures and counts[404]>0 and counts[200]>0
             report['passed']=True
         finally:
@@ -360,6 +374,9 @@ def main():
 def check_pixels(case,name):
     def read(label):
         with Image.open(case/(label+'.png')) as im: return im.convert('RGB')
+    if name.startswith('wheel-'):
+        assert ImageChops.difference(read('before'),read('after')).getbbox(), 'Wheel input left the map unchanged'
+        return
     if name=='consumer':
         im = read('consumer')
         blue = sum(b > 1.3*g and g > 1.5*r for r,g,b in im.getdata())
