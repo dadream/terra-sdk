@@ -346,6 +346,8 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 减少临时绑定的实验 `e2ee9c3` 单轮 Worker 冷缓存 40/561 ms 出细节和满收敛，最长后台单步 3.5 ms；Direct 热缓存为 54/575 ms、2.8 ms，均超过 2.5 ms 的单步门槛。另一次独立插桩区分了两种 WebGL 读回。SDK 将可见性写入 GPU 缓冲，119 次分块提取合计 7.2 ms、每次最多 0.2 ms。另有一次 11.3 ms 同步读回属于终点像素核验工具。北京滚轮的另一处 12.5 ms 已定位在 SDK 纹理上传后的 GL 错误校验，发生在正常绘制路径。分别保留这三种观测的归属。[无插桩冷缓存](../viewer_verify_output/performance-W3-I-giu5ndfc/measurements.json) · [热缓存](../viewer_verify_output/performance-W3-I-7qkw315c/measurements.json) · [两种读回](../viewer_verify_output/feedback-cost-m77v51v7/report.json) · [北京滚轮逐调用](../viewer_verify_output/performance-W1X-I-cvtkm53a/measurements.json)
 
+另一实验 `57f3482` 按相机更新预计算视锥平面和焦距，在同一视角的各象限复用。对北京滚轮、跨洲飞行、斜视反向六个冻结终点，从真实网格和三种 UV 比例算出的 48,336 个误差上界全部与原值严格相等。Node 中只计整幅可见网格的这部分投影，六个终点的中位耗时下降到原来的约 57%–72%；斜视为 0.277→0.200 ms。天地图斜视无插桩 Worker 冷缓存首次细节/满收敛为 42/472 ms、最长后台单步 2.3 ms，Direct 热缓存为 40/578 ms、2.5 ms。两次的参考颜色、覆盖、250 ms 稳定期和当轮各项门槛均通过。Direct 热缓存已开始与原候选配对重复十轮。[六终点数值与 CPU 耗时](../viewer_verify_output/web-perf-baseline.5zOtpV/prepared-projection-cpu-results.json) · [Worker 冷缓存](../viewer_verify_output/performance-W3-I-8qwpv3x7/measurements.json) · [Direct 热缓存](../viewer_verify_output/performance-W3-I-g06oz4el/measurements.json)
+
 帧间隔汇总现在同时检查 W3 的整条航向序列。在此前的十轮对照中，发布包和早期反馈候选各十轮都按序提交了全部 249 个航向。最长相邻提交间隔分别是 49.2 和 41.7 ms。这条 8 s 轨迹按约 32 ms 的间隔给出新航向，期间可有动画回调沿用相同相机。报告分别统计提交间隔和遗漏的目标航向。[十轮帧间隔与航向核对](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-flight-pacing-v17.json)
 
 ## 跨洲地形的十轮发布包基线
