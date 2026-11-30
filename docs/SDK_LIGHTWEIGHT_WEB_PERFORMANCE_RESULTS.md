@@ -134,7 +134,12 @@ V9 离线复验在两个落点均恢复了目标地形，但中途有 26 个新�
 
 在天地图、Worker、冷缓存和同一冻结几何下，`70eaa2a3…` 完成两轮预热及十轮独立测量。北京首次近景的满收敛 P50 为 642 ms，P95 为 673 ms，变异系数为 2.39%。首批细节 P50 为 184 ms，十轮最大值 380 ms，变异系数却达到 30.36%。十轮均在下一可绘制帧提交，仍有两轮输入到提交的 P95 超过 16.7 ms。十轮均出现超过 2.5 ms 的后台原子操作，最大值为 14.1 ms。同版本的一次独立插桩中，最慢的上传操作为 12.4 ms，其中 GL 错误查询占 12.2 ms；将验证延后到 GPU 栅栏后，另一候选同项为 0.6 ms。后续应同时验证输入延迟和验证通过前的纹理可见性。[同版本逐调用记录](../viewer_verify_output/performance-W1X-I-5e4z0zhq/measurements.json) · [延后验证对照](../viewer_verify_output/performance-W1X-I-qqmakl5l/measurements.json)
 
-这一格已能量化波动，尚未达到全部优化目标。[十轮汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-70eaa2-ten.json)
+同组对照包 `3f40235e…` 也完成两轮预热和十轮测量。两包使用相同的回放输入、几何、原生滚轮事件和测试脚本。两者在三个停手位置的满收敛 P50 如下。首次北京近景从 1,636 ms 降到 642 ms，缩短约 61%。十轮中，`70eaa2a3…` 在首次近景同时满足全部门槛的次数为 0，返回全球和再次近景各为 5。首批细节和输入延迟的波动仍需继续优化。[两包逐阶段十轮汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-paired-ten.json)
+
+| 同一 Worker 冷缓存轨迹 | 首次北京近景 | 返回全球 | 再次北京近景 |
+| --- | ---: | ---: | ---: |
+| `3f40235e…` 满收敛 P50 | 1,636 ms | 1,087 ms | 1,674 ms |
+| `70eaa2a3…` 满收敛 P50 | 642 ms | 479 ms | 465 ms |
 
 最快轮和最慢轮交接前后的地形修订均为 4363，均含 576 个片段。最快轮在相机版本 16 的 124 ms 首次绑定 L13，随后版本 17 在 174 ms 提交时已带细节。最慢轮的版本 16 只提交了根图，版本 17 到 228 ms 才提交带细节的渐变，380 ms 完成。后续优化应检验相机投影和地形均相同的版本交接能否承接正在准备的首批细节，同时用真实反向滚轮检查旧相机的结果能及时丢弃。[174 ms 运行](../viewer_verify_output/performance-W1X-I-jbfhgaqd/measurements.json) · [380 ms 运行](../viewer_verify_output/performance-W1X-I-i6riqxrr/measurements.json)
 
