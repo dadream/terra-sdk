@@ -459,6 +459,12 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 影像两段各提交 240、241 帧，主线程单帧 P95 分别为 3.5、3.4 ms，最长后台单步为 2.5、2.1 ms。两种分项在此航线上均未观察到超过两个 60 Hz 周期的绘制提交间隔；联合竞争和屏幕呈现时间仍待验证。[影像时间线](../viewer_verify_output/performance-W2-I-7w_4whzt/measurements.json) · [两组飞行中的帧间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
 
+## 北京首次近景的 GPU 等待
+
+在冻结几何的天地图影像回放中，候选 `0b9c98e9…` 对 16 批纹理逐批记录了上传、绘制、GPU 栅栏和错误检查。15 次错误检查在 1 ms 内完成。最慢一批有 12 张纹理，调用 `gl.getError()` 占用主线程 16.4 ms。上传时绘制序号为 96，序号 97 的栅栏于 17.7 ms 后完成。等待序号 98 时触及 32 ms 的总等待期限，程序释放了该探针并执行错误检查。此时已提交第 99 次绘制，距上一次渐变绘制仅 2.6 ms，同一切面在检查开始 28.2 ms 后才首次完全显示新纹理。该样本说明旧栅栏完成时后续绘制仍可能在途。按渐变结束时间调整检查时机的效果须另行验证。[16 批逐次时间线](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-gpu-receipt-blend-timeline.json) · [原始调用](../viewer_verify_output/draw-receipt-cost-ax6n646h/report.json)
+
+独立的全屏滚轮候选 `44e40c18…` 通过七项产品回归，包括两种北京滚轮图源、独立接入、Worker、Direct、WebGL 1 和平面视图。回放服务和受测进程均已退出。同包地形首次近景在 952 ms 满收敛，输入 P95 为 12.2 ms，最长后台单步仍为 7.8 ms，超过 2.5 ms 门槛。[七项产品回归](../viewer_verify_output/web-product-2pktr8kf/report.json) · [地形分项](../viewer_verify_output/performance-W1X-T-jsrlidg_/measurements.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
