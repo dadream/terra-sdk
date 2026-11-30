@@ -200,7 +200,7 @@ Direct 的独立冷缓存核对也得到同样的 345 个变化像素、零个�
 
 候选站点已通过七项离线产品回归，包括默认 Globe、Planar、Direct、WebGL1、独立接入和两种图源的北京滚轮。两个本地数据夹具服务均以 0 退出。[产品回执](../viewer_verify_output/web-product-5d8nlg9j/report.json)
 
-I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1 ms。T 组首次近景仍超 1 s，再次近景仍有输入延迟超限。在同一输入上继续检验 GPU 上传验证和初次地形准备的开销。[T 组逐帧证据](../viewer_verify_output/performance-W1X-T-y6qosm3m/measurements.json)
+I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1 ms。T 组首次近景仍超 1 s，再次近景仍有输入延迟超限。首次近景的最后一次整批地形提交在停手后约 673 ms 发起，约 1,039 ms 上屏，这个阶段占 366 ms。当前 Worker 返回采样位置后，主线程仍通过分段任务生成带法线顶点并计算纹理误差。进一步按阶段计时，再比较把这些运算移入 Worker 的收益；需要同时计入布局传递和结果缓冲的内存。[T 组逐帧证据](../viewer_verify_output/performance-W1X-T-y6qosm3m/measurements.json)
 
 ## 放行条件
 
