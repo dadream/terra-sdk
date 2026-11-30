@@ -13,6 +13,8 @@
 
 北京滚轮地形组合候选 `c0d88905…` 已完成两轮预热及十轮有效 Worker 冷缓存测量。首次近景十轮均达到目标画质，耗时 870–933 ms，收敛 P50/P95 为 904/933 ms，变异系数 2.3%。十轮中 4 轮综合通过，5 轮输入到提交超限，3 轮后台单步超限，部分轮次同时触发两项。返回全球、再次近景的收敛 P95 分别为 171、263 ms，两处均 8/10 综合通过。三个落点都还有交互指标的运行间波动。[十轮逐项判定](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-candidate-ten-v7.json) · [原始账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
 
+这十次首次近景共收到 630 个可信滚轮事件。其中 141 个输入到绘制提交超过 16.7 ms，70 个在主线程监听器收到时就已超时；另 71 个在投递时仍有时间预算。第 7 号试验的 63 个事件全部超时，其中 46 个投递时已超时。十轮按相同物理位移分别保留各阶段的观测相位，供拆分浏览器投递和 SDK 帧内耗时。[十轮相位与输入延迟](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-terrain-observed-phase.json)
+
 ### 北京滚轮天地图影像的十轮冷缓存基线
 
 用冻结几何、真实 GPU 和原生滚轮单测影像。两包各两轮预热、十轮有效测量，三个终点每次均达到目标画质。首次近景的后台单步门槛两包各失败十次。B 的额外一次尝试中物理滚轮总位移与规定轨迹不一致，已保留并剔除。[逐终点十轮统计](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-imagery-worker-cold-paired-v7.json) · [位移不符的原始记录](../viewer_verify_output/performance-W1X-I-u1ln_1mx/measurements.json)
