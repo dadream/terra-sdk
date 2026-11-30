@@ -167,6 +167,8 @@ V9 离线复验在两个落点均恢复了目标地形，但中途有 26 个新�
 
 进一步用原样子图连续重画，两次默认帧缓冲之间也有 8 个像素发生变化。独立核对改为在通过同一次深度测试的片元上同时计算父、子两种采样，再用未经修改的产品着色器核对见证像素。Worker 的完整离线回执显示，终点仅剩 7,121,448 B 显存，有 294 项空闲缓存；回收后 11,627,520 B 的反馈成功完成。2,576 个可见象限的误差上界为 1.249307 px，四张源图的 262,144 个纹素完全一致。正好 345 个覆盖像素变化，区域外为零；两条绘制路径均将见证像素从父片的 RGB (28, 48, 24) 更新为子片的 (105, 105, 86)。[重复绘制对照](../viewer_verify_output/performance-W3-I-cpc6ufqi/measurements.json) · [同片元核验及显存回执](../viewer_verify_output/runtime-feedback-rwla_l9k/report.json)
 
+Direct 的独立冷缓存核对也得到同样的 345 个变化像素、零个区域外变化和 1.249307 px 最大误差。两个执行模式使用同一不可变发行包和冻结输入。[Direct 同片元核验](../viewer_verify_output/runtime-feedback-xonzklre/report.json)
+
 同一回收候选的标准冷缓存回放取得全部输入并通过颜色、相机和拓扑核对。首次细节 702 ms，满收敛 719 ms，主线程帧工作 P95 为 1.9 ms，最长后台操作 2.5 ms，受管内存保守上界 378.23 MiB。这轮只剩首次细节超过冷缓存 500 ms 门槛。[标准计时](../viewer_verify_output/performance-W3-I-3oq0yw2s/measurements.json) · [独立参考](../viewer_verify_output/performance-W3-I-3oq0yw2s/reference.json)
 
 候选 `f2e897c` 将中心瓦片先提交上屏，再在同一地形上测量精细需求。一次标准 Worker 冷缓存回放在 333 ms 显示首批细节，630 ms 满收敛，稳定 250 ms，误差 1.25 px。五处参考颜色、视图、拓扑和覆盖均匹配，内存保守上界 369.90 MiB。该轮主线程帧 P95 为 1.6 ms，无超过 50 ms 的长任务；最长后台原子操作 4.5 ms，仍超过 2.5 ms。与先做精细测量的候选各测一次，先积累重复样本，再判断波动与收益。[中心优先回放](../viewer_verify_output/performance-W3-I-tlw680o4/measurements.json) · [画质参考](../viewer_verify_output/performance-W3-I-tlw680o4/reference.json)
