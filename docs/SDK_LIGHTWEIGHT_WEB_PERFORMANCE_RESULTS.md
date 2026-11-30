@@ -681,6 +681,18 @@ Direct 限时包 `5b80391f…` 在一轮北京冷缓存硬件回放中，首次�
 
 组合提交 `4fb81a5` 已构建出核心 353,613 B 的包 `d342aa30…`，包含地形排序、已驻留地形依赖查询、绘制资源查找、顶点数组以及按变化更新纹理采样矩形。该包已进入独立硬件回归。跨洲 Direct 热缓存上一次回放遇到冻结输入中缺少的地块，其耗时不计入性能结论。补采的 V28 保存 227 个实测响应，采集结束时本机服务正常、对上游连接数为零。[组合包清单](../viewer_verify_output/web-perf-baseline.5zOtpV/hardware-surface-baseline/current/manifest.json) · [跨洲冻结数据与清理记录](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-routing-v28-acquisition.json)
 
+### 北京滚轮、返航和网格准备复测
+
+排序包 `7aba4db9…` 的北京 **Worker 冷缓存** 单轮三个阶段均通过。首次近景、退回全球、再次近景分别用 860、156、173 ms 满收敛，输入至绘制提交 P95 分别为 13.4、8.2、9.0 ms。返航依赖合并包 `bf02dee3…` 的跨洲 **Worker 热缓存** 单轮在巴黎 100 ms、北京 117 ms 满收敛，最长后台单步各为 1.5、1.2 ms。十轮继续按包、路线和缓存条件分别验收。[北京原始结果](../viewer_verify_output/performance-W1X-T-j2jld931/measurements.json) · [跨洲原始结果](../viewer_verify_output/performance-W2-T-4zy7ufkz/measurements.json)
+
+组合包 `d342aa30…` 已通过七项产品回归。北京同一实际画面分别用组合包和地形排序包的独立程序重画。正常帧缓冲的渐变中、渐变结束两帧交叉比较均为零差异；首次不透明帧的两次交叉比较相差 0 和 1 个像素，参考自身重复绘制也相差 1 个像素。全屏热缓存另做一次任务调度对照，仅在手势期间降低后台任务优先级。常规调度三个阶段输入 P95 为 10.8、11.2、13.9 ms，降低优先级后为 8.0、6.0、8.2 ms。两轮均通过当轮指标；此前失败的冷缓存和早投递相位仍须独立复现。[产品入口及清理](../viewer_verify_output/web-product-s7myknh9/report.json) · [逐帧像素](../viewer_verify_output/hardware-surface-components-uy6i7gmv/report.json) · [调度对照](../viewer_verify_output/wheel-task-priority-xcdbowtx/report.json)
+
+斜视反向的逐航向跟踪记录了 `7aba4db9…` 的 249 次实际相机调用。249 个目标航向均在当前或下一可绘制帧提交，调用至提交 P95 为 18.3 ms，最长 25.4 ms。返回终点后先画出 68、92 个地块，最后画出参考要求的 1,333 个，满收敛用时 **1,472 ms**，超过地形门槛 472 ms。从终点开始，导航与内核交换了 758 次，传入 564 条记录。该轮带调用计时。[逐航向提交](../viewer_verify_output/orbit-heading-submit-lyuhiwr1/report.json) · [终点提交及参考](../viewer_verify_output/performance-W3-T-ayc0s66_/reference.json)
+
+在相同 Wasm、相机序列和内存预算下，固定每个中间航向最多 16 步，可复现终点重读 242 个不同记录，其中 237 个曾被驱逐。改变驱逐顺序、优先保留最近一次收敛视区后，重读降至 4 个，终点数值推进由 169 降为 18 次，两包最终 2,097 个地形片段相同。但每航向允许 18 步时，该策略触及容量上限；允许每批释放部分旧视区后又能收敛，终点仍需 177 次推进，对照只需 27 次。这两种驱逐策略均留在实验工作区。[分压力档位的记录及参考摘要](../viewer_verify_output/web-perf-baseline.5zOtpV/orbit-record-pressure/summary.json)
+
+另提交 `3a9dbf6`。完全落在一个影像象限的三角形可直接输出；跨界三角形仍逐边裁剪。用实际 Wasm 提供的八种原始 UV 布局和条带索引测试，各含 4,096 个三角形。八种布局的顶点来源、权重、UV、象限和索引均与浏览器冻结几何逐字节一致；另有 15,625 组含公共边、退化点及相邻浮点坐标的对照均相同。八轮交替测量，生成全部八种布局的 Node 耗时中位数由 25.0 ms 降至 3.8 ms。候选包 `5f039d48…` 已构建，核心 353,884 B；地形测试将另外记录布局任务实际发生在哪个阶段。影像分项的冻结路径直接借用已有布局，其后台超时须按任务独立归因。[布局对照与计时](../viewer_verify_output/web-perf-baseline.5zOtpV/contained-terrain-triangles/layouts.json) · [发行包](../viewer_verify_output/web-perf-baseline.5zOtpV/contained-terrain-triangles/release/current/manifest.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
