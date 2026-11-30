@@ -9,6 +9,7 @@ import sys
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 from analyze import metrics
+from flight_pacing import flight_phases
 from run import ROOT, ROUTES
 
 
@@ -64,8 +65,14 @@ def summarize(folder):
             raise ValueError('Conflicting matrix trial ' + str(key))
         raw = json.loads((Path(trial['directory'])/'measurements.json').read_text())
         memory = {p['name']: managed_memory(p) for p in raw['phases']}
+        flight = {}
+        if cell[0] in ('W2', 'W3') and index >= 0:
+            metadata = json.loads((Path(trial['directory'])/'run.json').read_text())
+            flight = {p['phase']: p for p in flight_phases(metadata, raw)}
         for row in run['rows']:
             label = 'measure-' + row['name']
+            row['flight'] = flight[label] if flight else None
+            row['completeRoute'] = not row['flight'] or row['flight'].get('sampledHeadings', {}).get('allInOrder', True)
             row['memory'] = memory.get(label, {'verified': False, 'upperBoundBytes': None})
             row['verifiedCeilingMs'] = verified_source_ceiling(cell, row, raw.get('masks', {}).get(label, {}))
         admitted[key] = run
@@ -91,14 +98,28 @@ def summarize(folder):
                 timing = distribution(elapsed)
                 reasons = Counter(reason for r in rows for reason in r.get('reasons', []))
                 for row in rows:
+                    if not row['completeRoute']:
+                        reasons['incomplete heading sequence'] += 1
                     if not row['memory']['verified']:
                         reasons['managed memory peak'] += 1
-                passed = sum(r['status'] in ('timing-passed', 'source-limited') and r['memory']['verified'] for r in rows)
+                passed = sum(r['status'] in ('timing-passed', 'source-limited') and r['memory']['verified']
+                             and r['completeRoute']
+                             for r in rows)
                 memory_bounds = [r['memory']['upperBoundBytes'] for r in rows if r['memory']['upperBoundBytes'] is not None]
                 result = {'cell':cell, 'variant':variant, 'phase':phase, 'conditioningRuns':warmups,
                           'measuredRuns':len(trials), 'invalidAttempts':invalid, 'targetRuns':spec['trials'],
                           'passingRuns':passed, 'reasons':dict(reasons), 'terminalMs':timing,
                           'maxManagedUpperBoundBytes':max(memory_bounds, default=None)}
+                if route in ('W2', 'W3'):
+                    flights = [r['flight'] for r in rows if r['flight']]
+                    result['inFlight'] = {
+                        'runs': len(flights),
+                        'submissions': distribution([f['submissions'] for f in flights]),
+                        'worstIntervalMs': max((f['submitIntervalMs']['maximum'] for f in flights), default=None),
+                        'intervalsOverTwo60HzPeriods': sum(f['intervalsOverTwo60HzPeriods'] for f in flights),
+                        'interveningRafCallbacks': sum(f['interveningRafCallbacks'] for f in flights)}
+                    if route == 'W3':
+                        result['inFlight']['completeHeadingSequences'] = sum(f['sampledHeadings']['allInOrder'] for f in flights)
                 if cell[1] in ('I', 'J'):
                     result['firstDetailMs'] = distribution([r['firstDetailedFrameMs'] for r in rows
                                                            if r.get('firstDetailedFrameMs') is not None])

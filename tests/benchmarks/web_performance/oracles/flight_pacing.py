@@ -12,9 +12,16 @@ from analyze import metrics
 def pacing(folder):
     run = json.loads((folder / 'run.json').read_text())
     data = json.loads((folder / 'measurements.json').read_text())
+    phases = flight_phases(run, data)
+    return dict(run=folder.name, route=run['route'], group=run['group'], execution=run['execution'],
+                cache=run['cache'], release=run['release'], inputs=run['inputsSha256'],
+                harness=run['harnessSha256'], phases=phases)
+
+
+def flight_phases(run, data):
     if (run['route'] not in ('W2', 'W3') or run['acquire'] or run['profileActions'] or run['recordGeometry']
             or run['errors'] or run['runnerExit'] or not run['profileRemoved'] or not data['completed']):
-        raise ValueError('Expected a completed uninstrumented, offline flight in ' + str(folder))
+        raise ValueError('Expected a completed uninstrumented, offline flight')
     phases = []
     for phase in data['phases']:
         if not phase['name'].startswith('measure-'):
@@ -53,9 +60,7 @@ def pacing(folder):
                               all(abs(a-b) <= 1e-9 for a, b in zip(observed, expected))}
     if not phases:
         raise ValueError('Missing measured flight')
-    return dict(run=folder.name, route=run['route'], group=run['group'], execution=run['execution'],
-                cache=run['cache'], release=run['release'], inputs=run['inputsSha256'],
-                harness=run['harnessSha256'], phases=phases)
+    return phases
 
 
 if __name__ == '__main__':
