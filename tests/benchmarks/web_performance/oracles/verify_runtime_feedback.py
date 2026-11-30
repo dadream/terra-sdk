@@ -43,6 +43,12 @@ def verify(parser, args):
         for path in benchmark.HERE.iterdir():
             if path.suffix in ('.js', '.py'):
                 shutil.copyfile(path, harness/path.name)
+        browser = harness/'browser.js'
+        entry = '  const binding = sdk.viewer.bindInteraction(viewer,canvas)'
+        source = browser.read_text()
+        if source.count(entry) != 1:
+            raise ValueError('Could not locate the benchmark scene before interaction')
+        browser.write_text(source.replace(entry, '  window.observeImageryFeedback(scene)\n' + entry))
         (probe/'navigation').mkdir()
         shutil.copyfile(benchmark.HERE.parent/'navigation/scenarios.js', probe/'navigation/scenarios.js')
         with (harness/'coverage.js').open('a') as stream:

@@ -3,6 +3,26 @@
 // Runs after the timing and screenshot. Compare the submitted texture handles
 // and their geographic footprints to independent, depth-tested CPU samples.
 function installRuntimeFeedback(reference) {
+  const attempts = []
+  window.observeImageryFeedback = scene => {
+    const pool = scene.pipeline, hal = pool.renderHAL, measure = hal.measureImagery
+    if (!measure) throw Error('Expected WebGL2 imagery feedback')
+    hal.measureImagery = async function (owner, capture, work, version) {
+      const spec = pool.displayedCut?.spec
+      const row = {version, revision:capture.revision, displayedRevision:spec?.revision,
+        displayedVersion:spec?.viewVersion, previewVersion:scene.previewVersion,
+        sameSource:spec?.images === scene.images, freeGpu:pool.maximumGpuBytes - pool.gpuBytes,
+        gpuNeeded:12*scene.view.width*scene.view.height, freeInput:pool.inputCapacity()-pool.inputBytes(),
+        idle:pool.idleGpuAssets?.size}
+      attempts.push(row)
+      if (attempts.length > 8) attempts.shift()
+      try {
+        const result = await measure.call(this,owner,capture,work,version)
+        row.measured = !!result
+        return result
+      } catch (e) { row.error = e.name; throw e }
+    }
+  }
   const coverage = window.coverageMask
   window.coverageMask = async scene => {
     const mask = coverage(scene), samples = quadrantPixels(scene, coverage)
@@ -43,13 +63,13 @@ function installRuntimeFeedback(reference) {
       }
     }
     if (seen.size !== Object.keys(reference.quadrants).length || !atlases.size)
-      throw Error('Incomplete independent visible-quadrant or child verification')
+      throw Error('Incomplete visible-quadrant or child verification ' + JSON.stringify({visible:seen.size, expected:Object.keys(reference.quadrants).length, atlases:atlases.size, attempts}))
     const checkedTexels = await verifyResidentChildren(scene, gl, atlases, size)
     if (!Number.isFinite(upper) || upper > reference.target || pool.displayedCut !== plan)
       throw Error('Visible error bound or cut changed during verification: ' + upper)
     const frame = compareRenderedChildren(scene, plan, originalParents, reference.witnesses, samples.pixels, refinedIds)
     return {...mask, runtimeFeedback:{visible:seen.size, atlasQuadrants, atlases:atlases.size, checkedTexels, frame,
-      maxPixelError:upper, declaredPixelError:plan.spec.imageryError, topologySha256:reference.topologySha256}}
+      maxPixelError:upper, declaredPixelError:plan.spec.imageryError, feedbackAttempts:attempts, topologySha256:reference.topologySha256}}
   }
 }
 
@@ -193,7 +213,7 @@ function compareRenderedChildren(scene, plan, parents, witnesses, coverage, refi
       return {x, y, child:[...actual.slice(at, at+3)], parent:[...parent.slice(at, at+3)]}
     })
     if (!changed || changedOutsideSampled || !samples.some(s => s.child.some((v,i) => v !== s.parent[i])) || gl.getError() !== gl.NO_ERROR)
-      throw Error('A finer texture did not change the displayed witness pixel')
+      throw Error('Texture footprint comparison failed ' + JSON.stringify({changed, changedOutsideSampled, sampledPixels, samples, outside}))
     return {changed, sampledPixels, changedOutsideSampled, idMaskPixels:refinedPixels,
       changedOutsideIdMask:changedOutside, maxOutsideIdMask:maxOutside, outside, samples,
       depthBits:gl.getParameter(gl.DEPTH_BITS)}
