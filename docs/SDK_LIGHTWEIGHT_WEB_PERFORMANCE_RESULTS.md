@@ -11,6 +11,8 @@
 - **跨洲飞行有一项可冻结的基线。** 发布包在 Worker 冷缓存下连续十轮北京→巴黎→北京，地形两个落点均 10/10 通过，满收敛 P95 为 982/685 ms。斜视影像候选最新一次 Worker 冷缓存到达后 39 ms 出细节、484 ms 满收敛；Direct 热缓存 40/569 ms，最长后台单步 2.8 ms，仍高出预算 0.3 ms。[跨洲十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json) · [影像冷缓存](../viewer_verify_output/performance-W3-I-z6xmvkqb/measurements.json) · [影像热缓存](../viewer_verify_output/performance-W3-I-7ytppzr9/measurements.json)
 - **联合性能暂缓放行。** 天地图斜视反向的十轮冷缓存影像回放中，发布包达到 1.25 px 为 0/10，早期反馈候选为 6/10，两包综合通过均为 0/10。另一个组合包单次飞行到达巴黎、北京后，地形用 836/618 ms、影像用 607/555 ms 满收敛。继续验收各路线的分项稳定性和 16.7 ms 输入门槛。[斜视十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json) · [跨洲两组绘制间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
 
+当前北京滚轮地形组合候选 `c0d88905…` 已完成三轮有效 Worker 冷缓存回放。首次近景分别为 870、911、904 ms，三轮同时满足画质、收敛和交互门槛。同轮全球回程有一轮输入到提交 P95 为 19.2 ms，未达到 16.7 ms；二次近景三轮均通过。实测规模仍低于每格十轮。[前三轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
+
 ## 已部署版本的真实图源复验
 
 在本机产品页用实际数据上游，从全球视图对北京连续滚轮缩放至约 17 km。记录从停手到观察到当前视图的细节，以及额外深度绘制核对中心 40 × 40 像素的完成时间。每种图源、每个版本各一次。[快照修复包](../viewer_verify_output/web-deployment-5u1j4t7e/report.json) · [桌面缓存包](../viewer_verify_output/web-deployment-6k8p0xgm/report.json) · [当前部署](../viewer_verify_output/web-deployment-kbtagt_h/report.json)
@@ -352,6 +354,8 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 | 同一候选，北京 | 650 / 699 ms | 2.9% | 9/10 | 21.0 ms |
 
 候选巴黎落点有一轮超出 1 s、两轮超出 2.5 ms 后台单步预算，北京落点有一轮超出单步预算。保留发布包作为这一场景的对照；Direct、热缓存、影像及产品联合场景分别验收。
+
+跨洲地形热缓存预热时，旧数据集缺一个地形地址，该轮作废。V24 在上述跨洲冷缓存输入上加入该地址及邻区的 60 个真实响应，均为上游明确返回的缺片，共 4,560 B。新清单含 16,059 项，采集结束时服务正常且上游连接为零。热缓存从新数据集重新计数。[旧输入失败记录](../viewer_verify_output/performance-W2-T-2m13cgwb/run.json) · [热缓存 V24 清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-warm-v24.inventory.json)
 
 ## 同一组合包的跨洲地形与影像分项
 
