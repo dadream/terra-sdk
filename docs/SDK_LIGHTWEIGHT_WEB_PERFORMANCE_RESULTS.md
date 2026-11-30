@@ -624,6 +624,18 @@ V25 北京—巴黎往返，两个包各经过两轮预热及十轮 Worker 热�
 
 顶点数组候选在真实 GPU 上按候选、参考、参考、候选的顺序重画。首次不透明画面两对交叉比较分别相差 0 和 3 个像素，同一候选重复重画相差 1 个像素，同一参考重复重画相差 2 个像素。可见渐变和渐变后的各次比较均为零差异，渐变对照涉及 98,761 个像素。首帧的顶点指针设置由 1,427 次降至 1 次，两者都提交 379 次地形绘制。保留不透明帧差异，继续独立检查天空和地形的贡献。[同帧重复绘制及 GL 调用记录](../viewer_verify_output/terrain-vao-pairs-6a82uusd/report.json)
 
+### Direct 地形慢步与浏览器预算
+
+北京滚轮 Direct 冷缓存已完成两包各两轮预热和十轮测量。发布包 `fd6f2810…` 首次近景十轮达到参考画质，满收敛 P95 为 1,110 ms，十轮均超过 1 s；三个滚轮阶段各十轮均有后台单步超过 2.5 ms。首次近景、返回全球和再次近景的最慢单步分别为 9.7、7.6、6.2 ms。较早的 `aff3a794…` 首次近景 P95 为 1,267 ms。[Direct 冷缓存十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-terrain-direct-cold-paired-v7.json)
+
+对 `50787f31…` 的 Direct 热缓存回放跟踪了真实 Wasm 调用。首次近景的 149 次数值推进中有 7 次超过 2.5 ms，最长 4.7 ms；再次近景 123 次中有 6 次超限，最长 4.0 ms。两段读取依赖游标都未超过 1.1 ms。再次近景有 49 个超时输入，只有 2 个与已记录的后台慢步时间重叠。其中 11 个输入在页面记录监听器取时已超时，23 个在开始绘制前已超时。改善后台单步和输入延迟需要分别验证。[分项调用](../viewer_verify_output/direct-terrain-cost-_oi7dzaz/report.json) · [逐事件及绘制时间](../viewer_verify_output/direct-terrain-cost-_oi7dzaz/event-overlaps.json)
+
+候选 `4b3ee4a` 给浏览器 Direct 数值规划分配调度单步的一半，当前为 1.25 ms，已有更紧预算的调用继续使用原值。该预算在原生拓扑单元之间生效。真实 Wasm 用同一组冻结相机跑两遍全球、近景及返回，两种设置都使用相同的 767 个输入，八个终点的地形成员均与独立参考摘要一致。无限时设置共 928 次推进，45 次超过 2.5 ms；限时设置共 1,175 次推进，1 次超限，发生在启动阶段，为 5.85 ms。这项数值对照不含浏览器绘制或滚轮投递。[相机、输入及拓扑对照](../viewer_verify_output/native-endpoint-slices-s37m0hsw/summary.json) · [限时推进的最慢样本](../viewer_verify_output/native-endpoint-slices-s37m0hsw/bounded.json)
+
+同包 `5b80391f…` 的两次硬件 Direct 热缓存滚轮都达到画质，且六个阶段的最长后台单步均在 2.5 ms 以内。默认拦截绑定的三段最长单步为 1.8、1.6、1.4 ms；全屏允许默认滚轮为 2.0、1.7、2.4 ms。全屏三段输入 P95 为 9.4、9.4、17.7 ms。最后一段四个晚于 16.7 ms 的事件，在页面记录监听器取时均已超时。这两轮不能代替冷缓存或十轮验收。[默认绑定](../viewer_verify_output/performance-W1X-T-6g04ni45/measurements.json) · [全屏绑定](../viewer_verify_output/performance-W1X-T-tgzgoxr0/measurements.json)
+
+对跨洲返航候选 `a590115` 单测真实数值核心。使用冻结的初始及两个落点相机，热缓存重置到已完成的北京相机。父版本返回巴黎依次发布 200、292、1,166 个片段，返回北京发布 220、298、1,136 个；候选各只发布最终的 1,166 和 1,136 个。两者使用相同的 1,380 个输入，两地完整地形成员与外部参考相同。硬件 V25 初测也在两个落点直接提交精细地形，但中途有两个未冻结响应，整次回放未计入达标数据。[冻结相机数值对照](../viewer_verify_output/native-flight-endpoints-s41ka3v8/summary.json) · [V25 失败回执](../viewer_verify_output/performance-W2-T-ood8f0oh/run.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
