@@ -492,6 +492,14 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 在同一包 `be55be9e…` 上另行比较 WebGL 上下文的 `desynchronized` 提示。浏览器分别确认开启和关闭，两轮均使用被动滚轮和 2 ms 注入时机。开启时首次近景输入 P95 为 19.3 ms、最长后台单步为 14.1 ms；关闭时分别为 9.8、3.6 ms。本机此次对照没有给出启用提示的性能依据。[开启](../viewer_verify_output/wheel-gl-context-p0bdc3r8/report.json) · [关闭](../viewer_verify_output/wheel-gl-context-zkeab7zf/report.json)
 
+## 同包跨洲影像及斜视地形的剩余差距
+
+候选包 `4276f9b8…` 使用 V25 冻结输入和 Worker 冷缓存，完成一次天地图影像独立跨洲往返。抵达巴黎后首次细节 / 满收敛为 258 / 600 ms，返回北京为 34 / 565 ms。两处最长后台单步为 2.5 / 1.3 ms，均通过当轮门槛。每段 4 s 飞行各有 240 次绘制提交，相邻提交间隔 P95 为 18.3 / 18.0 ms，最大为 21.6 / 22.1 ms。此包仍需与地形分项共同完成十轮验收。[终点计时](../viewer_verify_output/performance-W2-I-swax6_m7/measurements.json) · [飞行提交间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-immutable-imagery-worker-cold-v25.json)
+
+高倾角反向的地形独立测试有两种收敛路径。V23、Worker 冷缓存，发布包 `fd6f2810…` 和候选包 `c0d88905…` 的前九个有效轮次均在 1 s 内达到参考地形，但满收敛时间的样本变异系数分别为 50.2% 和 24.6%，目标为 ≤10%。快路径在终点直接提交 1,333 个可见片段，约 105–106 ms 满收敛。慢路径先后提交 68、92 个片段，再提交相同的 1,333 个片段，约 290–340 ms 满收敛。两个代表轮次均按序绘制了 249 个目标航向。发布包这九轮中，终点与上一次完整提交视角的航向差超过 0.5 弧度时，五轮都进入慢路径；其余四轮都直接细化。该关联对应导航器选择中间地形精度的条件。复测需同时检查突变视角的覆盖和连续转向回到原视角时的稳定性。[两包原始轮次](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-oblique-terrain-v23/runs.jsonl) · [直接细化](../viewer_verify_output/performance-W3-T-qy5sbgi4/measurements.json) · [两次中间提交](../viewer_verify_output/performance-W3-T-axw2jku9/measurements.json)
+
+北京滚轮有两项单独核对的优化。候选 `76b18a09…` 对全球、中距离和近景三个实际帧分别减少 1、27、6 个地块提交；每帧核对 968,960 个像素，差异为零。另一候选 `fdbaabdf…` 复用相邻地形片段的影像绑定，三组冻结视角、各七种缓存及预算条件下，生成的绘制方案摘要均相同。首次近景的最终方案从 26,896 次绑定计算降到 11,520 次。上述两项的输入延迟和收敛收益须在无插桩浏览器中独立测量。[深度裁剪像素对照](../viewer_verify_output/preview-depth-pixels-0dx_v5fk/report.json) · [影像绑定逐方案对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-neighbor-binding-plans.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
