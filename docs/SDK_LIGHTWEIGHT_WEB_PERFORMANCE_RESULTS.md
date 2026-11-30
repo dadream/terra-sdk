@@ -303,6 +303,8 @@ V19 的两次回放合计还缺 28 个不同地址。V20 按真实服务响应�
 
 V21 两包的斜视地形回放仍发现四个目录之外的地址。V22 对这四处所在层级及邻近层级补录 86 个原始响应（32 个 200、54 个 404，共 59,009 B），两包随后的回放合计再遇到六个未录制的地址。这些轮次不计入地形性能结果。后续采集改为使用发布包 Wasm 和实际相机轨迹推导需求，保留每个响应的来源和摘要。[V22 清单](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-v22.inventory.json) · [发布包未捕获项](../viewer_verify_output/performance-W3-T-um3cc0dz/run.json) · [组合包未捕获项](../viewer_verify_output/performance-W3-T-0w0s1lf9/run.json)
 
+V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 的 249 个采样点（含起点和终点），记录了 9,501 次逻辑地形需求和 146 次容量停止。先读冻结数据，只把缺项交给工作站代理。连同 V22 两个浏览器试验的已知缺项，本次新增 23 个有效地形块、7 个明确的缺块响应，共 40,215 B，封存后为 18,071 个响应。代理采集、数值进程均已结束，复核时上游连接为零。这个采样过程用于补齐原始数据，浏览器计时仍需按实时导航和绘制的实际请求重新验证。[输入差异与摘要](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-wasm-poses/inventory-delta.json) · [相机与数值需求采集](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-wasm-poses/terra-w3-trace-catalog.cjs)
+
 ## 北京斜视影像的十轮对照
 
 同一 V17 输入、Worker 冷缓存、真实 GPU，两包各两轮预热、十轮有效回放。发布包十轮均出现了当前视图的细节，但十轮终点都受纹理配额限制，停在约 2.499 px。早期反馈候选 `4dddb9a8…` 有六轮达到了 1.25 px，四轮继续受限；十轮后台单步均超过 2.5 ms，综合通过数为零。[两包各十轮汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json)
