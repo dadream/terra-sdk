@@ -6,6 +6,7 @@
 
 ## 当前判断
 
+- **统一候选首轮。** 两种图源的北京滚轮产品用例均通过。天地图独立影像 Worker 冷缓存从北京飞抵巴黎后 583 ms 满收敛，返回北京后 571 ms 满收敛。北京独立地形 Direct 冷缓存两次预热中，各有一段原生输入超过一帧时限。斜视 12 个分项已切换到逐次核对相机调用的测试器。[端点和输入数据](#跨洲首轮与斜视相机提交) · [斜视组合迁移记录](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-heading-matrix-migration.json)
 - **12 月 1 日复核。** 36 个独立组合中，地形 6/12、影像 4/24 已在至少一个包上取得两轮预热及十轮记录。跨洲地形 Worker 冷缓存有完整达标记录。四个影像组合使用旧夹具，当时只检查了几何上传；新夹具同时检查 CPU 准备。高程候选首轮硬件斜视测试 87.3 ms 满收敛，已通过七项产品回归。统一候选正在做分项验收。[组合清单](../viewer_verify_output/web-perf-baseline.5zOtpV/isolated-coverage-20261201.json) · [硬件结果及统一候选](#冻结根地形与统一候选)
 - **同一合并包的六项首次复测已完成。** 天地图 Worker 冷缓存，三条路线各自分开运行地形和影像，12 个终点均在 1 s 内达到目标画质，8 个同时通过其余单轮门槛。合并包 `fec21146…` 已通过七项产品回归，仍处于候选阶段。[六项实测](#合并包六项首次复测) · [产品回执](../viewer_verify_output/web-product-1bvugizh/report.json)
 - **功能基线可用。** 本机 18766 的产品页在北京缩放后实际显示了 Blue Marble L7 和天地图 L10 纹理，两个图源的近景中心各核对 1,600 个像素。[部署回执](../viewer_verify_output/web-deployment-kbtagt_h/report.json)
@@ -727,6 +728,16 @@ Blue Marble 斜视影像 Direct 热缓存的带采样回放中，几何 GPU 上�
 同包 Blue Marble 斜视 Direct 热缓存首次预热在 55.7 ms 出现细节，286.1 ms 达到图源上限。参考颜色逐点匹配、无缺口，主线程帧耗时 P99 为 7.0 ms，最长后台单步 1.3 ms。这是图源上限计时，独立于目标分辨率的满收敛计时；十轮及轮间变异仍待验收。[斜视预热及画质参考](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-integrated-oblique-blue/runs.jsonl)
 
 对同包 `d342aa30…`、同一路线和图源重复堆采样，影像测试夹具固定根地形后，累计分配估算从 7.31 GB 降至 187 MB（十进制，含已回收对象）。剩余分配中约 53 MB 来自 GPU 资源准入检查中的集合写入及遍历。实验代码 `50e3e1b` 复用已驻留根地形和画面资源的预算统计。2,048 组对照覆盖容量拒绝、根地形过渡及驱逐，准入结果均与原算法一致。用实际斜视资源清单做八轮交替微基准，每 100 次检查的耗时中位数从 13.5 ms 降至 0.36 ms。该局部结果仍需同条件浏览器复测以确定端到端收益。[修正前采样](../viewer_verify_output/oblique-heap-samples-vyb9l7pa/report.json) · [修正后采样](../viewer_verify_output/oblique-heap-samples-3fqr0356/report.json) · [准入决策和微基准](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-coverage-accounting/final-comparison.json)
+
+### 跨洲首轮与斜视相机提交
+
+统一包 `d96fa475…` 在 V31 上完成了天地图独立影像、Worker 冷缓存首轮预热。巴黎首次细节 257.8 ms、满收敛 582.6 ms，北京返程首次细节 35.9 ms、满收敛 570.9 ms。两段各有 240 次飞行中提交，最大提交间隔 23.2 和 20.4 ms；两地参考视图、拓扑及颜色匹配，退出后 CPU、GPU 和请求清零。当前证据覆盖一个冷缓存来回，尚缺轮间变异。同期斜视地形 Worker 冷缓存首轮在 84.8 ms 收敛，画面呈现了全部 249 个航向。[跨洲影像及参考](../viewer_verify_output/performance-W2-I-0pjirqxn/reference.json) · [两地分段计时](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-integrated-flight-imagery-v31/runs.jsonl) · [飞行提交间隔和航向顺序](../viewer_verify_output/web-perf-baseline.5zOtpV/integrated-flight-first-pacing.json)
+
+统一包的第二次北京 Direct 冷缓存地形预热中，三段收敛为 976.6、108.5 和 163.2 ms，原生输入 P95 分别为 13.2、9.8 和 16.8 ms。第一次预热超时出现在首次近景，第二次出现在再次拉近。斜视天地图独立影像 Direct 热缓存首轮 47.1 ms 出现细节，435.3 ms 到达 1.25 px，参考颜色与拓扑匹配，最长后台单步 3.4 ms，仍超出 2.5 ms。[北京两次预热](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-integrated-wheel-terrain/runs.jsonl) · [斜视天地图首次回放](../viewer_verify_output/performance-W3-I-ru18z9uo/measurements.json)
+
+GPU 准入实验包 `e55ce01e…` 完成首轮 Blue Marble 斜视 Direct 热缓存硬件回放。首次细节 40.8 ms，296.6 ms 达到图源上限，最长后台单步 2.1 ms，参考颜色匹配。统一包相同条件的首轮是 55.7、286.1 和 1.3 ms。首次细节提前，但两轮的源上限时间和单步耗时没有同步改善，端到端收益还须交替复测。[实验的时序和资源清理](../viewer_verify_output/performance-W3-I-i72ecl3x/measurements.json) · [画面核对](../viewer_verify_output/performance-W3-I-i72ecl3x/reference.json)
+
+斜视轨迹用公开相机 API 更新航向。对两份已有硬件记录逐次拆分，249 次调用均在当前或下一可绘制帧提交，但调用至绘制开始的 P95 分别为 17.1 和 18.1 ms，绘制本身均为 0.3 ms，调用到提交分别为 17.3 和 18.3 ms。新版工具 `6f3ba2c` 记录调用前成功提交的帧数，用记录顺序处理浏览器时钟相同的相邻操作。缺少调用凭据的历史矩阵仍可报告画质和收敛，并会标明一帧响应缺测。桌面实验 `1b16eb2` 将同一批外部相机设置合并，在下一次帧回调前最多提前提交一次；有待处理的输入或动画时保留原帧顺序。已验证合并、暂停、销毁和无重复绘制。实验包 `50745245…` 进入同输入硬件对照。北京滚轮的验收继续以原生可信事件为起点。[逐航向延迟分解](../viewer_verify_output/web-perf-baseline.5zOtpV/heading-call-draw-breakdown.json) · [历史矩阵缺测复核](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-legacy-heading-evidence-audit.json) · [相机方案对照条件](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-external-camera-oblique-worker-cold/matrix.json)
 
 ## 放行条件
 
