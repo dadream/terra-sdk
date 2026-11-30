@@ -693,6 +693,8 @@ Direct 限时包 `5b80391f…` 在一轮北京冷缓存硬件回放中，首次�
 
 另提交 `3a9dbf6`。完全落在一个影像象限的三角形可直接输出；跨界三角形仍逐边裁剪。用实际 Wasm 提供的八种原始 UV 布局和条带索引测试，各含 4,096 个三角形。八种布局的顶点来源、权重、UV、象限和索引均与浏览器冻结几何逐字节一致；另有 15,625 组含公共边、退化点及相邻浮点坐标的对照均相同。八轮交替测量，生成全部八种布局的 Node 耗时中位数由 25.0 ms 降至 3.8 ms。候选包 `5f039d48…` 已构建，核心 353,884 B；地形测试将另外记录布局任务实际发生在哪个阶段。影像分项的冻结路径直接借用已有布局，其后台超时须按任务独立归因。[布局对照与计时](../viewer_verify_output/web-perf-baseline.5zOtpV/contained-terrain-triangles/layouts.json) · [发行包](../viewer_verify_output/web-perf-baseline.5zOtpV/contained-terrain-triangles/release/current/manifest.json)
 
+Blue Marble 斜视影像、Direct 热缓存的 V8 跟踪捕获两次超过 2.5 ms 的后台单步。构建绘制方案耗时 2.90 ms，其中 2.84 ms 与主线程垃圾回收重叠；CPU 资源准备耗时 3.10 ms，其中 3.01 ms 与垃圾回收重叠。两处均观测到年轻代回收。计时按同一线程的事件区间合并，图像与地形参考核对通过。这一轮将调查方向缩小到对象分配，需要调用栈采样定位产生这些对象的代码。[逐步耗时与 GC 重叠](../viewer_verify_output/oblique-task-gc-bzylw5n2/report.json) · [画面参考](../viewer_verify_output/performance-W3-I-f67d8vor/reference.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
