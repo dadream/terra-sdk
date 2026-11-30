@@ -11,6 +11,7 @@
 | 早期 `703dc82` 硬件浏览器 | 输入到提交 P95 为 30.0 ms；B2 在固定画质与预算下未达标；B1 对照 Direct 和 Worker 分别用 23.067 s 和 19.782 s 收敛 | 提供历史量级。当前修复版的分项基线须重新采集。[配置与原报告](SDK_LIGHTWEIGHT_V1_RELEASE_TARGET.md#51-固定画质与交互性能) |
 | 首版真实上游，北京滚轮放大至约 17 km | 停手后首次观察到当前画面有 L4 以上细节且渐变完成，Blue Marble 为 13.10 s（L7），天地图为 16.42 s（L12）。各一次 | 说明旧版也可能在长时间等待后更新。Blue Marble 的源上限为 L7，天地图的内部层级上限为 L17。[Blue Marble](../viewer_verify_output/wheel-before-14eq3agk/wheel-blue-marble/case.json) · [天地图](../viewer_verify_output/wheel-before-14eq3agk/wheel-tianditu/case.json) · [图源定义](../sdk/js/imagery/terra_imagery_profiles.js) |
 | 修复包 `3f40235e…`，同一滚轮操作，受控本地输入 | 在真实中间地形绘制后暂缓下一次地形细化，两图源仍分别在停手后 1.46 s、1.70 s 显示 L7、L10，北京中心实际像素与各自标记一致。各一次 | 只在 L4 及以上绘制图源专属地理标记，检出根纹理放大、错图源和错位采样。此处时长用于定位现象；分项性能基线按下文重复采集。[双图源报告](../viewer_verify_output/web-product-oelprn66/report.json) · [滚轮驱动](../tests/web_sdk/imagery_wheel_driver.js) |
+| 本机 18766 已部署 `5d101c4`，真实上游，北京滚轮至约 17 km | 同一观察口径下，Blue Marble 为 2.58 s（L7，地形仍在细化），天地图为 14.13 s（L12）。两个用例退出后 CPU/GPU 受管字节与物理在途请求均为零。各一次 | 天地图的当前视图地形已提交后，画面仍保持 L0 约 11.5 s 才观察到 L12。优先在 I 组拆分每批选片、逐片请求、解码与整批提交的耗时，再确定优化点。[部署与逐次采样](../viewer_verify_output/web-deployment-a78dlyb6/report.json) |
 
 在相同的地形等待条件下回放首版包，30 s 后北京可见绑定仍全部为 L0；相机与已绘制地形版本均为 19。这项反向验证使滚轮回归可以发现“影像需等地形终态”的退化。[旧包结果](../viewer_verify_output/web-product-tuuzn1xg/wheel-blue-marble/case.json)
 
