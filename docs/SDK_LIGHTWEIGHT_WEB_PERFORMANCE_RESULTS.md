@@ -714,6 +714,12 @@ Blue Marble 斜视影像 Direct 热缓存的带采样回放中，几何 GPU 上�
 
 统一候选分支 `integration/web-performance-candidate` 的代码提交为 `d7bfcd5`，发行摘要为 `d96fa475…`，核心 356,828 B。该包包含无损高程、可回收的共享布局与交互期间降低后台协作任务优先级的调整。北京地形和 Blue Marble 斜视影像已对同一包启动验收。单包测量用于覆盖尚缺的场景，保留两次预热、十次有效测量、硬件锁、独立画质参考和重复性门槛。优化收益及最终放行仍须使用相同夹具与基线包交替做 A/B 验证。[发行验证](../viewer_verify_output/web-perf-baseline.5zOtpV/integrated-performance-candidate/release.log) · [北京地形验收配置](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-integrated-wheel-terrain/matrix.json) · [斜视影像验收配置](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-integrated-oblique-blue/matrix.json)
 
+高程候选的另一轮逐航向回放核对了每个请求的角度、实际提交的角度和帧号。249 个航向都在当前或下一可绘制帧提交。第 181 次的绘制与第 182 次输入共享同一个浏览器时钟读数，绘制使用第 181 次的目标角度。原诊断的半开时间区间漏计了这一帧。按实际角度复核后，调用至提交 P95 为 17.3 ms，与 16.7 ms 相差约 0.6 ms；该带插桩回放满收敛为 70.3 ms。任务优先级候选 `2fc28b21…` 的一次北京 Direct 冷缓存回放中，三段均赶上下一可绘制帧，输入 P95 为 11.0、14.3、15.0 ms；三段满收敛为 973.4、112.6、146.1 ms。首次近景最长后台单步 3.4 ms，另外两段当轮通过。[逐航向角度及帧号](../viewer_verify_output/orbit-heading-submit-zrazevyb/verified-heading-boundaries.json) · [北京可信滚轮事件](../viewer_verify_output/performance-W1X-T-iniow7as/measurements.json)
+
+在具备布局缓存的实验包 `90357de1…` 上，硬件北京滚轮的布局构建全部发生在启动期，返回全球阶段的重复构建消失。该轮三段满收敛为 980.4、107.0、148.4 ms，首次近景仍有输入和后台单步超限，再次近景有输入超限。[实际任务与端点记录](../viewer_verify_output/terrain-layout-activity-j79pvnn5/report.json)
+
+跨洲地形 Direct 热缓存使用 V30 时遇到 13 个不同的未录入地形地址，已排除该轮计时。V31 核对了在线数据集清单的摘要，补录这 13 个地址及两段飞行走廊的邻近记录，共 568 项，封存后共有 18,712 项。采集进程正常退出，服务管理状态正常且上游连接清零。V31 已用于统一候选的跨洲分项，正式轮次仍必须零缺失并匹配终点参考。[V30 原始回执](../viewer_verify_output/performance-W2-T-aouvq3x_/run.json) · [V31 采集与清理](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v31-acquisition.json) · [同输入地形对照](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-integrated-flight-terrain-v31/matrix.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
