@@ -572,6 +572,16 @@ V23 地形 Worker 冷缓存两包均已完成两轮预热加十轮测量。发�
 
 斜视影像的受管内存上界是这六项中的最高值，约 377.1 MiB，预算为 384 MiB。该轮没有记录到 GPU 误差测量缓存命中。下一轮需验证缓存实际生命周期，归因巴黎与斜视影像的后台单步，并在同一候选上重测滚轮输入。冷、热缓存及 Direct、Worker 分组按原规定独立验收。
 
+逐事件检查两个输入超限的终点，影像首次近景有 56/63 个事件晚于 16.7 ms 提交，地形再次近景为 61/63。这 117 个事件在页面捕获监听器读取画布位置后取时，均已超过 16.7 ms。两个终点从此处到绘制提交的 P95 分别为 5.4、2.2 ms。固定全屏 Globe 和嵌入页分别以其产品滚轮策略复查，保留从可信事件产生时开始计时的同一门槛。[影像事件](../viewer_verify_output/performance-W1X-I-przxoxy_/measurements.json) · [地形事件](../viewer_verify_output/performance-W1X-T-xgz17xh7/measurements.json)
+
+进一步跟踪同包斜视影像缓存，在起点成功写入 176,208 B。约 299 ms 后，首批纹理加载使输入池占用达到 15,784,723 / 16,777,216 B；回收器删除该条目。回到原航向时输入池已降至约 3.0 MB，此时仍需重测。候选 `a7eaad6` 优先回收其他空闲输入，预算或条目数要求时仍可回收最近测量。已验证独占、替换失败、条目及字节压力、换源和销毁，包 `b11f9894…` 进入硬件复核。另用独立参考核对前一测量候选的 2,576 个可见象限和图集 262,144 个纹素，实测最大误差为 1.249307 px。[写入、驱逐和再次读取](../viewer_verify_output/oblique-cache-lifetime-xtyxt_np/report.json) · [独立逐像素参考](../viewer_verify_output/runtime-feedback-dgu6iokz/report.json)
+
+在保留原驱逐策略的 `c1ffbca9…` 上，Direct 热缓存回放的命中计数从重置结束时的 1 增至正式终点的 2。该轮 39 ms 出细节、534 ms 满收敛，后台单步 2.9 ms。合并包的跨洲影像另加任务来源跟踪，巴黎和北京最长后台单步为 2.5 / 1.6 ms，该诊断轮未复现巴黎先前的 2.8 ms。[Direct 热缓存时间线](../viewer_verify_output/performance-W3-I-cxz3hzmb/measurements.json) · [跨洲任务跟踪](../viewer_verify_output/flight-imagery-cost-fjf95cna/report.json)
+
+候选 `5547709` 在一次地形绘制方案内复用相同纹理的采样矩形。北京三个滚轮终点和斜视终点各跑七种选片、配额和缺片条件，28 组绘制内容及顺序摘要均与父版本相同。北京首次近景最终方案的独立绑定对象从 4,608 减到 2,046，斜视从 10,664 减到 6,435。两组的浏览器后台耗时另测。[北京 21 组对照](../viewer_verify_output/web-perf-baseline.5zOtpV/pooled-bindings-wheel.json) · [斜视 7 组对照](../viewer_verify_output/web-perf-baseline.5zOtpV/pooled-bindings-oblique.json)
+
+单独的顶点属性绑定实验 `506f5ad` 减少了重复的 GL 调用，但首次近景不透明画面与参考有 2 / 968,960 个像素不同。渐变中和渐变后两帧差异为零。保留首次失败样本；须通过同一帧缓冲内的新旧重复绘制检查，再考虑采用。[逐帧像素和绑定调用](../viewer_verify_output/terrain-attribute-pixels-4nothoy6/report.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
