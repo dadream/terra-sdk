@@ -7,7 +7,8 @@
 ## 当前判断
 
 - **功能基线可用。** 本机 18766 的产品页在北京缩放后实际显示了 Blue Marble L7 和天地图 L10 纹理，两个图源的近景中心各核对 1,600 个像素。[部署回执](../viewer_verify_output/web-deployment-kbtagt_h/report.json)
-- **北京滚轮已有可重复的地形对照。** 当前发布包首次近景十轮收敛 P50 为 1,045 ms，P95 为 1,075 ms，0/10 同时达到所有要求。隔离组合包一次实测将地形降至 912 ms；同包影像 303 ms 首次出细节、550 ms 满收敛，输入 P95 和最长单步仍超限。[十轮地形汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-terrain-paired-v7.json) · [组合包影像](../viewer_verify_output/performance-W1X-I-8rccnj3n/measurements.json)
+- **北京地形首次近景已经跨过 1 秒。** 同批十轮 Worker 冷缓存对照中，发布包到达目标画质的 P95 为 1,055 ms，地形并发候选为 933 ms。候选十轮均在 1 秒内达到目标画质，综合通过 4/10。[十轮对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-terrain-worker-cold-paired-v7.json)
+- **同一个候选已通过功能回归，分项性能仍有波动。** 固定纹理存储包 `4276f9b8…` 通过七项产品回归。北京影像冷缓存单轮三个阶段综合通过，首次近景 570 ms 满收敛，最长后台单步恰为 2.5 ms。同包地形单轮在首次近景、返回全球和再次近景分别用 873、132、203 ms 满收敛。首次近景通过全部门槛，返回全球输入 P95 原始值为 16.70000005 ms，现有严格判定将其计为超限；再次近景为 21.3 ms，两段均在下一可绘制帧提交。[产品回归](../viewer_verify_output/web-product-m2hjviuf/report.json) · [地形分项](../viewer_verify_output/performance-W1X-T-6tt75xl6/measurements.json) · [影像分项](../viewer_verify_output/performance-W1X-I-oopx6jdd/measurements.json)
 - **跨洲飞行有一项可冻结的基线。** 发布包在 Worker 冷缓存下连续十轮北京→巴黎→北京，地形两个落点均 10/10 通过，满收敛 P95 为 982/685 ms。斜视天地图影像候选 `57f3482` 的 Worker 冷缓存单轮在 42 ms 出细节、472 ms 满收敛，Direct 热缓存单轮为 40/578 ms，两轮均通过画质和后台单步检查。该候选还在做重复测量。[跨洲十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json) · [影像冷缓存](../viewer_verify_output/performance-W3-I-8qwpv3x7/measurements.json) · [影像热缓存](../viewer_verify_output/performance-W3-I-g06oz4el/measurements.json)
 - **联合性能暂缓放行。** 天地图斜视反向的十轮冷缓存影像回放中，发布包达到 1.25 px 为 0/10，早期反馈候选为 6/10，两包综合通过均为 0/10。另一个组合包单次飞行到达巴黎、北京后，地形用 836/618 ms、影像用 607/555 ms 满收敛。继续验收各路线的分项稳定性和 16.7 ms 输入门槛。[斜视十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json) · [跨洲两组绘制间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
 
@@ -487,7 +488,7 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 该轮 185 个可信滚轮事件全部按时提交。三个阶段的实际输入相位分别为 14.8、14.2、13.6 ms，距离下一显示周期较近，跨相位和十轮表现仍待复核。另用同一张真实解码的北京瓦片在相同 GPU 上分别走新旧上传路径，从 256×256 至 1×1 的 9 个 mip 层共读取并逐字节核对 349,524 B，差异为零。此核对单独执行。候选包核心大小为 348,943 B。[三阶段计时](../viewer_verify_output/performance-W1X-I-oopx6jdd/measurements.json) · [单瓦片各级像素](../viewer_verify_output/immutable-mip-check-5pu51_jn/report.json)
 
-同一固定纹理存储包 `4276f9b8…` 已通过七项离线产品回归，包括独立接入、平面、Globe Worker、Direct、WebGL 1 和两种北京滚轮图源。两台临时原生服务均以 0 退出，数据回放已关闭，仓库响应差异为零。地形与影像的十轮性能复测独立计数。[产品回归与退出回执](../viewer_verify_output/web-product-m2hjviuf/report.json)
+同一固定纹理存储包 `4276f9b8…` 已通过七项离线产品回归，包括独立接入、平面、Globe Worker、Direct、WebGL 1 和两种北京滚轮图源。两个临时原生服务进程均以 0 退出，数据回放已关闭，仓库响应差异为零。地形与影像的十轮性能复测独立计数。[产品回归与退出回执](../viewer_verify_output/web-product-m2hjviuf/report.json)
 
 在同一包 `be55be9e…` 上另行比较 WebGL 上下文的 `desynchronized` 提示。浏览器分别确认开启和关闭，两轮均使用被动滚轮和 2 ms 注入时机。开启时首次近景输入 P95 为 19.3 ms、最长后台单步为 14.1 ms；关闭时分别为 9.8、3.6 ms。本机此次对照没有给出启用提示的性能依据。[开启](../viewer_verify_output/wheel-gl-context-p0bdc3r8/report.json) · [关闭](../viewer_verify_output/wheel-gl-context-zkeab7zf/report.json)
 
