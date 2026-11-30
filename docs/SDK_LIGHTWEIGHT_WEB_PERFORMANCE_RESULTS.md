@@ -340,6 +340,10 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 实验提交 `ccbcb10` 在当前视图的中心候选瓦片已显示同源细节时，直接从这次绘制计算剩余可见细节的需求，省去中间一次中心瓦片提交。只有相机、几何、图源和已绘制瓦片都匹配且反馈成功时才跳过该步骤。这次 Worker 冷缓存从抵达到首次细节为 39 ms、满收敛 484 ms、最长后台单步 2.5 ms，单轮全部门槛通过；Direct 热缓存分别为 40 ms、569 ms 和 2.8 ms，超出后台单步预算。两组实际提交全部 249 个航向，终点画面覆盖和参考颜色一致。已开始与 `a9c3b52c…` 在同一冻结输入上的十轮冷缓存配对。[Worker 冷缓存](../viewer_verify_output/performance-W3-I-z6xmvkqb/measurements.json) · [Direct 热缓存](../viewer_verify_output/performance-W3-I-7ytppzr9/measurements.json)
 
+同一包 `8379219c…` 又完成了跨路线的天地图 Worker 冷缓存回放，各路线一次。北京首次滚轮近景 182 ms 出细节、663 ms 满收敛，输入 P95 为 16.6 ms，但最长后台单步达 11.7 ms；回到全球为 66/381 ms，全部可测门槛通过；再次近景为 71/402 ms，输入 P95 为 21.5 ms，最长单步为 2.8 ms。跨洲抵达巴黎首次细节/满收敛为 236/617 ms，返京为 35/937 ms；两段各绘制 240 帧，两处终点均通过，最大提交间隔分别为 20.1 和 19.3 ms。以同一包另做斜视终点独立 GPU 重绘，2,576 个可见象限最大误差为 1.24930736 px，图集 262,144 个纹素与子片一致，受管内存上界 395,554,699 B。[北京滚轮](../viewer_verify_output/performance-W1X-I-g0ku9awp/measurements.json) · [跨洲飞行](../viewer_verify_output/performance-W2-I-sr4p30jw/measurements.json) · [斜视画质](../viewer_verify_output/runtime-feedback-j7p4lx1x/report.json)
+
+针对前一候选 `a9c3b52c…` 的独立插桩把斜视反向的两次后台超时定位到具体任务。生成绘制方案的单步用 4.0 ms，随后校验和复制提交资源的单步用 2.6 ms。该轮普通上传最长 1.3 ms。两个实验分别减少祖先查找时构造的临时绑定对象，以及重复投影同一相机时计算的参数。最终耗时以无插桩对照为准。[后台任务调用位置](../viewer_verify_output/feedback-cost-zvp8kirh/report.json)
+
 帧间隔汇总现在同时检查 W3 的整条航向序列。在此前的十轮对照中，发布包和早期反馈候选各十轮都按序提交了全部 249 个航向。最长相邻提交间隔分别是 49.2 和 41.7 ms。这条 8 s 轨迹按约 32 ms 的间隔给出新航向，期间可有动画回调沿用相同相机。报告分别统计提交间隔和遗漏的目标航向。[十轮帧间隔与航向核对](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-flight-pacing-v17.json)
 
 ## 跨洲地形的十轮发布包基线
@@ -356,6 +360,8 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 候选巴黎落点有一轮超出 1 s、两轮超出 2.5 ms 后台单步预算，北京落点有一轮超出单步预算。保留发布包作为这一场景的对照；Direct、热缓存、影像及产品联合场景分别验收。
 
 跨洲地形热缓存预热时，旧数据集缺一个地形地址，该轮作废。V24 在上述跨洲冷缓存输入上加入该地址及邻区的 60 个真实响应，均为上游明确返回的缺片，共 4,560 B。新清单含 16,059 项，采集结束时服务正常且上游连接为零。热缓存从新数据集重新计数。[旧输入失败记录](../viewer_verify_output/performance-W2-T-2m13cgwb/run.json) · [热缓存 V24 清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-warm-v24.inventory.json)
+
+用 V24 重跑此前缺数据的同一包和同一 Worker 热缓存条件，北京到巴黎、返回北京分别在 168、167 ms 达到地形精度，最长后台单步为 1.7、1.6 ms，两处无缺项和参考差异。该次用于复核新数据，十轮稳定性独立统计。[热缓存复测](../viewer_verify_output/performance-W2-T-mnsgqm73/run.json) · [终点及耗时](../viewer_verify_output/performance-W2-T-mnsgqm73/measurements.json)
 
 ## 同一组合包的跨洲地形与影像分项
 
