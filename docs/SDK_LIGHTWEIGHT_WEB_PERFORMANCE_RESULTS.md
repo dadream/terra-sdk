@@ -190,6 +190,8 @@ Direct 的独立冷缓存核对也得到同样的 345 个变化像素、零个�
 
 从首次近景的 576 个真实片段恢复出地形顶点，单独测试精确落在三角形第三个顶点时直接拷贝位置和法线的路径。六轮交替运行中，原版本用 114.1–116.5 ms，候选用 104.5–108.0 ms，两者的 20,376,576 B GPU 输入均与冻结网格逐字节匹配。相同候选的 Worker 原生滚轮硬件回放则用 1,110 ms 才达到首次近景目标，全球及再次近景为 208、247 ms。三段的视图、拓扑和覆盖匹配，第一次仍超过 1,000 ms，暂保留为独立实验。[内核测量](../viewer_verify_output/web-perf-baseline.5zOtpV/w1x-third-corner-kernel.json) · [硬件回放](../viewer_verify_output/performance-W1X-T-zqaq_sbd/measurements.json) · [参考核对](../viewer_verify_output/performance-W1X-T-zqaq_sbd/reference.json)
 
+在同一北京终点恢复 576 个片段，单独做四轮 Node 工作线程对照。位置、法线和误差结果共 20,892,672 B，逐字节与同一输入的主线程结果匹配，顶点还与浏览器冻结网格匹配。每批 8 个片段，主线程直接准备共用 202–211 ms；移入工作线程后，主线程复制和派发共用 3.3–4.1 ms，但含往返传输的耗时为 220–246 ms。该实验只递交一次 4 种布局，共 452,064 B，若按片段重复传递则为 65,097,216 B。工作线程有望释放交互线程时间，是否能缩短地形满收敛还需在真实浏览器验证流水处理与 GPU 上传重叠的收益。[逐字节与传输计时](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-worker-mesh-transfer.json) · [复现实验](../tests/benchmarks/web_performance/oracles/worker_mesh.js)
+
 ### 滚轮停止后的重复选片
 
 候选 `4e8faf8` 在输入结束时检查最后一次预览是否已经交给选择器。若仍有新预览待处理，立即安排选择；若当前版本已在细化，保留已启动的地形和影像任务。受限或失败的视图可重新发起选择。真实原生滚轮的首次北京近景在相机版本 16、地形修订 4363 上完成全部影像提交。三个终点各五处参考色全部匹配。[I 组逐帧证据](../viewer_verify_output/performance-W1X-I-ww3c230t/measurements.json) · [颜色核对](../viewer_verify_output/performance-W1X-I-ww3c230t/reference.json)
