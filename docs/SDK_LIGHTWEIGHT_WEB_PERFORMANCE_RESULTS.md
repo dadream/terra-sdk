@@ -11,7 +11,20 @@
 - **跨洲飞行有一项可冻结的基线。** 发布包在 Worker 冷缓存下连续十轮北京→巴黎→北京，地形两个落点均 10/10 通过，满收敛 P95 为 982/685 ms。斜视天地图影像候选 `57f3482` 的 Worker 冷缓存单轮在 42 ms 出细节、472 ms 满收敛，Direct 热缓存单轮为 40/578 ms，两轮均通过画质和后台单步检查。该候选还在做重复测量。[跨洲十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json) · [影像冷缓存](../viewer_verify_output/performance-W3-I-8qwpv3x7/measurements.json) · [影像热缓存](../viewer_verify_output/performance-W3-I-g06oz4el/measurements.json)
 - **联合性能暂缓放行。** 天地图斜视反向的十轮冷缓存影像回放中，发布包达到 1.25 px 为 0/10，早期反馈候选为 6/10，两包综合通过均为 0/10。另一个组合包单次飞行到达巴黎、北京后，地形用 836/618 ms、影像用 607/555 ms 满收敛。继续验收各路线的分项稳定性和 16.7 ms 输入门槛。[斜视十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json) · [跨洲两组绘制间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
 
-北京滚轮地形组合候选 `c0d88905…` 的前四轮有效 Worker 冷缓存回放，首次近景分别为 870、911、904、928 ms，四轮均达到画质与收敛要求。第四轮后台单步 6.5 ms，综合通过为 3/4。全球回程有一轮输入到提交 P95 为 19.2 ms，二次近景四轮均通过。实测规模仍低于每格十轮。[逐轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
+北京滚轮地形组合候选 `c0d88905…` 的前六轮有效 Worker 冷缓存回放，首次近景均达到画质要求，满收敛为 870–931 ms。六轮中三轮同时通过所有门槛；一轮后台单步 6.5 ms，另两轮输入到提交 P95 分别为 16.9、21.4 ms。全球回程与二次近景均为 5/6 综合通过。[逐轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
+
+### 北京滚轮天地图影像的十轮冷缓存基线
+
+用冻结几何、真实 GPU 和原生滚轮单测影像。两包各两轮预热、十轮有效测量，三个终点每次均达到目标画质。首次近景的后台单步门槛两包各失败十次。B 的额外一次尝试中物理滚轮总位移与规定轨迹不一致，已保留并剔除。[逐终点十轮统计](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-imagery-worker-cold-paired-v7.json) · [位移不符的原始记录](../viewer_verify_output/performance-W1X-I-u1ln_1mx/measurements.json)
+
+| 影像独立，Worker 冷缓存 | 首次北京近景 | 返回全球 | 再次北京近景 |
+| --- | ---: | ---: | ---: |
+| 发布包 `fd6f2810…` 首次细节 / 满收敛 P95 | 202 / 666 ms | 188 / 396 ms | 188 / 401 ms |
+| 发布包综合通过 | 0/10 | 6/10 | 4/10 |
+| 保留终点选择的 `f22d58e8…` 首次细节 / 满收敛 P95 | 313 / 584 ms | 265 / 279 ms | 300 / 314 ms |
+| 同一候选综合通过 | 0/10 | 7/10 | 3/10 |
+
+同一北京轨迹的地形独立 Worker 热缓存也完成了每包十轮。发布包 `fd6f2810…` 的首次近景、返回全球、再次近景满收敛 P95 为 257、210、250 ms；各项综合通过为 6/10、0/10、5/10。回到全球有九轮后台单步超过 2.5 ms。较早的 `aff3a794…` 分别为 264、206、253 ms，综合通过 7/10、9/10、8/10。两包六个终点配置均 10/10 达到地形画质目标。[两包热缓存地形统计](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-terrain-worker-warm-paired-v7.json)
 
 ## 已部署版本的真实图源复验
 
@@ -239,6 +252,18 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 在 2 ms 触发相位的空白 WebGL 对照页上，用 Chromium 跟踪将 185 个可信滚轮事件逐一对应到包含监听器的输入派发、包含实际绘制提交的主帧，以及该帧的渲染表面、显示交换和已呈现状态。185 个事件全部匹配。首次近景、返回全球、再次近景的“渲染器输入线程收到事件至主线程开始处理”P95 分别为 15.38、15.50、15.56 ms；“监听器至清屏提交”分别为 0.25、0.27、0.26 ms。事件至提交分别为 17.72、17.78、17.95 ms。Chromium 报告该帧呈现结束分别为 32.54、32.24、32.48 ms（自事件产生计）。这是硬件 GPU 加虚拟 X11 显示的浏览器时间，物理显示器延迟缺测。跟踪用事件 ID、主帧序号、表面及显示 ID 交叉核对。SDK 页面须按同一流程独立测量。[逐输入关联](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-control-presented-frames.json) · [原始 Chromium 跟踪](../viewer_verify_output/performance-W1X-C-zoukgycp/wheel-trace.json.gz)
 
+相同触发相位、同一工作站，`5ea81514…` 的天地图影像回放也逐一关联到 185 个可信输入及其完整呈现帧。下表每列分别从该阶段的全部事件计算 P95，分位数不可相加。SDK 首次近景的输入到提交比空白对照多约 4.2 ms；这两次诊断继续单列于十轮无插桩统计之外。[SDK 逐事件关联](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-sdk-presented-frames.json) · [对应的 SDK 时间线](../viewer_verify_output/performance-W1X-I-z5ima9en/measurements.json)
+
+| 天地图滚轮阶段 | 渲染器输入线程到主线程处理 | 监听器到开始绘制 | 绘制本身 | 事件到提交 | 事件到 Chromium 报告该帧呈现结束 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 首次北京近景 | 15.66 ms | 0.6 ms | 4.3 ms | 21.90 ms | 42.04 ms |
+| 返回全球 | 15.53 ms | 0.5 ms | 0.6 ms | 18.61 ms | 31.90 ms |
+| 再次北京近景 | 15.49 ms | 0.6 ms | 2.8 ms | 20.77 ms | 37.18 ms |
+
+再用同一候选、同一 2 ms 输入相位，只观察应用及路线本来就会请求的动画帧。185 个输入均匹配到 Chromium 的实际主帧、该主帧的首次合成绘制和包含对应表面的显示交换。首次近景、返回全球、再次近景的输入到提交 P95 为 20.95、18.74、22.01 ms，至 Chromium 完整呈现为 44.40、34.05、40.58 ms。首次近景的 63 个主帧全部在下一个合成序号才首次绘制，后两段 122 个均在原序号。额外帧时钟会影响帧的排期，两个测量条件继续并列保存。[无额外帧时钟的逐事件回放](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-sdk-existing-frames.json) · [按主帧、合成表面及显示编号关联](../tests/benchmarks/web_performance/oracles/wheel_compositor.py)
+
+无额外帧时钟的回放中共记录 16 次 GL 错误校验。一次耗时 12.7 ms，调用栈来自已收到栅栏回执的纹理上传。它出现在渐变绘制结束后 0.8 ms，与 Chromium 同时记录的缓冲交换重叠 12.0 ms，其余 15 次各不超过 0.9 ms。时间重叠给出了可检验的调度假设；后续候选将这类纹理校验最多延后到当前渐变结束，再复测错误处理、后台预算和满收敛耗时。[16 次校验与交换区间](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-validation-swap-overlap.json)
+
 ## 北京滚轮地形的十轮发布包基线
 
 在本机发布包 `fd6f2810…` 上，用同一批 V7 冻结地形数据、硬件 WebGL2、Worker 和原生滚轮测量。每轮从冷缓存开始，按首次北京近景、返回全球、再次北京近景运行，先做两轮预热，再统计十轮。表中 P95 为十个对应阶段收敛时间的 P95，通过轮数同时要求画质、输入、主线程、内存和时限达标。[原始记录](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-geometry-frontier-release/runs.jsonl)
@@ -355,6 +380,14 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 另一候选 `2f7169a` 协调纹理上传后的错误检查和可见性反馈，等待 GPU 栅栏后再做校验。北京首次滚轮近景一次为 203 ms 出细节、667 ms 满收敛，但最长后台单步仍为 12.7 ms，输入到提交 P95 为 20.9 ms。返回全球各项通过，再次近景时单步 3.0 ms。斜视 Worker 冷缓存一次为 38/500 ms、最长单步 2.9 ms，Direct 热缓存一次为 40/469 ms、3.3 ms。该改动单独使用未解决后台耗时长尾，继续保留工作站功能基线。[北京滚轮](../viewer_verify_output/performance-W1X-I-oxl5wxia/measurements.json) · [斜视冷缓存](../viewer_verify_output/performance-W3-I-y428j7q7/measurements.json) · [斜视热缓存](../viewer_verify_output/performance-W3-I-lcm5pco3/measurements.json)
 
 候选 `2f7169a` 另一次带逐调用计时的北京首次近景回放，`getError()` 单次最长 13.4 ms，`texImage2D()` 最长 0.2 ms。该候选还通过了七项离线产品回归，浏览器全部退出、受管资源归零。独立实验提交 `bc4ab70` 在没有纹理渐变的绘制批次减少四个纹理单元的绑定。它的无插桩滚轮首次近景在 306 ms 出细节、552 ms 满收敛，最长后台单步仍有 12.8 ms；返回全球和再次近景分别在 247、275 ms 满收敛，两段各项通过。两项实验均未达到首次近景的后台预算。[GPU 逐调用](../viewer_verify_output/performance-W1X-I-0zkxsx6p/measurements.json) · [七项产品回归](../viewer_verify_output/web-product-5yh23dtr/report.json) · [减少绑定实测](../viewer_verify_output/performance-W1X-I-lxo_0fy_/measurements.json)
+
+预计算投影的候选 `57f3482` 在 Blue Marble 斜视反向、Worker 冷缓存下完成一次复核。抵达后 38.5 ms 首次绘制细节，290.4 ms 到达数据上限，全部 899,149 个可见像素采样 L7，最长后台单步 1.9 ms。此终点列入图源上限压力组。天地图的 1.25 px 和 Blue Marble 可满足精度的全球视图分别验收。[Blue Marble 时间线及层级掩码](../viewer_verify_output/performance-W3-I-0phnjyqa/measurements.json) · [参考像素](../viewer_verify_output/performance-W3-I-0phnjyqa/reference.json)
+
+减少稳定画面纹理绑定的实验另外用前一发行包的原始绘制函数重绘同一组纹理、几何及相机。渐变前、渐变中、渐变后各核对 968,960 个 RGBA 像素，三帧均完全相同。渐变中强制改为只显示新纹理会改变 98,761 个像素，验证了该帧确实在混合两层。首次校验脚本拼接影响了覆盖采集函数，已修正后重跑；首次失败回合已剔除。[同帧像素和独立参考](../viewer_verify_output/draw-bindings-4w7aj8k7/report.json)
+
+同一候选 `6724b15` 同时包含桌面地形并发读取、呈现已有细节和复用相机投影。发行包 `6501d008…` 通过构建和七项离线产品回归。框架同时验证了中途取消后的地形拓扑、上传失败处理和包内属性名复用的词法作用域。首次地形独立滚轮近景为 934 ms 满收敛，最长单步 0.9 ms，输入 P95 21.6 ms；返回全球和再次近景分别为 136、246 ms，两段各项通过。该包继续分组测试。[产品回归及退出回执](../viewer_verify_output/web-product-hk84u_r5/report.json) · [北京地形独立回放](../viewer_verify_output/performance-W1X-T-b_8jnr7c/measurements.json)
+
+在该合并包上另跑一次斜视天地图影像分项，Worker 冷缓存首次细节 39 ms，满收敛 441 ms，最长后台单步 2.4 ms，当轮通过。在另一份专门计时的北京滚轮回放中，选择每八个输入响应中的一帧，三个阶段各八帧。首次和再次近景的地形绘制分别占用 GPU 最长 4.48、4.78 ms，返回全球最长 0.56 ms。三段背景绘制最长分别为 1.18、0.76、1.81 ms（按首次近景、再次近景、返回全球排列）。定时查询全数得到结果，未观察到时钟失效。[合并包斜视独立回放](../viewer_verify_output/performance-W3-I-d1_koh7m/measurements.json) · [分阶段 CPU 和 GPU 计时](../viewer_verify_output/wheel-draw-cost-7dfvvt5y/report.json)
 
 ## 跨洲地形的十轮发布包基线
 
