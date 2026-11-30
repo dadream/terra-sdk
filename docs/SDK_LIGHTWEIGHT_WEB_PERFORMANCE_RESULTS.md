@@ -6,7 +6,7 @@
 
 ## 当前判断
 
-- **12 月 1 日复核。** 36 个独立组合中，地形 6/12、影像 4/24 已在至少一个包上取得两轮预热及十轮有效记录。全部终点、门槛和重复性都有通过记录的仍为跨洲地形 Worker 冷缓存一项。候选 `545bca4` 已通过高程回放和几何逐字节核对，正在做浏览器对照。影像斜视回放发现了回退到根地形时的 CPU 布局工作，须先校正分项测量。[组合清单](../viewer_verify_output/web-perf-baseline.5zOtpV/isolated-coverage-20261201.json) · [高程压力及影像分项复核](#高程压力及影像分项复核)
+- **12 月 1 日复核。** 36 个独立组合中，地形 6/12、影像 4/24 已在至少一个包上取得两轮预热及十轮记录。跨洲地形 Worker 冷缓存有完整达标记录。四个影像组合使用旧夹具，当时只检查了几何上传；新夹具同时检查 CPU 准备。高程候选首轮硬件斜视测试 87.3 ms 满收敛，已通过七项产品回归。统一候选正在做分项验收。[组合清单](../viewer_verify_output/web-perf-baseline.5zOtpV/isolated-coverage-20261201.json) · [硬件结果及统一候选](#冻结根地形与统一候选)
 - **同一合并包的六项首次复测已完成。** 天地图 Worker 冷缓存，三条路线各自分开运行地形和影像，12 个终点均在 1 s 内达到目标画质，8 个同时通过其余单轮门槛。合并包 `fec21146…` 已通过七项产品回归，仍处于候选阶段。[六项实测](#合并包六项首次复测) · [产品回执](../viewer_verify_output/web-product-1bvugizh/report.json)
 - **功能基线可用。** 本机 18766 的产品页在北京缩放后实际显示了 Blue Marble L7 和天地图 L10 纹理，两个图源的近景中心各核对 1,600 个像素。[部署回执](../viewer_verify_output/web-deployment-kbtagt_h/report.json)
 - **北京地形首次近景已经跨过 1 秒。** 同批十轮 Worker 冷缓存对照中，发布包到达目标画质的 P95 为 1,055 ms，地形并发候选为 933 ms。候选十轮均在 1 秒内达到目标画质，综合通过 4/10。[十轮对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-terrain-worker-cold-paired-v7.json)
@@ -703,6 +703,16 @@ Blue Marble 斜视影像、Direct 热缓存的 V8 跟踪捕获两次超过 2.5 m
 最终候选包 `a94d9771…` 的 Native 和 Wasm 合约摘要一致，23 项原生地形相关测试全部通过。另通过实际 Wasm 的 Direct、Worker 以及地形导航回归。在相同 JavaScript、冻结地形和浏览器条件下，对照原 Wasm 测量反向斜视的收敛时间、输入延迟和轮间波动。[原生回归](../viewer_verify_output/web-perf-baseline.5zOtpV/lossless-height-offsets/native-final.log) · [发行包](../viewer_verify_output/web-perf-baseline.5zOtpV/lossless-height-offsets/release/current/manifest.json) · [十轮对照配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-height-offsets-oblique-terrain-cold/matrix.json)
 
 Blue Marble 斜视影像 Direct 热缓存的带采样回放中，几何 GPU 上传计数为零，但有四次成功发布回退到了根地形。测试夹具在回退时把原生根地形交给普通布局生成路径。测量阶段 V8 堆分配采样估算约 7.13 GB 的累计分配发生在象限网格遍历，占采样字节约 98%；该数值计入已回收对象。现有上传计数无法发现这些 CPU 工作。需将根地形也固定为已记录的几何，核实原生布局生成次数为零，再复测受影响的影像组合。本机产品入口另有独立的画面比对记录。[回放选择和上传计数](../viewer_verify_output/performance-W3-I-i6zw5gtc/measurements.json) · [堆采样](../viewer_verify_output/oblique-heap-samples-vyb9l7pa/report.json)
+
+### 冻结根地形与统一候选
+
+影像夹具修复 `d8343c0` 使用与永久根地形位置缓冲标识完全匹配的冻结根地形。六份真实几何档案涵盖北京滚轮、跨洲飞行、斜视反向和两种图源，重放中实际取用的布局、位置和度量缓冲逐字节一致。Blue Marble 斜视 249 个航向有 239 个使用冻结根地形。真实浏览器用原问题包 `d342aa30…` 复测 Direct 热缓存，记录了 445 次完成的根地形发布（包括预热），CPU 实时几何准备、GPU 几何上传和退出后在途请求均为零。终点参考视角、拓扑、像素颜色匹配，缺失像素为零。55.0 ms 出现细节，285.9 ms 达到源上限 L7；最长后台单步 3.0 ms，超过 2.5 ms 门槛。这一轮保留为性能未通过。[冻结档案复算](../viewer_verify_output/web-perf-baseline.5zOtpV/frozen-imagery-roots/W3-blue-marble.json) · [硬件计数和逐帧数据](../viewer_verify_output/performance-W3-I-kpepyecg/measurements.json) · [实际画面核对](../viewer_verify_output/performance-W3-I-kpepyecg/reference.json)
+
+无损高程包 `a94d9771…` 的首轮无插桩硬件斜视地形 Worker 冷缓存回放在 87.3 ms 满收敛，主线程无超过 50 ms 的长任务，最长后台单步 2.5 ms。终点视角、拓扑和覆盖匹配，关闭后 CPU、GPU 和在途请求清零。该包七项产品入口回归全过。斜视十轮波动和逐航向延迟继续单列。[首轮计时](../viewer_verify_output/performance-W3-T-c1f13sm2/measurements.json) · [七项产品入口](../viewer_verify_output/web-product-45y1z0pm/report.json)
+
+在北京地形返回全球的带计数回放中，象限三角形快速处理已把布局规划与生成累计 CPU 时间从 229.7 ms 降至 66.7 ms；仍执行了 5,840 次生成器推进。对四种重复出现的共享 UV 布局，候选 `8b4c0be` 将已完成的布局留在原 CPU 配额内供下次使用，遇到输入、地形上传或元数据容量压力会回收。用真实 Wasm 与北京冻结布局复现十次切换，八种布局的实际生成总数从 44 次降至 8 次；后九次取得四种布局的耗时中位数从 3.13 ms 降至 0.07 ms，两版峰值受管 CPU 内存相同，退出时资源清零。该计时覆盖布局取得，整段滚轮仍按端到端标准验收。[浏览器布局任务](../viewer_verify_output/terrain-layout-activity-uffxbxl7/report.json) · [原实现](../viewer_verify_output/web-perf-baseline.5zOtpV/resident-canonical-layouts/lossless-height-offsets.json) · [候选复现](../viewer_verify_output/web-perf-baseline.5zOtpV/resident-canonical-layouts/resident-canonical-layouts-final.json)
+
+统一候选分支 `integration/web-performance-candidate` 的代码提交为 `d7bfcd5`，发行摘要为 `d96fa475…`，核心 356,828 B。该包包含无损高程、可回收的共享布局与交互期间降低后台协作任务优先级的调整。北京地形和 Blue Marble 斜视影像已对同一包启动验收。单包测量用于覆盖尚缺的场景，保留两次预热、十次有效测量、硬件锁、独立画质参考和重复性门槛。优化收益及最终放行仍须使用相同夹具与基线包交替做 A/B 验证。[发行验证](../viewer_verify_output/web-perf-baseline.5zOtpV/integrated-performance-candidate/release.log) · [北京地形验收配置](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-integrated-wheel-terrain/matrix.json) · [斜视影像验收配置](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-integrated-oblique-blue/matrix.json)
 
 ## 放行条件
 
