@@ -10,7 +10,7 @@
 - **北京地形首次近景已经跨过 1 秒。** 同批十轮 Worker 冷缓存对照中，发布包到达目标画质的 P95 为 1,055 ms，地形并发候选为 933 ms。候选十轮均在 1 秒内达到目标画质，综合通过 4/10。[十轮对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-terrain-worker-cold-paired-v7.json)
 - **同一个候选已通过功能回归，分项性能仍有波动。** 固定纹理存储包 `4276f9b8…` 通过七项产品回归。北京影像冷缓存单轮三个阶段综合通过，首次近景 570 ms 满收敛，最长后台单步恰为 2.5 ms。同包地形单轮在首次近景、返回全球和再次近景分别用 873、132、203 ms 满收敛。首次近景通过全部门槛，返回全球输入 P95 原始值为 16.70000005 ms，现有严格判定将其计为超限；再次近景为 21.3 ms，两段均在下一可绘制帧提交。[产品回归](../viewer_verify_output/web-product-m2hjviuf/report.json) · [地形分项](../viewer_verify_output/performance-W1X-T-6tt75xl6/measurements.json) · [影像分项](../viewer_verify_output/performance-W1X-I-oopx6jdd/measurements.json)
 - **跨洲飞行有一项可冻结的基线。** 发布包在 Worker 冷缓存下连续十轮北京→巴黎→北京，地形两个落点均 10/10 通过，满收敛 P95 为 982/685 ms。斜视天地图影像候选 `57f3482` 的 Worker 冷缓存单轮在 42 ms 出细节、472 ms 满收敛，Direct 热缓存单轮为 40/578 ms，两轮均通过画质和后台单步检查。该候选还在做重复测量。[跨洲十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json) · [影像冷缓存](../viewer_verify_output/performance-W3-I-8qwpv3x7/measurements.json) · [影像热缓存](../viewer_verify_output/performance-W3-I-g06oz4el/measurements.json)
-- **斜视地形的主要差距是重复性。** 发布包前九轮的终点都在 1 秒内达到目标，收敛时间变异系数为 50.2%；同批候选为 24.6%，两者均超过 10%。两次中间地形提交解释了快慢两组的区别。实验提交 `24219be` 在回到同一航向、期间未发生地形驱逐时直接请求曾达到的精度。已生成 349,325 B 核心包 `c09cb4c0…`，实机效果待验证。[快慢路径和对照数据](#同包跨洲影像及斜视地形的剩余差距)
+- **斜视地形已完成两包各十轮。** 发布包九轮在 1 秒内满收敛，最慢 1,255.5 ms，十轮收敛时间变异系数 104.8%；候选 `c0d88905…` 十轮均通过单轮门槛，最慢 340 ms，但变异系数为 23.1%，目标 ≤10%。二十轮均完整提交 249 个目标航向。[十轮汇总](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-worker-cold-paired-v23.json)
 - **联合性能暂缓放行。** 天地图斜视反向的十轮冷缓存影像回放中，发布包达到 1.25 px 为 0/10，早期反馈候选为 6/10，两包综合通过均为 0/10。另一个组合包单次飞行到达巴黎、北京后，地形用 836/618 ms、影像用 607/555 ms 满收敛。继续验收各路线的分项稳定性和 16.7 ms 输入门槛。[斜视十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json) · [跨洲两组绘制间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
 
 北京滚轮地形组合候选 `c0d88905…` 已完成两轮预热及十轮有效 Worker 冷缓存测量。首次近景十轮均达到目标画质，耗时 870–933 ms，收敛 P50/P95 为 904/933 ms，变异系数 2.3%。十轮中 4 轮综合通过，5 轮输入到提交超限，3 轮后台单步超限，部分轮次同时触发两项。返回全球、再次近景的收敛 P95 分别为 171、263 ms，两处均 8/10 综合通过。三个落点都还有交互指标的运行间波动。[同批两包十轮逐项判定](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-terrain-worker-cold-paired-v7.json) · [原始账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
@@ -502,6 +502,18 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 北京滚轮有两项单独核对的优化。候选 `76b18a09…` 对全球、中距离和近景三个实际帧分别减少 1、27、6 个地块提交；每帧核对 968,960 个像素，差异为零。另一候选 `fdbaabdf…` 复用相邻地形片段的影像绑定，三组冻结视角、各七种缓存及预算条件下，生成的绘制方案摘要均相同。首次近景的最终方案从 26,896 次绑定计算降到 11,520 次。上述两项的输入延迟和收敛收益须在无插桩浏览器中独立测量。[深度裁剪像素对照](../viewer_verify_output/preview-depth-pixels-0dx_v5fk/report.json) · [影像绑定逐方案对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-neighbor-binding-plans.json)
 
 首次无插桩天地图 Worker 冷缓存回放中，深度裁剪包在北京首次近景为 569 ms 满收敛、输入 P95 为 20.4 ms，输入和后台单步超限；返回全球和再次近景均通过。相邻绑定复用包首次近景 611 ms 满收敛、输入 P95 为 16.6 ms，但主线程帧耗时超限；再次近景输入 P95 为 17.2 ms。进一步跳过没有驻留瓦片的祖先层后，同一近景方案从 11,520 次绑定再降到 2,304 次，全部 21 组方案摘要仍相同。这些实验结果支持分别追踪提交帧和后台步骤的成本。[深度裁剪计时](../viewer_verify_output/performance-W1X-I-btwtnzni/measurements.json) · [相邻绑定计时](../viewer_verify_output/performance-W1X-I-6tsrjmus/measurements.json) · [驻留层逐方案对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-resident-level-binding-plans.json)
+
+### 斜视地形第十轮与返回原航向的实验
+
+V23 地形 Worker 冷缓存两包均已完成两轮预热加十轮测量。发布包第十轮有 736 次地形驱逐，先后在终点后 65、148、1,237 ms 提交 68、92、1,333 个地块，1,255.5 ms 满收敛；其余九轮没有地形驱逐。候选 `c0d88905…` 十轮均无驱逐，全部达到时限与画质，但直接细化和经历两次中间提交的耗时仍有明显差异。发布包与候选的 P50 为 305.1 / 305.7 ms，P95 为 1,255.5 / 340.0 ms，变异系数为 104.8% / 23.1%。[各轮提交与驱逐](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-endpoint-cost-v23.json) · [十轮与航向完整性](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-worker-cold-paired-v23.json)
+
+返回已达到目标精度的同一航向时，实验 `24219be` 尝试直接重建精细地形。离线导航回归通过。首次硬件回放仍在 34、51、272 ms 分别提交 68、92、1,333 个地块，287.4 ms 满收敛。该次命令未传入参考几何目录；另行核对已保存的图像掩码、参考收据摘要、终点相机和拓扑，缺失像素为零，249 个航向完整。此轮作为诊断单列。后续实验 `c848ff7` 覆盖旧地形句柄已释放、永久根仍可绘制的情况，核心大小 349,335 B。[独立补核和终点时间线](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-settled-return-independent-reference.json)
+
+### 影像规划工作量与实际响应
+
+从固定纹理存储包到只搜索驻留层的候选，21 组冻结几何方案的绑定计算总数从 1,109,360 降至 243,279。首次近景最终方案从 26,896 降至 2,304；包括当前及前一纹理坐标在内的绘制内容、资源次序、质量状态的摘要均逐组相同。候选的一次无插桩 Worker 冷缓存回放中，首次近景、返回全球、再次近景分别在 573 / 260 / 281 ms 满收敛，最长后台单步为 2.4 / 0.3 / 0.3 ms。再次近景输入 P95 为 17.8 ms，仍超过 16.7 ms。[逐方案核验](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-bindings-from-immutable.json) · [浏览器计时](../viewer_verify_output/performance-W1X-I-0xsajdop/measurements.json)
+
+同一固定纹理存储包 `4276f9b8…` 的 Blue Marble 跨洲 Worker 冷缓存测试分别在抵达巴黎后 250 ms、返回北京后 237 ms 达到并保持实际图源上限，两处最长后台单步为 1.7 / 1.2 ms。北京滚轮首次和再次近景达到 L7 分别用 293 / 278 ms；返回全球在 284 ms 满足 1.25 px，但返回的输入延迟和再次近景的后台单步各有一项超限。[跨洲独立结果](../viewer_verify_output/performance-W2-I-dz4y55et/measurements.json) · [北京独立结果](../viewer_verify_output/performance-W1X-I-mqkasli3/measurements.json)
 
 ## 放行条件
 
