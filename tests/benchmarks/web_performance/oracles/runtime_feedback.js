@@ -143,81 +143,99 @@ async function verifyResidentChildren(scene, gl, atlases, size) {
   return checked
 }
 
-// Draw the same submitted geometry, projection, shaders, lighting and time
-// twice. Only the texture handle of an independently verified atlas changes.
+// Compare both sources in the same surviving fragment. Separate default
+// framebuffer draws can disagree at a few raster edges even with identical
+// texture handles. Also verify the witness with the unmodified product shader.
 function compareRenderedChildren(scene, plan, parents, witnesses, coverage, refinedIds) {
   const hal = scene.pipeline.renderHAL, gl = hal.gl, time = performance.now()
   if (!scene.render(time) || scene.pipeline.fading) throw Error('Reference frame is not settled')
   const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight
+  const frame = {...scene.frame,time,snapshot:scene.snapshot,environment:scene.environment,
+    debug:scene.debug,overlays:scene.overlays,radius:scene.manifest.radius}
   const capture = () => {
-    const pixels = new Uint8Array(width * height * 4)
-    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+    const pixels = new Uint8Array(width*height*4)
+    gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,pixels)
     return pixels
   }
-  const actual = capture()
-  const frame = {...scene.frame, time, snapshot:scene.snapshot, environment:scene.environment,
-    debug:scene.debug, overlays:scene.overlays, radius:scene.manifest.radius}
-  // Use the actual product shader and default framebuffer to identify pixels
-  // whose color depends on this texture. This also measures any raster edge
-  // differences between the independent ID framebuffer and the product frame.
-  const marker = gl.createTexture(), rows = [...parents.keys()].map(handle => hal.resources.get(handle))
-  if (!marker) throw Error('Cannot allocate texture footprint marker')
-  const originals = rows.map(r => r.native)
-  let dark, light
+  const offset = ([x,y]) => 4*((height-1-y)*width+x)
+  const sample = p => witnesses.map(xy => [...p.slice(offset(xy),offset(xy)+3)])
+  const productChildren = sample(capture())
+  const substitute = b => parents.has(b.texture) ? {...b,texture:parents.get(b.texture)} : b
+  const draws = plan.visible.map(d => ({...d,mix:1,previous:d.bindings.map(substitute)}))
+  const programKey = (frame.logDepth>0 ? 1 : 0) + (draws[0].shaded ? 2 : 0)
+  const original = hal.programs.get(programKey)
+  const program = gl.createProgram(), fb = gl.createFramebuffer(), buffers = []
   try {
-    for (const row of rows) row.native = marker
-    const drawMarker = value => {
-      gl.bindTexture(gl.TEXTURE_2D, marker)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([value,value,value,255]))
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-      if (!hal.drawBatch({...frame, draws:plan.visible})) throw Error('Cannot draw texture footprint')
-      return capture()
-    }
-    dark = drawMarker(0)
-    light = drawMarker(255)
-  } finally {
-    rows.forEach((r,i) => { r.native = originals[i] })
-    gl.deleteTexture(marker)
-    scene.render(time)
-  }
-  const substitute = b => parents.has(b.texture) ? {...b, texture:parents.get(b.texture)} : b
-  const draws = plan.visible.map(d => d.bindings.some(b => parents.has(b.texture))
-    ? {...d, bindings:d.bindings.map(substitute), mix:1} : d)
-  try {
-    if (!hal.drawBatch({...frame, draws}))
-      throw Error('Comparison frame was not submitted')
-    const parent = capture()
-    let changed = 0, changedOutside = 0, maxOutside = 0, refinedPixels = 0
-    let sampledPixels = 0, changedOutsideSampled = 0
-    const outside = []
-    for (let i = 0; i < actual.length; i += 4) {
-      const id = coverage[i] + coverage[i+1]*256 - 1
-      const inside = coverage[i+2] && refinedIds.has(id)
-      if (inside) refinedPixels++
-      const sampled = dark[i] !== light[i] || dark[i+1] !== light[i+1] || dark[i+2] !== light[i+2]
-      if (sampled) sampledPixels++
-      const delta = Math.max(Math.abs(actual[i]-parent[i]), Math.abs(actual[i+1]-parent[i+1]), Math.abs(actual[i+2]-parent[i+2]))
-      if (delta) {
-        changed++
-        if (!sampled) changedOutsideSampled++
-        if (!inside) {
-          changedOutside++
-          maxOutside = Math.max(maxOutside, delta)
-          if (outside.length < 8) outside.push({x:(i/4)%width, y:height-1-Math.floor(i/4/width), id, delta})
-        }
+    if (!hal.drawBatch({...frame,draws:draws.map(d => ({...d,bindings:d.previous}))}))
+      throw Error('Parent comparison was not submitted')
+    const productParents = sample(capture())
+    for (const attached of gl.getAttachedShaders(original.program)) {
+      const type = gl.getShaderParameter(attached,gl.SHADER_TYPE)
+      let source = gl.getShaderSource(attached)
+      if (type === gl.FRAGMENT_SHADER) {
+        const entry = 'void main() {', assignment = 'pixel = color;', split = source.indexOf(entry)
+        if (split < 0 || !source.includes('out vec4 pixel;') || !source.includes(assignment))
+          throw Error('Unexpected product surface shader')
+        const header = source.slice(0,split).replace('out vec4 pixel;',
+          'layout(location=0) out vec4 pixel;layout(location=1) out vec4 parentPixel;uniform vec4 mask;')
+        const body = source.slice(split+entry.length,source.lastIndexOf('}'))
+        source = header + entry + '{' + body + '}{' + body.replace(/u_texture([0-3])/g,'u_old$1')
+          .replace(assignment,'parentPixel=color;parentPixel.a=mask[int(v_cell.x+.5)+2*int(v_cell.y+.5)];') + '}}'
       }
+      const shader = gl.createShader(type)
+      gl.shaderSource(shader,source); gl.compileShader(shader); gl.attachShader(program,shader); gl.deleteShader(shader)
     }
-    const samples = witnesses.map(([x,y]) => {
-      const at = 4 * ((height-1-y)*width + x)
-      return {x, y, child:[...actual.slice(at, at+3)], parent:[...parent.slice(at, at+3)]}
-    })
-    if (!changed || changedOutsideSampled || !samples.some(s => s.child.some((v,i) => v !== s.parent[i])) || gl.getError() !== gl.NO_ERROR)
-      throw Error('Texture footprint comparison failed ' + JSON.stringify({changed, changedOutsideSampled, sampledPixels, samples, outside}))
-    return {changed, sampledPixels, changedOutsideSampled, idMaskPixels:refinedPixels,
-      changedOutsideIdMask:changedOutside, maxOutsideIdMask:maxOutside, outside, samples,
-      depthBits:gl.getParameter(gl.DEPTH_BITS)}
+    gl.linkProgram(program)
+    if (!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program))
+    const uniforms = Object.fromEntries(Object.keys(original.uniforms).map(k => [k,gl.getUniformLocation(program,'u_'+k)]))
+    const attributes = Object.fromEntries(Object.keys(original.attributes).map(k => [k,gl.getAttribLocation(program,'a_'+k)]))
+    const mask = gl.getUniformLocation(program,'mask')
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fb)
+    const colors = [gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]
+    for (const attachment of [...colors,gl.DEPTH_ATTACHMENT]) {
+      const rb = gl.createRenderbuffer(); buffers.push(rb); gl.bindRenderbuffer(gl.RENDERBUFFER,rb)
+      gl.renderbufferStorage(gl.RENDERBUFFER,attachment===gl.DEPTH_ATTACHMENT?gl.DEPTH_COMPONENT24:gl.RGBA8,width,height)
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER,attachment,gl.RENDERBUFFER,rb)
+    }
+    gl.drawBuffers(colors)
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) throw Error('Incomplete paired framebuffer')
+    let index = 0
+    const target = new Proxy(gl,{get(object,key) {
+      if (key==='bindFramebuffer') return (point,id) => gl.bindFramebuffer(point,id || fb)
+      if (key==='drawElements') return (...args) => {
+        gl.uniform4fv(mask,draws[index++].bindings.map(b => Number(parents.has(b.texture))))
+        gl.drawElements(...args)
+      }
+      const value=Reflect.get(object,key,object)
+      return typeof value==='function'?value.bind(object):value
+    }})
+    const probe = Object.assign(Object.create(hal),{gl:target,programs:new Map([[programKey,{program,uniforms,attributes}]]),
+      metrics:{...hal.metrics},environmentPass:{background(){},overlays(){}}})
+    if (!probe.drawBatch({...frame,draws,clearColor:[0,0,0,0]}) || index!==draws.length)
+      throw Error('Paired surface draw incomplete')
+    gl.readBuffer(colors[0]); const actual = capture()
+    gl.readBuffer(colors[1]); const parent = capture()
+    let changed=0, sampledPixels=0, changedOutsideSampled=0, idMaskPixels=0, changedOutsideIdMask=0
+    for (let i=0;i<actual.length;i+=4) {
+      const sampled=parent[i+3]===255, id=coverage[i]+256*coverage[i+1]-1
+      const inside=coverage[i+2] && refinedIds.has(id)
+      if (sampled) sampledPixels++
+      if (inside) idMaskPixels++
+      if (actual[i]===parent[i] && actual[i+1]===parent[i+1] && actual[i+2]===parent[i+2]) continue
+      changed++
+      if (!sampled) changedOutsideSampled++
+      if (!inside) changedOutsideIdMask++
+    }
+    const childSamples=sample(actual), parentSamples=sample(parent)
+    const samples=witnesses.map(([x,y],i)=>({x,y,child:childSamples[i],parent:parentSamples[i]}))
+    const same=(a,b)=>a.every((v,i)=>v.every((c,j)=>c===b[i][j]))
+    if (!changed || changedOutsideSampled || !same(productChildren,childSamples) || !same(productParents,parentSamples) ||
+        !samples.some(s=>s.child.some((v,i)=>v!==s.parent[i])) || gl.getError()!==gl.NO_ERROR)
+      throw Error('Paired texture comparison failed '+JSON.stringify({changed,changedOutsideSampled,samples,productChildren,productParents}))
+    return {changed,sampledPixels,changedOutsideSampled,idMaskPixels,changedOutsideIdMask,samples,productChildren,productParents}
   } finally {
-    scene.render(time)
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.bindRenderbuffer(gl.RENDERBUFFER,null)
+    gl.deleteFramebuffer(fb);for(const rb of buffers)gl.deleteRenderbuffer(rb)
+    gl.deleteProgram(program);scene.render(time)
   }
 }
