@@ -855,6 +855,14 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 不透明表面采样器修订 `506091b8` 通过七项产品用例。在北京天地图的第一个不透明取样画面中，纹理绑定从 2,221 次降至 1,195 次，矩形参数上传从 577 次降至 371 次，但 968,960 个像素中有 1 个与对照不同，严格画面对照失败。中间渐变和随后的不透明画面均逐像素一致。该修订继续单独定位差异。[逐帧对照和调用数](../viewer_verify_output/opaque-sampler-pixels-563rnla_/report.json) · [七项产品用例](../viewer_verify_output/web-product-i3_ze1_d/report.json)
 
+### 飞行调度的沿途覆盖和落点画质
+
+在天地图独立影像、Direct 热缓存、相同 V33 输入下，飞行调度候选 `416130c5` 将北京—巴黎往返途中随后取消的计划从 479 个降至 96 个。两版每程都提交 240 个不同相机位置，飞行中均使用根纹理 L0。候选抵达巴黎、北京后分别用 34.2、36.9 ms 显示当前细节，236.6、232.8 ms 满收敛，两端参考像素和拓扑均匹配。对照的满收敛为 220.1、235.4 ms。这轮证实了重复选片减少，沿途画质仍停留在 L0。[逐航段同输入对照](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-selection-cadence/first-imagery.json) · [七项 Web 产品回归](../viewer_verify_output/web-product-9ogrwsll/report.json)
+
+独立画面检查在每程进度达到 10%、30%、50%、70%、90% 时，取实际提交的绘制列表，与同一相机下全部根网格逐像素比较。往返共十个视图，每个视图覆盖 968,960 个参考地表像素；缺失、错源和高于 L0 的像素均为零。该检查单独运行，插桩耗时排除在正式矩阵外。另在两程共 34 个相机位置抽取 850 条射线，最近地表交点均落在冻结根网格录制时标为可见的片段内。[逐视图覆盖与结束回收](../viewer_verify_output/flight-coverage-es288rrc/report.json) · [射线采样](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-selection-cadence/root-visible-rays.json)
+
+同一候选的地形冷缓存回放遇到两个 V33 未录入的地形请求，该轮作废。已补录并封存 V34，共 19,264 条记录；采集结束时本地服务正常，上游连接为零。对照包与候选包均使用 V34 重测该组合。[补录范围和退出状态](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v34-acquisition.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
