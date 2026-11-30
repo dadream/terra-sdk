@@ -331,6 +331,10 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 另以硬件 GPU 对两个候选各做一次 Direct 热缓存重绘，在首个已完成渐变的细节画面直接编码每个屏幕像素所采样的层级和图源，核对实际纹理句柄。899,149 个地形像素中，前一候选首批有 70,428 个超过 L0，中心 40 × 40 有 1,587 个；复用候选首批有 871,448 个超过 L0，中心 1,600 个全部更新。两次的覆盖缺口和错误图源像素均为零。这两次 GPU 读回验证画面，耗时另取无插桩回放。[前一候选像素掩码](../viewer_verify_output/first-detail-3swjoipm/report.json) · [复用候选像素掩码](../viewer_verify_output/first-detail-kjt_x6hd/report.json) · [核对方法](../tests/benchmarks/web_performance/oracles/verify_first_detail.py)
 
+同包也通过了离线产品入口七项回归，覆盖 Worker、Direct、WebGL1、平面图以及北京滚轮两种图源。用例记录的首次细节分别为 Blue Marble 126 ms、天地图 125 ms。这是当地固定数据下的产品回归时间。各用例结束时受管 CPU、GPU 和物理请求计数归零，浏览器进程正常退出并清理配置目录。工作站在线部署耗时继续独立记录。[产品回归及清理记录](../viewer_verify_output/web-product-y58pl7gq/report.json)
+
+独立的 Direct 冷缓存终点重绘还核对了 2,576 个实际可见象限。需要细分的象限使用的 262,144 个图集纹素与子片一致，仅有掩码内的 345 个像素改变，最大误差为 1.24930736 px。CPU 与 GPU 分别取峰值、再加帧缓冲预留，合计 396,540,548 B，约 378.2 MiB，在 384 MiB 预算内。[图集、像素与内存明细](../viewer_verify_output/runtime-feedback-ruxyvi_g/report.json)
+
 ## 跨洲地形的十轮发布包基线
 
 发布包 `fd6f2810…`、W2 地形分项、冻结 V18、Worker 冷缓存。两轮预热后，十次北京→巴黎→北京均通过地形精度、实际覆盖、内存、主线程和收敛时间门槛。在每段 4 s 的飞行中，去程每轮提交 240–241 帧，回程每轮 240 帧。二十段飞行的相邻提交均在两个 60 Hz 周期内，未观察到中间帧回调没有绘制的情况。这一配置可以作为跨洲地形的性能基线。[十轮独立计时、判定与飞行帧间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json)
