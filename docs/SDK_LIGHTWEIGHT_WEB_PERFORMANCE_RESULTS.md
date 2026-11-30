@@ -501,6 +501,8 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 北京滚轮有两项单独核对的优化。候选 `76b18a09…` 对全球、中距离和近景三个实际帧分别减少 1、27、6 个地块提交；每帧核对 968,960 个像素，差异为零。另一候选 `fdbaabdf…` 复用相邻地形片段的影像绑定，三组冻结视角、各七种缓存及预算条件下，生成的绘制方案摘要均相同。首次近景的最终方案从 26,896 次绑定计算降到 11,520 次。上述两项的输入延迟和收敛收益须在无插桩浏览器中独立测量。[深度裁剪像素对照](../viewer_verify_output/preview-depth-pixels-0dx_v5fk/report.json) · [影像绑定逐方案对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-neighbor-binding-plans.json)
 
+首次无插桩天地图 Worker 冷缓存回放中，深度裁剪包在北京首次近景为 569 ms 满收敛、输入 P95 为 20.4 ms，输入和后台单步超限；返回全球和再次近景均通过。相邻绑定复用包首次近景 611 ms 满收敛、输入 P95 为 16.6 ms，但主线程帧耗时超限；再次近景输入 P95 为 17.2 ms。进一步跳过没有驻留瓦片的祖先层后，同一近景方案从 11,520 次绑定再降到 2,304 次，全部 21 组方案摘要仍相同。这些实验结果支持分别追踪提交帧和后台步骤的成本。[深度裁剪计时](../viewer_verify_output/performance-W1X-I-btwtnzni/measurements.json) · [相邻绑定计时](../viewer_verify_output/performance-W1X-I-6tsrjmus/measurements.json) · [驻留层逐方案对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-resident-level-binding-plans.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
