@@ -6,6 +6,7 @@
 
 ## 当前判断
 
+- **跨洲和斜视影像要按正确可见范围复测。** 已查实部分冻结网格只覆盖录制视角，旧夹具在相机转向后仍把它们当作完整地形提交。已有十轮记录的四个影像组合中，跨洲和斜视三个受此问题影响。北京滚轮的冻结网格没有被裁剪。地形单测直接运行真实选片。四个受影响的旧影像矩阵已停止并保留账本。[范围和地形驱逐实测](#冻结影像视域与转向中的地形驱逐)
 - **12 月 1 日计时条件修正。** 此前的滚轮与跨洲回放会丢弃 SDK 请求的后台任务优先级。这些记录保留为默认调度对照。24 个滚轮和跨洲组合已切换到保留优先级的探针。斜视首次提前绘制实验有 5 个航向未提交，修订包正在验证。[调度、航向及跨洲输入补录](#调度探针与斜视提前提交复核)
 - **统一候选首轮。** 两种图源的北京滚轮产品用例均通过。天地图独立影像 Worker 冷缓存从北京飞抵巴黎后 583 ms 满收敛，返回北京后 571 ms 满收敛。北京独立地形 Direct 冷缓存两次预热中，各有一段原生输入超过一帧时限。斜视 12 个分项已切换到逐次核对相机调用的测试器。[端点和输入数据](#跨洲首轮与斜视相机提交) · [斜视组合迁移记录](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-heading-matrix-migration.json)
 - **12 月 1 日复核。** 36 个独立组合中，地形 6/12、影像 4/24 已在至少一个包上取得两轮预热及十轮记录。跨洲地形 Worker 冷缓存有完整达标记录。四个影像组合使用旧夹具，当时只检查了几何上传；新夹具同时检查 CPU 准备。高程候选首轮硬件斜视测试 87.3 ms 满收敛，已通过七项产品回归。统一候选正在做分项验收。[组合清单](../viewer_verify_output/web-perf-baseline.5zOtpV/isolated-coverage-20261201.json) · [硬件结果及统一候选](#冻结根地形与统一候选)
@@ -763,6 +764,12 @@ Blue Marble 斜视 Direct 热缓存各一次，统一包 `d96fa475…` 实际提
 修正调度探针后，统一包在 V32 上完成一次天地图影像 Worker 冷缓存跨洲往返。巴黎在 238.9 ms 出现细节，570.6 ms 满收敛；北京返程分别为 34.8、538.2 ms。两段飞行分别提交 241、240 帧，最长提交间隔 21.2、18.2 ms，后台单步最长 0.6、1.2 ms。该轮支持继续测量两地的收敛稳定性。[端点记录](../viewer_verify_output/performance-W2-I-qwswczul/measurements.json) · [飞行中提交间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/priority-v32-tdt-flight-pacing.json)
 
 显示时间修订包 `6bb8c120…` 通过七项浏览器产品用例。斜视影像 Direct 热缓存恢复到 249/249 个航向，各次均赶上下一可绘制帧，但调用至提交 P95 达到 24.2 ms，超过 60 Hz 一帧约 7.5 ms。Blue Marble 达到 L7 图源上限用时 293.0 ms，后台单步最长 2.6 ms。同包斜视地形 Worker 冷缓存也提交 249/249 个航向，该轮 P95 为 16.5 ms、满收敛 84.4 ms、后台单步最长 1.5 ms。后续实验包 `8b18321e…` 根据上次实际绘制耗时决定能否提前绘制，同条件影像及地形分别验证。[影像回放](../viewer_verify_output/performance-W3-I-3wk_60d4/measurements.json) · [地形回放](../viewer_verify_output/performance-W3-T-fy0wwjp_/measurements.json) · [七项产品用例](../viewer_verify_output/web-product-afsl54hu/report.json)
+
+### 冻结影像视域与转向中的地形驱逐
+
+Blue Marble 斜视参考在北京初始视角只录制了 1,333 个可见地块。旧夹具在重建绘制计划时丢失了只适用于该视角的标记。在显示时间修订包的原始回放中，相机改变航向后有 70 帧继续提交这组地块，方向偏差最大 46.38°。此前的终点截图和航向提交记录仍可重查，转向过程的覆盖与响应须在修正夹具上验收。修订 `cf56ace` 在每个粗略、细节和渐变计划进入渲染管线时保留原视域，`cb5f2cf` 同时覆盖了因内存预算裁剪的情况。复算实际 64 MiB 几何配额，跨洲两个图源各有 9 个参考切面会被裁剪，北京滚轮两个图源均为零。[逐帧回查](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-projected-fixture-audit.json) · [夹具影响范围](../viewer_verify_output/web-perf-baseline.5zOtpV/geometry-coverage-scope.json) · [停止的旧测试及保留轮数](../viewer_verify_output/web-perf-baseline.5zOtpV/retired-projected-imagery-matrices.json)
+
+统一包 Direct 冷缓存斜视地形两轮无插桩预热的收敛时间分别为 1,018.2 和 1,001.5 ms，分别驱逐了 1,429、1,417 个缓存几何资源。第三轮增加驱逐归因后，三个中间计划分别为目标腾出 173、783、486 个资源，随即在首次驱逐后的 3.5、4.8、1.7 ms 内结束，三个计划都没有画出。终点的 1,358 个资源中，有 1,235 个曾在这三次腾挪中被驱逐。实验提交 `1124206` 在已有可绘制画面、拟驱逐的资源超过一个上传批次时，给新视图一个 60 Hz 周期来取消大批量驱逐。同一确定性测试中，旧实现为随即取消的计划驱逐 6 个资源，修订后为 0 个，随后稳定计划仍能腾出 6 个资源并完成呈现。核心包 357,384 B，低于 350 KiB 上限，真实 GPU 收益以复测为准。[第二次无插桩预热](../viewer_verify_output/performance-W3-T-a7ho0oxh/measurements.json) · [驱逐和实际提交对应关系](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-transient-gpu-cuts.json) · [驱逐原因和资源峰值](../viewer_verify_output/orbit-gpu-pressure-rms5btc_/report.json) · [发行包检查](../viewer_verify_output/web-perf-baseline.5zOtpV/transient-surface-eviction/release.log)
 
 ## 放行条件
 
