@@ -256,6 +256,8 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 同一组合包在 V18 冻结输入上的一次跨洲地形回放，北京飞抵巴黎后 836 ms 满收敛，从巴黎返回北京后 618 ms 满收敛。两个落点的视图、地形拓扑和全屏覆盖均与参考一致，最长后台单步分别为 2.4 ms 和 1.1 ms，均未出现超过 50 ms 的长任务。[跨洲地形回放](../viewer_verify_output/performance-W2-T-na3wifiv/measurements.json) · [终点参考](../viewer_verify_output/performance-W2-T-na3wifiv/reference.json)
 
+同次回放还单列了飞行中的实际绘制提交。两段各 4 s，抵达前各记录 240 帧；去程/回程提交间隔 P95 分别为 18.3/18.1 ms，最大间隔为 24.5/18.7 ms。相邻两次提交之间，未出现超过两个 60 Hz 周期的间隔，帧时钟也没有出现中间回调空过。发布包对照的两段同为 240 帧、零次超过两个周期。这一结果描述浏览器内的绘制提交；屏幕实际呈现仍缺少独立测量。[飞行中帧间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-submit-intervals.json) · [计算方式](../tests/benchmarks/web_performance/oracles/flight_pacing.py)
+
 ### 斜视反向的缓存与执行模式交叉对照
 
 在同一包 `865c4c26…`、V17 影像字节和固定地形上，分别测量 Worker、Direct 的冷、热缓存，各一次。纹理淘汰数是本次测量阶段的增量；影像准备次数从抵达视角开始统计，包括重新取得已缓存的输入。
