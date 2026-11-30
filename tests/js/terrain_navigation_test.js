@@ -9,7 +9,7 @@ const {FramePipeline} = require('../../sdk/js/runtime/frame_pipeline')
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 const {Records, digest} = require('../benchmarks/headless_scheduling/records')
 
-async function main() {
+async function main(interruptLoading) {
   const root = path.resolve(__dirname, '../..'), [wasmPath, referencePath] = process.argv.slice(2)
   const reference = JSON.parse(fs.readFileSync(referencePath)).direct, binary = fs.readFileSync(wasmPath)
   const tasks = new TaskRunner({nowMs: () => performance.now(), setTimer: fn => setImmediate(fn), clearTimer: clearImmediate,
@@ -38,10 +38,35 @@ async function main() {
   try {
     const camera = {width: 1280, height: 720, longitude: 116.5623, latitude: 40.74863,
       range: 9567, tilt: -76.3 * Math.PI / 180, yaw: 68.27680000002681 * Math.PI / 180}
+    const threshold = reference.cuts[2].threshold
+    const budget = {meshBytes: 16 * 1048576, heightOperations: 1, priorityUpdates: 128}
+    let interruptedAt
+    if (interruptLoading) {
+      const exchange = pipeline.exchangeCore.bind(pipeline)
+      pipeline.exchangeCore = (request, rows, priority) => {
+        const handle = exchange(request, rows, priority)
+        if (interruptedAt !== undefined || !navigation.root || !rows.length ||
+            request.budget.topologyChanges !== 0 || request.budget.priorityUpdates !== 0) return handle
+        return {...handle, promise: handle.promise.then(result => {
+          interruptedAt = published.length
+          navigation.setView(camera, threshold, budget)
+          return result
+        })}
+      }
+    }
     navigation.setView({...camera, longitude: -77}, .1)
-    navigation.setView(camera, reference.cuts[2].threshold, {meshBytes: 16 * 1048576, heightOperations: 1, priorityUpdates: 128})
+    navigation.setView(camera, threshold, budget)
     assert.strictEqual(await navigation.whenIdle(), 'settled', JSON.stringify(phases.map(p => [p.phase, p.error && p.error.message])))
     assert(published[0].isRoot && published[0].count === 16)
+    if (interruptLoading) {
+      assert.notStrictEqual(interruptedAt, undefined, 'No intermediate input pair was interrupted')
+      const resumed = published.slice(interruptedAt), expected = reference.cuts[2]
+      assert(resumed.length && resumed.every(cut => cut.version === navigation.version))
+      const last = resumed[resumed.length - 1]
+      assert.deepStrictEqual([last.count, last.hash], [expected.closedSurfaceCount, expected.membershipSha256])
+      assert.strictEqual(data.network.requests, 0)
+      return
+    }
     assert.deepStrictEqual(published.slice(1).map(row => [row.count, row.hash]),
       reference.cuts.map(row => [row.closedSurfaceCount, row.membershipSha256]))
     const baseline = navigation.metrics.exchanges
@@ -88,4 +113,4 @@ async function main() {
   }
 }
 const deadline=setTimeout(()=>{throw Error('Navigation did not drain')},170000)
-main().then(() => console.log('terrain_navigation verified')).catch(error => { console.error(error); process.exitCode = 1 }).finally(()=>clearTimeout(deadline))
+main(false).then(() => main(true)).then(() => console.log('terrain_navigation verified')).catch(error => { console.error(error); process.exitCode = 1 }).finally(()=>clearTimeout(deadline))
