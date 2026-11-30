@@ -237,6 +237,8 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 在同样的两个相位，空白 WebGL 页只接收原生滚轮并在下一帧清屏。2 ms 起始相位的三段 P95 均为 17.6 ms，185 个事件中有 126 个超过 16.7 ms；10 ms 起始相位三段为 9.6/9.7/9.7 ms，无一超时。两个相位均无错过下一帧。2 ms 对照中的事件从发出到空白页监听器入口的 P95 已有 17.5–17.6 ms。因此下一步将浏览器派发和 SDK 收到输入后绘制的开销分别归因，端到端验收仍保留原门槛。每种相位各一次，采用专用 X11 显示和硬件 Chromium。首次调用误带地形参考参数，浏览器退出后参考后处理报错，两次均未计入；移除该参数重跑成功。[空白页相位对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-controlled-blank-phases.json) · [2 ms 真实事件](../viewer_verify_output/performance-W1X-C-2h44xq0c/measurements.json) · [10 ms 真实事件](../viewer_verify_output/performance-W1X-C-iv8x1hfc/measurements.json)
 
+在 2 ms 触发相位的空白 WebGL 对照页上，用 Chromium 跟踪将 185 个可信滚轮事件逐一对应到包含监听器的输入派发、包含实际绘制提交的主帧，以及该帧的渲染表面、显示交换和已呈现状态。185 个事件全部匹配。首次近景、返回全球、再次近景的“渲染器输入线程收到事件至主线程开始处理”P95 分别为 15.38、15.50、15.56 ms；“监听器至清屏提交”分别为 0.25、0.27、0.26 ms。事件至提交分别为 17.72、17.78、17.95 ms。Chromium 报告该帧呈现结束分别为 32.54、32.24、32.48 ms（自事件产生计）。这是硬件 GPU 加虚拟 X11 显示的浏览器时间，物理显示器延迟缺测。跟踪用事件 ID、主帧序号、表面及显示 ID 交叉核对。SDK 页面须按同一流程独立测量。[逐输入关联](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-control-presented-frames.json) · [原始 Chromium 跟踪](../viewer_verify_output/performance-W1X-C-zoukgycp/wheel-trace.json.gz)
+
 ## 北京滚轮地形的十轮发布包基线
 
 在本机发布包 `fd6f2810…` 上，用同一批 V7 冻结地形数据、硬件 WebGL2、Worker 和原生滚轮测量。每轮从冷缓存开始，按首次北京近景、返回全球、再次北京近景运行，先做两轮预热，再统计十轮。表中 P95 为十个对应阶段收敛时间的 P95，通过轮数同时要求画质、输入、主线程、内存和时限达标。[原始记录](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-geometry-frontier-release/runs.jsonl)
@@ -352,6 +354,8 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 另一候选 `2f7169a` 协调纹理上传后的错误检查和可见性反馈，等待 GPU 栅栏后再做校验。北京首次滚轮近景一次为 203 ms 出细节、667 ms 满收敛，但最长后台单步仍为 12.7 ms，输入到提交 P95 为 20.9 ms。返回全球各项通过，再次近景时单步 3.0 ms。斜视 Worker 冷缓存一次为 38/500 ms、最长单步 2.9 ms，Direct 热缓存一次为 40/469 ms、3.3 ms。该改动单独使用未解决后台耗时长尾，继续保留工作站功能基线。[北京滚轮](../viewer_verify_output/performance-W1X-I-oxl5wxia/measurements.json) · [斜视冷缓存](../viewer_verify_output/performance-W3-I-y428j7q7/measurements.json) · [斜视热缓存](../viewer_verify_output/performance-W3-I-lcm5pco3/measurements.json)
 
+候选 `2f7169a` 另一次带逐调用计时的北京首次近景回放，`getError()` 单次最长 13.4 ms，`texImage2D()` 最长 0.2 ms。该候选还通过了七项离线产品回归，浏览器全部退出、受管资源归零。独立实验提交 `bc4ab70` 在没有纹理渐变的绘制批次减少四个纹理单元的绑定。它的无插桩滚轮首次近景在 306 ms 出细节、552 ms 满收敛，最长后台单步仍有 12.8 ms；返回全球和再次近景分别在 247、275 ms 满收敛，两段各项通过。两项实验均未达到首次近景的后台预算。[GPU 逐调用](../viewer_verify_output/performance-W1X-I-0zkxsx6p/measurements.json) · [七项产品回归](../viewer_verify_output/web-product-5yh23dtr/report.json) · [减少绑定实测](../viewer_verify_output/performance-W1X-I-lxo_0fy_/measurements.json)
+
 ## 跨洲地形的十轮发布包基线
 
 发布包 `fd6f2810…`、W2 地形分项、冻结 V18、Worker 冷缓存。两轮预热后，十次北京→巴黎→北京均通过地形精度、实际覆盖、内存、主线程和收敛时间门槛。在每段 4 s 的飞行中，去程每轮提交 240–241 帧，回程每轮 240 帧。二十段飞行的相邻提交均在两个 60 Hz 周期内，未观察到中间帧回调没有绘制的情况。这一配置可以作为跨洲地形的性能基线。[十轮独立计时、判定与飞行帧间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json)
@@ -368,6 +372,8 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 跨洲地形热缓存预热时，旧数据集缺一个地形地址，该轮作废。V24 在上述跨洲冷缓存输入上加入该地址及邻区的 60 个真实响应，均为上游明确返回的缺片，共 4,560 B。新清单含 16,059 项，采集结束时服务正常且上游连接为零。热缓存从新数据集重新计数。[旧输入失败记录](../viewer_verify_output/performance-W2-T-2m13cgwb/run.json) · [热缓存 V24 清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-warm-v24.inventory.json)
 
 用 V24 重跑此前缺数据的同一包和同一 Worker 热缓存条件，北京到巴黎、返回北京分别在 168、167 ms 达到地形精度，最长后台单步为 1.7、1.6 ms，两处无缺项和参考差异。该次用于复核新数据，十轮稳定性独立统计。[热缓存复测](../viewer_verify_output/performance-W2-T-mnsgqm73/run.json) · [终点及耗时](../viewer_verify_output/performance-W2-T-mnsgqm73/measurements.json)
+
+另一候选在 V24 热缓存预热时又遇到一个未封存的请求，已剔除该轮。按实际飞行姿态补采时有一个上游请求超时，采集已关闭，复核时服务正常且上游连接为零。V25 只纳入已成功取得并校验的响应。相对 V24，新增 4 个真实有效记录和 1,326 个确认缺片响应，共 17,389 项。未完成全部姿态的数值补采，V25 从浏览器实际回放重新检查输入完整性。[V24 缺项](../viewer_verify_output/performance-W2-T-gz_ooshn/run.json) · [V25 冻结清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-warm-v25.inventory.json)
 
 ## 同一组合包的跨洲地形与影像分项
 
