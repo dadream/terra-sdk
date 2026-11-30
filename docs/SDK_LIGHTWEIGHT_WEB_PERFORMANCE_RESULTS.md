@@ -173,6 +173,8 @@ Direct 的独立冷缓存核对也得到同样的 345 个变化像素、零个�
 
 候选 `f2e897c` 将中心瓦片先提交上屏，再在同一地形上测量精细需求。一次标准 Worker 冷缓存回放在 333 ms 显示首批细节，630 ms 满收敛，稳定 250 ms，误差 1.25 px。五处参考颜色、视图、拓扑和覆盖均匹配，内存保守上界 369.90 MiB。该轮主线程帧 P95 为 1.6 ms，无超过 50 ms 的长任务；最长后台原子操作 4.5 ms，仍超过 2.5 ms。与先做精细测量的候选各测一次，先积累重复样本，再判断波动与收益。[中心优先回放](../viewer_verify_output/performance-W3-I-tlw680o4/measurements.json) · [画质参考](../viewer_verify_output/performance-W3-I-tlw680o4/reference.json)
 
+中心优先候选在 Direct 热缓存的一次无插桩回放中，首批细节 298 ms，满收敛 1,191 ms，最长后台原子操作 3.5 ms。终点画质达到 1.25 px，五处颜色和覆盖匹配；热缓存 250 ms 首批和 1,000 ms 满收敛门槛均未达到。需要分别排查已缓存纹理绑定和临时反馈附件的回收开销，再决定是否采用同一提交顺序。[Direct 热缓存](../viewer_verify_output/performance-W3-I-5eyrg6f5/measurements.json)
+
 ## 北京—巴黎往返地形
 
 将已采集的 15,999 个真实响应封存为 V18。先前触发采集中断的地形地址在有界复查中返回了服务定义的 `404 patch_not_found`，已按原状态及原始响应保存。采集结束后本机服务仍运行，上游连接为零。V18 覆盖本次回放的全部请求，其他中途姿态仍需逐轮核查。[输入清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-targeted-v18-partial.inventory.json)
@@ -204,7 +206,7 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 同一候选的 T 组另跑一次逐调用插桩。首次北京近景阶段有 184 批上传，合计 91.7 ms，其中 184 次同步 GL 错误查询占 84.2 ms，最长单次 12.1 ms。653 次 `bufferData` 合计 2.6 ms，单次最长 0.1 ms。上传等待同时影响 T、I 两组。下一次 T 实验优先检验几何缓冲上传的验证时机，保留失败回退和新切面上屏前的正确性检查。[地形上传调用分解](../viewer_verify_output/performance-W1X-T-yjs_peu2/measurements.json)
 
-把滚轮停止时保留视区任务与纹理上传栅栏验证组合后，包 `c85f6555…` 的一次无插桩 Worker 冷缓存 I 组，首次近景 332 ms 出现细节，763 ms 满收敛，最长后台原子步 1.9 ms，输入到提交 P95 为 15.2 ms。该终点首次在此组合中同时满足时间、质量和单帧要求。返回全球用 255 ms 满收敛，也通过本轮门槛。再次近景用 287 ms 满收敛，虽然没有错过下一可绘制帧，输入到提交 P95 达到 22.1 ms，仍超限。三个终点的五处颜色和覆盖均与参考匹配。[组合候选时序](../viewer_verify_output/performance-W1X-I-fez3k1h_/measurements.json) · [独立参考](../viewer_verify_output/performance-W1X-I-fez3k1h_/reference.json)
+把滚轮停止时保留视区任务与纹理上传栅栏验证组合后，包 `c85f6555…` 的一次无插桩 Worker 冷缓存 I 组，首次近景 332 ms 出现细节，763 ms 满收敛，最长后台原子步 1.9 ms，输入到提交 P95 为 15.2 ms。该终点首次在此组合中同时满足时间、质量和单帧要求。返回全球用 255 ms 满收敛，也通过本轮门槛。再次近景用 287 ms 满收敛，虽然没有错过下一可绘制帧，输入到提交 P95 达到 22.1 ms，仍超限。该段事件产生到浏览器派发 P95 为 18.6 ms，派发到 SDK 提交 P95 为 4.6 ms。三个终点的五处颜色和覆盖均与参考匹配。[组合候选时序](../viewer_verify_output/performance-W1X-I-fez3k1h_/measurements.json) · [独立参考](../viewer_verify_output/performance-W1X-I-fez3k1h_/reference.json)
 
 ## 放行条件
 
