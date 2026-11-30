@@ -6,6 +6,7 @@
 
 ## 当前判断
 
+- **同一合并包的六项首次复测已完成。** 天地图 Worker 冷缓存，三条路线各自分开运行地形和影像，12 个终点均在 1 s 内达到目标画质，8 个同时通过其余单轮门槛。合并包 `fec21146…` 已通过七项产品回归，仍处于候选阶段。[六项实测](#合并包六项首次复测) · [产品回执](../viewer_verify_output/web-product-1bvugizh/report.json)
 - **功能基线可用。** 本机 18766 的产品页在北京缩放后实际显示了 Blue Marble L7 和天地图 L10 纹理，两个图源的近景中心各核对 1,600 个像素。[部署回执](../viewer_verify_output/web-deployment-kbtagt_h/report.json)
 - **北京地形首次近景已经跨过 1 秒。** 同批十轮 Worker 冷缓存对照中，发布包到达目标画质的 P95 为 1,055 ms，地形并发候选为 933 ms。候选十轮均在 1 秒内达到目标画质，综合通过 4/10。[十轮对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-terrain-worker-cold-paired-v7.json)
 - **同一个候选已通过功能回归，分项性能仍有波动。** 固定纹理存储包 `4276f9b8…` 通过七项产品回归。北京影像冷缓存单轮三个阶段综合通过，首次近景 570 ms 满收敛，最长后台单步恰为 2.5 ms。同包地形单轮在首次近景、返回全球和再次近景分别用 873、132、203 ms 满收敛。首次近景通过全部门槛，返回全球输入 P95 原始值为 16.70000005 ms，现有严格判定将其计为超限；再次近景为 21.3 ms，两段均在下一可绘制帧提交。[产品回归](../viewer_verify_output/web-product-m2hjviuf/report.json) · [地形分项](../viewer_verify_output/performance-W1X-T-6tt75xl6/measurements.json) · [影像分项](../viewer_verify_output/performance-W1X-I-oopx6jdd/measurements.json)
@@ -558,6 +559,18 @@ V23 地形 Worker 冷缓存两包均已完成两轮预热加十轮测量。发�
 斜视影像硬件分段计时中，返回后第一批与第二批反馈绘制之间有 168 ms 空档，期间页面仍提交了五帧。各反馈绘制及读回命令所在分段的 GPU 计时合计约 9.3 ms。候选 `c1ffbca9…` 的一次无插桩 Worker 冷缓存回放 49 ms 出细节、453 ms 满收敛；参考颜色完全一致、缺失像素为零，受管内存上界 395,463,586 B，销毁后 CPU/GPU 和请求计数归零。该轮未记录测量缓存命中，最长后台单步 2.7 ms。另在合并候选中跟踪同一实现的缓存生命周期，并对可见反馈绘制的调度做独立对照。[GPU 分段](../viewer_verify_output/oblique-feedback-sections-o4bl8838/report.json) · [无插桩计时](../viewer_verify_output/performance-W3-I-5mof35ac/measurements.json) · [终点参考](../viewer_verify_output/performance-W3-I-5mof35ac/reference.json)
 
 全屏 Globe 允许浏览器普通滚轮默认行为、页面固定且监听器使用被动模式时，同一早相位的两次真实滚轮回放都没有错过下一可绘制帧。按常规帧调度，三段输入到提交 P95 为 20.8 / 7.2 / 10.8 ms；实验性地在滚轮回调内提前提交，为 10.7 / 7.4 / 10.8 ms。首次近景两次均超过主线程帧预算；两次实际交付的事件数也有差异。该对照保留了原生总位移、逐事件时间和固定页面位置检查，两轮不足以决定产品输入调度。[早相位、窗口入口及真实提交](../viewer_verify_output/wheel-passive-early-submit-6qwkojxm/report.json)
+
+### 合并包六项首次复测
+
+同一包 `fec21146…`（提交 `84700b4`）在受控天地图数据、Worker、冷缓存下分别测试。W1X 使用工作站原生滚轮，W2 为北京至巴黎往返，W3 为北京斜视反向。每个分项独立运行一次。三条路线的画质、参考拓扑与覆盖均通过，六次退出后的 CPU/GPU 字节和在途请求均归零。构建核心为 350,427 B。七项独立的产品回归包括 WebGL1、两种执行方式及两种图源滚轮，均通过并已关闭浏览器。[逐终点原始数据和受管内存上界](../viewer_verify_output/web-perf-baseline.5zOtpV/resident-orbit-imagery-worker-cold-six-cells.json) · [产品回归](../viewer_verify_output/web-product-1bvugizh/report.json)
+
+| 路线及终点顺序 | 地形满收敛（ms） | 影像首批细节 / 满收敛（ms） | 单轮未通过项 |
+| --- | --- | --- | --- |
+| 北京快速缩放，首次近景、全球、再次近景 | 902、180、219 | 291/586、46/228、78/297 | 地形再次近景输入 P95 21.3 ms；影像首次近景输入 P95 22.0 ms、后台单步 2.6 ms。两组六段均零次错过下一可绘制帧 |
+| 跨洲飞行，巴黎、北京 | 836、618 | 242/569、37/666 | 巴黎影像后台单步 2.8 ms。地形、影像四段飞行均无间隔超过两个 60 Hz 周期 |
+| 北京斜视，返回原航向 | 270 | 39/413 | 影像后台单步 3.2 ms。两组均提交全部 249 个航向 |
+
+斜视影像的受管内存上界是这六项中的最高值，约 377.1 MiB，预算为 384 MiB。该轮没有记录到 GPU 误差测量缓存命中。下一轮需验证缓存实际生命周期，归因巴黎与斜视影像的后台单步，并在同一候选上重测滚轮输入。冷、热缓存及 Direct、Worker 分组按原规定独立验收。
 
 ## 放行条件
 
