@@ -893,6 +893,14 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 在同一北京斜视终点，Direct 和 Worker 分别用普通行与紧凑页完整回放，四次均提交相同 2,097 个片段，取得相同 1,021 个请求标识、保护相同 1,013 个已知片段。紧凑页把 41,281 条普通依赖行降至 2,337 条，另有 38,944 个已驻留标识分 390 页传递。Worker 关闭回执及资源清零均已核对。[四组依赖与拓扑散列](../viewer_verify_output/web-perf-baseline.5zOtpV/packed-resident-requests/dependency-navigation-drained.json)
 
+### 浏览器完整主线程占用与斜视画面对照
+
+首次完整渲染主线程追踪在两端时钟标记间核对实际绘制提交。北京滚轮地形 Worker 冷缓存，对照包首次拉近、返回全球、再次拉近的主线程 P95 分别为 9.10、5.66、6.61 ms，首次超出 8 ms 预算。跨洲地形 Worker 冷缓存，分批回收包 `6bcf2d05` 去、返程 P95 为 14.28、14.23 ms，P99 为 16.03、15.80 ms。返京约四秒内，2,737 个浏览器 DOM 调度任务共占用约 956 ms，其中约 946 ms 为线程 CPU 时间。Worker 回调共占用约 233 ms。当前在相同 V34 输入上交替运行对照和回收包，每包两轮预热、十轮测量。[滚轮追踪](../viewer_verify_output/performance-W1X-T-zbb9tl8m/renderer-tasks.json.gz) · [飞行逐帧占用](../viewer_verify_output/performance-W2-T-92_u1kyd/renderer-frames.json) · [返京任务来源](../viewer_verify_output/performance-W2-T-92_u1kyd/renderer-task-sources-beijing.json) · [交替矩阵配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-complete-main-flight-retirements/matrix.json)
+
+北京 Blue Marble 斜视转向使用相同冻结输入、Direct 热缓存，对照包和重投影包在第 25、75、124、174、224 个航向采样点的实绘眼点一致。对照五处均只显示 L0。修订包四处全部地表像素高于 L0，另一处为 644,598 / 876,090（73.6%）。两包五处均无遗漏地表、无错源像素，终点参考与回收均通过。另一次无掩膜采样的对照中，新旧包分别在落点后 0.3、37.4 ms 首见细节，297.8、295.8 ms 达到 L7 图源上限。两包均提交全部 249 个航向，后台最长单步均为 3.4 ms，高于 2.5 ms 预算。修订包通过七项 Web 产品回归。[对照画面](../viewer_verify_output/flight-coverage-zzkpwdp0/report.json) · [修订画面](../viewer_verify_output/flight-coverage-wx57kv0l/report.json) · [修订包无掩膜回放](../viewer_verify_output/performance-W3-I-1x609ddq/measurements.json) · [产品回归](../viewer_verify_output/web-product-1i0o08ko/report.json)
+
+仅降低飞行选片频率的候选 `416130c5` 在补齐沿途 404 的 V35 地形冷缓存输入中，巴黎和北京分别用 773.6、1,117.2 ms 满收敛，对照为 768.7、999.7 ms。此次返京比对照慢 117.5 ms，超出地形 1 秒预算。后续比较保留这项负结果，优先验证已使返京最终批次加快的 GPU 回收修订。[同输入调度候选](../viewer_verify_output/performance-W2-T-rfiqo_kv/measurements.json) · [对照](../viewer_verify_output/performance-W2-T-0o4v7nuh/measurements.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
