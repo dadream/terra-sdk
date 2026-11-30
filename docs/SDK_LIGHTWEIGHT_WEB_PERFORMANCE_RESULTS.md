@@ -165,6 +165,8 @@ V9 离线复验在两个落点均恢复了目标地形，但中途有 26 个新�
 
 实验提交 `b2558dd` 按缺口回收空闲 GPU 条目，等待物理退役后才使用返回的配额，每次等待期间检查相机、图源和上下文。永久根和当前画面的引用继续固定。此包的一次独立运行在 654 ms 达到 1.25 px，见证像素显示了真实子片；全屏父子替换对照在标记范围外还有 5 个像素变化，该回执计为失败。[候选原始记录](../viewer_verify_output/performance-W3-I-v3ilf77x/measurements.json)
 
+进一步用原样子图连续重画，两次默认帧缓冲之间也有 8 个像素发生变化。独立核对改为在通过同一次深度测试的片元上同时计算父、子两种采样，再用未经修改的产品着色器核对见证像素。Worker 的完整离线回执显示，终点仅剩 7,121,448 B 显存，有 294 项空闲缓存；回收后 11,627,520 B 的反馈成功完成。2,576 个可见象限的误差上界为 1.249307 px，四张源图的 262,144 个纹素完全一致。正好 345 个覆盖像素变化，区域外为零；两条绘制路径均将见证像素从父片的 RGB (28, 48, 24) 更新为子片的 (105, 105, 86)。[重复绘制对照](../viewer_verify_output/performance-W3-I-cpc6ufqi/measurements.json) · [同片元核验及显存回执](../viewer_verify_output/runtime-feedback-rwla_l9k/report.json)
+
 同一回收候选的标准冷缓存回放取得全部输入并通过颜色、相机和拓扑核对。首次细节 702 ms，满收敛 719 ms，主线程帧工作 P95 为 1.9 ms，最长后台操作 2.5 ms，受管内存保守上界 378.23 MiB。这轮只剩首次细节超过冷缓存 500 ms 门槛。[标准计时](../viewer_verify_output/performance-W3-I-3oq0yw2s/measurements.json) · [独立参考](../viewer_verify_output/performance-W3-I-3oq0yw2s/reference.json)
 
 ## 北京—巴黎往返地形
