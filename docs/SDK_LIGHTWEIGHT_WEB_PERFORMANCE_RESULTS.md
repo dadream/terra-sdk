@@ -901,6 +901,16 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 仅降低飞行选片频率的候选 `416130c5` 在补齐沿途 404 的 V35 地形冷缓存输入中，巴黎和北京分别用 773.6、1,117.2 ms 满收敛，对照为 768.7、999.7 ms。此次返京比对照慢 117.5 ms，超出地形 1 秒预算。后续比较保留这项负结果，优先验证已使返京最终批次加快的 GPU 回收修订。[同输入调度候选](../viewer_verify_output/performance-W2-T-rfiqo_kv/measurements.json) · [对照](../viewer_verify_output/performance-W2-T-0o4v7nuh/measurements.json)
 
+### 单帧后台预算与两种图源的转向结果
+
+候选 `93271990`（提交 `c219e06`）在交互和飞行期间，让同一显示帧内的多个后台调度任务共用 2.5 ms。交互结束后立即恢复完整调度，页面长时间没有 rAF 回调时由有界定时器保证队列能清理。它通过七项 Web 产品用例。与分批回收包 `6bcf2d05` 使用相同 V34 输入、浏览器和页面计时代码的一轮冷缓存飞行中，去、返程渲染主线程 P95 从 14.28、14.23 ms 降至 11.22、11.34 ms；两段 P99 为 15.58、12.45 ms。落点满收敛为 782.9、555.4 ms。返京最忙的 5% 显示帧中，DOM 调度任务平均每帧占用从 7.35 ms 降至 3.29 ms；浏览器开始处理主帧的任务仍平均占用 7.07 ms。继续以原定 Worker P95 8 ms、P99 12 ms 验收。[完整帧记录](../viewer_verify_output/performance-W2-T-_pzg4us6/renderer-frames.json) · [任务分项](../viewer_verify_output/web-perf-baseline.5zOtpV/interactive-frame-work/renderer-occupancy-sources.json) · [产品回归及关闭状态](../viewer_verify_output/web-product-thnayg5x/report.json)
+
+同一候选在 SDK 默认拦截滚轮的北京地形 Worker 冷缓存回放中，首次近景、返回全球和再次近景主线程 P95 为 6.63、5.26、6.44 ms，满收敛为 952.3、151.1、204.3 ms。三段各次输入均已在监听器记录后的下一可绘制帧提交，输入时间戳至提交 P95 分别为 20.4、19.2、6.9 ms。前两段分别有 56/63、59/59 个事件到画布采集点时已超过一帧。独立全屏 Globe 的滚轮策略允许浏览器默认行为，已另行配置相同策略的原生滚轮 A/B，保留取消状态、实际位移、页面位置与缩放校验。[默认绑定回放](../viewer_verify_output/performance-W1X-T-m9gsg1ur/measurements.json) · [全屏测量配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-fullscreen-renderer-wheel-work/matrix.json)
+
+对相同的五个转向航向补做天地图 Worker 冷缓存逐像素比较。对照五处均只有 L0，重投影包五处均保留正确图源的细节，像素数依次为 395,475、244,433、543,464、341,533、568,512；两包均无地表缺口和错源像素。Blue Marble 的另一次无掩膜回放中，对照在 479 次运动提交中有 248 次退回 16 个永久根片段和 L0，修订包 481 次运动提交中的相应次数为零。已将重投影和 GPU 分批回收统一构建为 `5fbf1cbe`，共享核心为 358,012 B，两个场景仍需用此包复核。[天地图对照](../viewer_verify_output/flight-coverage-pz75f2ls/report.json) · [天地图修订](../viewer_verify_output/flight-coverage-yndd0__q/report.json) · [Blue Marble 对照](../viewer_verify_output/performance-W3-I-44mhm1b0/measurements.json) · [Blue Marble 修订](../viewer_verify_output/performance-W3-I-1x609ddq/measurements.json)
+
+飞行矩阵的首个预热在运动前收到两个完全相同的 rAF 时间戳，原解码器将其记为无效。修订 `a4f9835` 按相邻时间戳之间的实际正时长建立显示区间，保留原索引，拒绝倒退或非有限时钟。三个计时回归通过，旧追踪中该次去、返程各有 241 个实绘提交可以核对；两个先前有效的轨迹重算结果一致。该次失败仍保存在原账本，修订后的两轮预热与十轮交替重新计数。[原失败记录](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-complete-main-flight-retirements/runs.jsonl) · [修订后矩阵](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-renderer-intervals-flight-retirements/matrix.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
