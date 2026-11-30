@@ -197,6 +197,7 @@ module.exports = async function ({evaluate, call, deadline}) {
     try {
       if (name === 'consumer') {
         report.cleanup = await evaluate(`mapReady.then(async ({viewer,destroy}) => {
+          window.__terraCleanupSnapshot = () => viewer.diagnostics.snapshot()
           await destroy()
           const p=viewer.diagnostics.snapshot().resources
           return {cpu:p.cpuBytes,gpu:p.gpuBytes,requests:p.physicalInFlight,core:p.coreDrained}
@@ -205,13 +206,25 @@ module.exports = async function ({evaluate, call, deadline}) {
       } else {
         await evaluate('if (window.__coverageSample) cancelAnimationFrame(window.__coverageSample.handle)')
         report.cleanup = await evaluate(`(async()=>{
-          const v=${viewer};window.__terraProductDemo.destroy();await v.destroy()
+          const v=${viewer}
+          window.__terraCleanupSnapshot = () => v.diagnostics.snapshot()
+          window.__terraProductDemo.destroy();await v.destroy()
           const p=v.diagnostics.snapshot().resources
           return {cpu:p.cpuBytes,gpu:p.gpuBytes,requests:p.physicalInFlight,core:p.coreDrained}
         })()`)
         assert.deepStrictEqual(report.cleanup,{cpu:0,gpu:0,requests:0,core:true})
       }
-    } catch (err) {report.cleanupError=String(err);report.status='failed'}
+    } catch (err) {
+      report.cleanupError = String(err)
+      report.status = 'failed'
+      try {
+        // A pending destroy promise previously hid which resources still had an owner.
+        // Take the snapshot in a separate command after the original deadline.
+        report.cleanupDiagnostics = await evaluate('window.__terraCleanupSnapshot?.() ?? null')
+      } catch (snapshotError) {
+        report.cleanupDiagnosticsError = String(snapshotError)
+      }
+    }
     fs.writeFileSync(path.join(output,'case.json'),JSON.stringify(report,null,2))
     await evaluate('document.documentElement.dataset.terraEvidenceStatus='+JSON.stringify(report.status))
   }
