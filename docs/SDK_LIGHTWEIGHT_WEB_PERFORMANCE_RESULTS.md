@@ -586,6 +586,27 @@ Direct 热缓存的独立十轮对照也已完成。`8379219c…` 九轮达到�
 
 单独的顶点属性绑定实验 `506f5ad` 减少了重复的 GL 调用，但首次近景不透明画面与参考有 2 / 968,960 个像素不同。渐变中和渐变后两帧差异为零。保留首次失败样本；须通过同一帧缓冲内的新旧重复绘制检查，再考虑采用。[逐帧像素和绑定调用](../viewer_verify_output/terrain-attribute-pixels-4nothoy6/report.json)
 
+### 全屏北京滚轮与 Direct 热缓存
+
+在同一个 `e113c86f…` 包、天地图、Worker 冷缓存和固定页面上，按地形及影像分别回放了一次允许默认滚轮和一次拦截滚轮。四次回放均未错过下一可绘制帧。表中为可信事件产生至新相机实际绘制提交的 P95，单位 ms。首轮样本不能确定两种策略的性能排序。[四次原始回放](../viewer_verify_output/wheel-host-combined-7ff2ikfi/report.json) · [交替十轮配置与账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-host-policy-responsive/matrix.json)
+
+| 测量路径 | 首次近景 | 返回全球 | 再次近景 |
+| --- | ---: | ---: | ---: |
+| 地形，全屏允许默认滚轮 | 15.7 | 9.0 | 15.4 |
+| 影像，全屏允许默认滚轮 | 9.8 | 4.8 | 15.3 |
+| 地形，拦截默认滚轮 | 13.3 | 9.2 | 22.0 |
+| 影像，拦截默认滚轮 | 9.7 | 6.4 | 10.9 |
+
+全屏允许默认滚轮时，首次近景地形和影像分别在 948 和 604 ms 满收敛；影像主线程 P99 为 12.4 ms，超过 12 ms 门槛，地形和影像共六个终点中五个综合通过。另用 `50787f31…` 的默认交互绑定做 Direct 热缓存单次回放，三个地形终点分别在 184、151、198 ms 满收敛，三个终点的输入 P95 和后台单步均超限，最长单步分别为 4.9、4.9、5.1 ms。影像三个终点在 289、238、262 ms 满收敛，仅再次近景输入超限。[Direct 热缓存两项结果](../viewer_verify_output/screen-routes-vf560vus/report.json)
+
+同包 Direct 热缓存的跨洲地形首次回放遇到八个未冻结的地形响应，已保留失败记录。单独补录获得两个 200 和六个有明确缺片代码的 404，服务检查确认采集后的上游连接为零。新库 V26 共 17,397 个响应，摘要 `a74239f8…`，与使用 V25 的既有冷缓存十轮独立统计。[失败记录](../viewer_verify_output/performance-W2-T-es84bpwa/run.json) · [补录回执](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-direct-warm-v26-acquisition.json)
+
+### 斜视终点的纹理与地形开销
+
+对缓存驱逐修正包 `b11f9894…` 的斜视终点重新独立核验。2,576 个可见象限、图集上的 262,144 个纹素均通过检查，测得最大误差 1.249307 px。另一轮慢步跟踪中，返回终点的纹理绘制句柄解析和地形绘制方案构建各有一次超限，分别为 2.8 和 2.9 ms。此轮未复现之前的 7.1 ms 慢步。共享纹理矩形候选 `50787f31…` 的天地图跨洲冷缓存独立回放中，巴黎、北京分别在 587、570 ms 满收敛，最长单步分别为 2.3、3.0 ms。[独立画质验证](../viewer_verify_output/runtime-feedback-efhu3cfo/report.json) · [慢步来源](../viewer_verify_output/feedback-cost-_kj318jv/report.json) · [跨洲原始回放](../viewer_verify_output/performance-W2-I-y20rc2vm/measurements.json)
+
+跟踪 `fec21146…` 的一次斜视地形返回，终点后约 4 ms 开始细化，212 ms 开始发布，272 ms 完成发布。期间有 70 次没有新地形输入的数值推进、31 次读取依赖游标，以及一次地形快照获取。候选 `82aa5cf` 允许在取得可读快照前连续运行至多八个原预算步，每步均向调度器让出执行，在容量压力或快照可读时返回。实际 Wasm 在正常及加载中途换视图的两个离线回归中，分别从 557 / 550 次交换减至 550 / 543 次。底层推进次数仍为 549 / 546，输入均为同一批 494 个记录，最终参考拓扑、取消和资源清理回归通过。该计数尚不能证明硬件斜视耗时的十轮波动已降低。[斜视时间线](../viewer_verify_output/orbit-stage-time-bfm0vnlk/report.json) · [Wasm 逐组计数](../viewer_verify_output/numeric-snapshot-rounds-naa4_6sb/report.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
