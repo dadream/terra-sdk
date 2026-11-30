@@ -6,7 +6,7 @@
 
 ## 当前判断
 
-- **12 月 1 日 05:07 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。36 个独立组合中，11 个各取得首轮正式样本，25 个排队，完成十轮并通过的组合为 0/36。按原帧回调计时口径，有 3 个组合首轮各阶段均通过，8 个至少一个阶段超限。完整主线程占用尚待复测。北京地形 Worker 冷缓存首次放大的输入 P95 为 20.7 ms，跨洲地形 Worker 冷缓存返回北京的收敛时间为 1,033.3 ms；七个已有正式数据的斜视组合中，六个因后台单步 3.2–4.5 ms 超限，Blue Marble Direct 热缓存以 1.4 ms 通过该轮。地形和影像分项通过后再启动联合性能验收。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
+- **12 月 1 日 05:11 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。旧矩阵的 36 个独立组合中，11 个各保留一轮正式样本，25 个未开始；完成十轮并通过完整门槛的组合为 0/36。11 项旧矩阵调度已在子用例等待硬件锁、没有活动浏览器时结束，账本保留。按原帧回调计时口径，有 3 个组合首轮各阶段均通过，8 个至少一个阶段超限。完整主线程占用尚待复测。北京地形 Worker 冷缓存首次放大的输入 P95 为 20.7 ms，跨洲地形 Worker 冷缓存返回北京的收敛时间为 1,033.3 ms；七个已有正式数据的斜视组合中，六个因后台单步 3.2–4.5 ms 超限，Blue Marble Direct 热缓存以 1.4 ms 通过该轮。地形和影像分项通过后再启动联合性能验收。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
 - **斜视影像仍有后台慢步。** 布局复用包 `5940dec7` 在 Blue Marble、Direct、热缓存下，首次专项回放的最长后台单步为 1.3 ms；交替对照的首次预热升至 8.7 ms，超过 2.5 ms 门槛。该预热提交了全部 249 次航向，均赶上下一可绘制帧，响应 P95 为 0.7 ms，38.1 ms 首见细节，263.1 ms 达到 L7 图源上限。元数据解码包 `35c31872` 也已通过七项产品回归，地形冷缓存回放的最长后台单步仍有 4.7 ms。[影像专项回放](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-layout-reuse/first-hardware.json) · [影像交替预热](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-layout-blue-oblique-direct-warm/runs.jsonl) · [地形冷缓存回放](../viewer_verify_output/performance-W3-T-k_ccrzic/measurements.json) · [解码包产品回归](../viewer_verify_output/web-product-e1sjffj1/report.json)
 - **斜视地形的缓存驱逐已在真实硬件上消除一次。** Direct 冷缓存修订包满收敛 103.9 ms，统一对照包三轮为 1,001.5–1,041.3 ms。修订包另一次带计数回放也没有驱逐。含相机调度的合并包已构建，正式稳定性仍待十轮对照。[分项结果与合并包](#斜视地形缓存修正与统一发行包)
 - **跨洲和斜视影像要按正确可见范围复测。** 已查实部分冻结网格只覆盖录制视角，旧夹具在相机转向后仍把它们当作完整地形提交。已有十轮记录的四个影像组合中，跨洲和斜视三个受此问题影响。北京滚轮的冻结网格没有被裁剪。地形单测直接运行真实选片。四个受影响的旧影像矩阵已停止并保留账本。[范围和地形驱逐实测](#冻结影像视域与转向中的地形驱逐)
@@ -885,9 +885,11 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 ### 返京回收修订首轮与主线程计时复核
 
-在同一 V34 输入、测试器、硬件浏览器、Worker 冷缓存条件下比较两个包。分批 GPU 回收候选 `6bcf2d05` 返京满收敛为 652.8 ms，对照 `d7e0f6e1` 为 1,003.9 ms。最后 588 个片段从送入绘制管线到提交，由约 728 ms 降至 332 ms；候选这一批启动反而晚约 47 ms。抵达巴黎的收敛分别为 767.0、752.7 ms。两包每程各 240 次不同位置提交，参考视图和拓扑一致，无缺失参考像素，资源均回收。此结果为一次同条件对照。达到 1 秒预算的重复性和完整主线程单帧预算均待验收。[逐航段对照与回收](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-retirement-batches/first-terrain.json)
+在同一 V34 输入、测试器、硬件浏览器、Worker 冷缓存条件下比较两个包。分批 GPU 回收候选 `6bcf2d05` 返京满收敛为 652.8 ms，对照 `d7e0f6e1` 为 1,003.9 ms。最后 588 个片段从送入绘制管线到提交，由约 728 ms 降至 332 ms；候选这一批启动反而晚约 47 ms。抵达巴黎的收敛分别为 767.0、752.7 ms。两包每程各 240 次不同位置提交，参考视图和拓扑一致，无缺失参考像素，资源均回收。此结果为一次同条件对照。达到 1 秒预算的重复性和完整主线程单帧预算均待验收。该修订包通过七项本地 Web 产品用例。[逐航段对照与回收](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-retirement-batches/first-terrain.json) · [七项产品回归](../viewer_verify_output/web-product-iszeg9k3/report.json)
 
-原矩阵的 `mainFrameMs` 来自 `frameClock.tick`，遗漏同一显示周期间由任务调度器独立执行的后台工作。在已有逐任务区间的四轮北京全屏滚轮诊断中，按实际显示帧边界截取从首次可信输入至最后一次画面提交的区间，并合并帧回调、绘制和主线程后台任务的重叠时间。对照包两轮首次拉近的 P95 分别从 2.5、3.8 ms 升至 8.5、9.5 ms，P99 为 13.2、12.6 ms，超过 Worker 的 8 / 12 ms 预算。该计算仍仅覆盖已记录的 SDK 工作。原矩阵的十轮结果可用于比较各已有指标；完整主线程验收须使用能捕获渲染主线程任务的回放，并逐帧核对。[每轮分项和合并值](../viewer_verify_output/wheel-gesture-occupancy-thqun1xg/main-work-per-frame.json)
+原矩阵的 `mainFrameMs` 来自 `frameClock.tick`，遗漏同一显示周期间由任务调度器独立执行的后台工作。在已有逐任务区间的四轮北京全屏滚轮诊断中，按实际显示帧边界截取从首次可信输入至最后一次画面提交的区间，并合并帧回调、绘制和主线程后台任务的重叠时间。对照包两轮首次拉近的 P95 分别从 2.5、3.8 ms 升至 8.5、9.5 ms，P99 为 13.2、12.6 ms，超过 Worker 的 8 / 12 ms 预算。该计算仍仅覆盖已记录的 SDK 工作。原矩阵的十轮结果可用于比较各已有指标；完整主线程验收须使用能捕获渲染主线程任务的回放，并逐帧核对。[每轮分项和合并值](../viewer_verify_output/wheel-gesture-occupancy-thqun1xg/main-work-per-frame.json) · [旧矩阵停止时的进程核对](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/frame-budget-matrix-retired.json)
+
+在同一北京斜视终点，Direct 和 Worker 分别用普通行与紧凑页完整回放，四次均提交相同 2,097 个片段，取得相同 1,021 个请求标识、保护相同 1,013 个已知片段。紧凑页把 41,281 条普通依赖行降至 2,337 条，另有 38,944 个已驻留标识分 390 页传递。Worker 关闭回执及资源清零均已核对。[四组依赖与拓扑散列](../viewer_verify_output/web-perf-baseline.5zOtpV/packed-resident-requests/dependency-navigation-drained.json)
 
 ## 放行条件
 
