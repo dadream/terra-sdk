@@ -521,6 +521,29 @@ V23 地形 Worker 冷缓存两包均已完成两轮预热加十轮测量。发�
 
 候选 `830db05` 对连续地块仅上传发生变化的采样矩形和渐变权重。与固定纹理存储包在同一真实 GPU 上逐帧重画，渐变前的四维矩形数组上传由 758 次降至 577 次，渐变中和渐变后均由 1,152 次降至 862 次。每个画面核对 968,960 个像素，三次与原渲染器的差异均为零。过渡中的画面与其强制不透明对照相差 98,761 个像素，确实测到了可见渐变。该实验的实机计时另行记录。[三帧逐像素及 GL 调用对照](../viewer_verify_output/quad-uniform-pixels-t3w4mtco/report.json)
 
+## 斜视返回及跨洲影像的十轮对照
+
+斜视地形诊断显示，终点相机与已达到目标精度的相机所有字段相同，地形驱逐计数均为零，但导航器的旧细节句柄已经释放，初版候选仍从 0.02 精度开始重建。修正 `c848ff7` 允许在永久根覆盖下直接重建目标精度。其离线导航、句柄释放和驱逐回退测试均通过。首轮带参考几何的实际反向在终点后 89 ms 直接提交 1,333 个地块，104.2 ms 满收敛。249 个航向均按序提交，终点拓扑一致、缺失像素为零；该轮最长后台单步 2.7 ms，仍超出 2.5 ms 门槛。已启动与父版本的交替十轮。[实际决策条件](../viewer_verify_output/oblique-nav-inspect-qowhih8z/report.json) · [直接重建回放](../viewer_verify_output/performance-W3-T-d8jg3m_u/measurements.json) · [十轮配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-oblique-settled-orbit-cold/matrix.json)
+
+天地图跨洲影像 Worker 冷缓存，两包均完成预热后的十轮，北京和巴黎均十轮达到目标画质，每段飞行的最大提交间隔均在两个显示周期以内。下表按到达终点计算满收敛时间。发布包返回北京虽每轮都通过单轮门槛，十轮耗时波动仍超出 10%。[分项时间、帧间隔及内存](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-imagery-tianditu-worker-cold-paired.json)
+
+| 包及终点 | 满收敛 P95 | 满收敛变异系数 | 综合通过 |
+| --- | ---: | ---: | ---: |
+| 发布包 `fd6f2810…`，巴黎 | 640 ms | 1.2% | 6/10 |
+| 发布包，北京 | 951 ms | 23.1% | 10/10 |
+| 候选 `c0d88905…`，巴黎 | 608 ms | 1.5% | 5/10 |
+| 候选，北京 | 788 ms | 9.9% | 7/10 |
+
+两包共十二个未通过的终点样本均超出后台单步预算。固定纹理存储包在 V25 上的地形、影像十轮对照已单独建档。[同包 V25 配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-flight-immutable-worker-cold-v25/matrix.json)
+
+### 实际滚轮投递与影像选片
+
+减少矩形上传包的首轮无插桩天地图滚轮，首次近景 586 ms 满收敛，但输入 P95 为 22.0 ms。63 个事件中有 59 个在页面捕获监听器取样时已经超时；返回全球和再次近景的输入 P95 为 9.1 / 13.6 ms，均通过当轮门槛。另用固定纹理存储包在相同的 2 ms 注入相位对照两种提交时机。在窗口捕获监听器入口立即取时，三个阶段从事件产生至窗口入口的 P95 均为 17.5–17.6 ms。把真实地形绘制提前到滚轮回调内，185 个事件均在记录到的同一显示周期完成提交，首次近景输入 P95 仍为 24.0 ms；常规下一帧提交为 22.7 ms。此结果对应默认拦截绑定与这一次早相位，其他宿主及相位独立测量。[减少上传的计时](../viewer_verify_output/performance-W1X-I-g9mphev1/measurements.json) · [窗口入口与同周期提交](../viewer_verify_output/wheel-early-submit-0ldwgjdy/report.json)
+
+首批选片实验 `001c8ef` 复用了同一纹理的瓦片编号，并将片段中心投影延迟至确有冷瓦片要排列时。北京三处和斜视终点的 16 组冻结条件选片次序相同；全热条件的投影次数均降至零，混合缓存首次北京近景从 576 降至 192 次，斜视从 1,333 降至 432 次。一次真实北京滚轮的三段满收敛为 563 / 216 / 272 ms，返回全球输入 P95 为 17.3 ms。斜视独立回放在 39 ms 出现细节、635 ms 满收敛，最长后台单步 2.9 ms。[北京选片等价性](../viewer_verify_output/web-perf-baseline.5zOtpV/focus-tiles-wheel-geometry.json) · [斜视选片等价性](../viewer_verify_output/web-perf-baseline.5zOtpV/focus-tiles-oblique-geometry.json) · [北京计时](../viewer_verify_output/performance-W1X-I-_tl1nh8l/measurements.json) · [斜视计时](../viewer_verify_output/performance-W3-I-5st4q3ee/measurements.json)
+
+斜视影像分项在起点和返回终点各做了一次完整的 GPU 可见误差测量，分别耗时 205 / 230 ms。终点覆盖 1,333 个有序片段，GPU 着色器程序链接状态检查 0.8 ms；首末地块提交横跨 196 ms，119 个分块读回累计占用调用线程 9.2 ms。与起点逐片段核对，绘制顺序、槽位编号及四个象限的误差均相同。影像夹具在两次相同姿态选择了相同的冻结几何，真实地形重新选片时顺序可以变化。候选 `34744e5` 逐项检查投影、视口、图源、GL 上下文及有序几何资源，只对完全匹配的测量结果执行复用，缓存计入受管字节并可被驱逐。离线缓存所有权及失效回归通过，候选核心为 350,031 B。[实际 GPU 测量](../viewer_verify_output/oblique-feedback-timing-thsud4qd/report.json) · [独立采集中的槽位与顺序变化](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-return-captured-mesh-order.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
