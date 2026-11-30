@@ -295,6 +295,8 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 在同一斜视轨迹测实时地形时，两次 V17 回放合计访问了冻结库以外的 19 个不同地形地址。即使最终切面达到精度，这两次计时也已剔除。通过工作站数据代理分别读取这 19 个地址，取得 2 个有效记录及 17 个服务明确返回的 `404 patch_not_found`，共 6,701 B。V19 在 V18 的 15,999 个真实响应上加入这 19 个，保存状态、原始内容和摘要；采集结束时服务运行、上游连接为零。[组合包缺项](../viewer_verify_output/performance-W3-T-v3mo3dbp/run.json) · [发布包缺项](../viewer_verify_output/performance-W3-T-grcg82nq/run.json) · [V19 清单](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-v19.inventory.json)
 
+V19 的两次回放合计还缺 28 个不同地址。V20 按真实服务响应补录这些地址及相邻项后，发布包与组合包仍各有 22、9 个不同地址未被覆盖；四次结果均已剔除。随后改用架构仓库中已有的北京连续导航目录，覆盖 14.5° 至 158.5° 共 145 个航向。验证其固定身份以及全部 2,643 项的响应状态，156 个有效地形记录的内容摘要也逐一相符。补录共读取 1,809 个目录内响应、176,470 B；另从组合包轨迹实取目录外的一个 1,187 B 有效地形块。采集结束时工作站服务仍运行，上游连接为零。V21 封存共 17,955 个真实响应，后续逐包离线验证沿途资源是否已完整覆盖。[原始航向目录](../testdata/benchmarks/beijing-navigation/README.md) · [校验与采集入口](../tests/benchmarks/web_performance/oracles/acquire_oblique_terrain.py) · [V21 输入清单](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-v21.inventory.json)
+
 ## 同一组合包的跨洲地形与影像分项
 
 同一包 `c0d88905…`、V18 冻结输入、Worker 冷缓存，北京→巴黎→北京。地形和天地图影像各跑一次，飞行均为每段 4 s，只在抵达后计收敛时间。地形对照准确拓扑；影像复核实际绘制的中心和四处边缘颜色。两组在两个终点的缺失像素均为零。[地形终点](../viewer_verify_output/performance-W2-T-na3wifiv/reference.json) · [影像终点](../viewer_verify_output/performance-W2-I-7w_4whzt/reference.json)
