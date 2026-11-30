@@ -6,7 +6,7 @@
 
 ## 当前判断
 
-- **12 月 1 日 04:08 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。36 个独立组合中，11 个已达到候选包的两轮预热数，25 个排队，正式十轮验收通过 0/36。北京斜视的两个组合各取得第一轮正式样本：地形 Direct 冷缓存在 70.9 ms 满收敛，后台最长单步 3.2 ms 超限；Blue Marble Direct 热缓存在 282.0 ms 达到 L7 图源上限，最长单步 1.4 ms，该轮通过。地形和影像分项通过后再启动联合性能验收。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
+- **12 月 1 日 04:28 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。36 个独立组合中，11 个各取得首轮正式样本，25 个排队，完成十轮并通过的组合为 0/36。首轮有 3 个组合的全部阶段通过，另有 8 个组合至少一个阶段超限。北京地形 Worker 冷缓存首次放大的输入 P95 为 20.7 ms，跨洲地形 Worker 冷缓存返回北京的收敛时间为 1,033.3 ms；七个已有正式数据的斜视组合中，六个因后台单步 3.2–4.5 ms 超限，Blue Marble Direct 热缓存以 1.4 ms 通过该轮。地形和影像分项通过后再启动联合性能验收。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
 - **斜视影像仍有后台慢步。** 布局复用包 `5940dec7` 在 Blue Marble、Direct、热缓存下，首次专项回放的最长后台单步为 1.3 ms；交替对照的首次预热升至 8.7 ms，超过 2.5 ms 门槛。该预热提交了全部 249 次航向，均赶上下一可绘制帧，响应 P95 为 0.7 ms，38.1 ms 首见细节，263.1 ms 达到 L7 图源上限。元数据解码包 `35c31872` 也已通过七项产品回归，地形冷缓存回放的最长后台单步仍有 4.7 ms。[影像专项回放](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-layout-reuse/first-hardware.json) · [影像交替预热](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-layout-blue-oblique-direct-warm/runs.jsonl) · [地形冷缓存回放](../viewer_verify_output/performance-W3-T-k_ccrzic/measurements.json) · [解码包产品回归](../viewer_verify_output/web-product-e1sjffj1/report.json)
 - **斜视地形的缓存驱逐已在真实硬件上消除一次。** Direct 冷缓存修订包满收敛 103.9 ms，统一对照包三轮为 1,001.5–1,041.3 ms。修订包另一次带计数回放也没有驱逐。含相机调度的合并包已构建，正式稳定性仍待十轮对照。[分项结果与合并包](#斜视地形缓存修正与统一发行包)
 - **跨洲和斜视影像要按正确可见范围复测。** 已查实部分冻结网格只覆盖录制视角，旧夹具在相机转向后仍把它们当作完整地形提交。已有十轮记录的四个影像组合中，跨洲和斜视三个受此问题影响。北京滚轮的冻结网格没有被裁剪。地形单测直接运行真实选片。四个受影响的旧影像矩阵已停止并保留账本。[范围和地形驱逐实测](#冻结影像视域与转向中的地形驱逐)
@@ -846,6 +846,14 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 对合并候选的北京—巴黎往返，将每个飞行途中启动的绘制计划 ID、取消回执和实际提交的画面逐一匹配。地形 Worker 冷缓存去返程分别启动 152、223 个计划，影像 Direct 热缓存分别启动 240、239 个。全部在提交前取消。每段仍有 240 个不同相机位置的提交，使用已驻留的根网格。两轮的四个航段均通过该次回放的计时和画质检查。最长提交间隔为 22.2–24.0 ms，地形后台最长单步为 0.8 / 1.3 ms，影像为 0.3 / 0.3 ms。[计划 ID 对照及相机轨迹](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/flight-staging.json) · [地形逐帧记录](../viewer_verify_output/performance-W2-T-wcugdl4e/measurements.json) · [影像逐帧记录](../viewer_verify_output/performance-W2-I-83kjay10/measurements.json)
 
 试验提交 `813c9e8` 对桌面飞行复用滚轮的 70 ms 选片调度间隔，逐帧提交相机，抵达时立即调度最终精化。调度测试覆盖连续移动仍能到期选片、抵达立即选片以及外部直接设置视图。候选包 `416130c5` 已构建。与上述两轮使用相同图源、V33 输入和测试器，复测途中真正呈现的计划、沿途覆盖、落点收敛及帧间隔。[候选发行包](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-selection-cadence/release.log)
+
+### 依赖扫描、滚轮反向与纹理绑定复核
+
+在相同浏览器、冻结输入和采样器下，依赖解码修订 `abbd2975` 的斜视地形热缓存采样分配总量为 1,102 MiB，对照为 1,220 MiB。依赖解码函数本身由 159.8 MiB 降至 103.7 MiB，依赖扫描函数仍占 261.1 MiB。该修订通过七项 Web 产品用例。单独重建同一斜视终点，数值核心返回 41,281 条依赖记录、1,050 个不同标识，其中 38,902 条为本地已有且就绪的地形片段。已分别构建试验包，将已驻留片段按数值页传输（`da98b6d4`），或对可精确表示的整型地形坐标直接使用数值查找键（`8fef6277`）。对照同时核对拓扑、实际请求与受驱逐保护的片段。[同条件浏览器堆采样](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-dependency-identities/paired-allocations.json) · [冻结依赖流](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/oblique-dependency-stream.json) · [产品用例](../viewer_verify_output/web-product-ja_mkrfk/report.json)
+
+把滚轮事件按方向连续排列，将开始或反向后的前三个可信事件归为一组。固定相位四轮中，52 个起步或反向事件有 26 个抵达窗口时超过一帧；684 个持续同向事件全部在一帧内抵达。另两轮自然相位分别在画布读取边界后取时，地形的 5 个、影像的 2 个派发超时也都出现在起步或反向组。端到端 P95 仍统计全部事件。[逐轮边界与持续滚动计时](../viewer_verify_output/wheel-gesture-occupancy-thqun1xg/burst-boundaries.json)
+
+不透明表面采样器修订 `506091b8` 通过七项产品用例。在北京天地图的第一个不透明取样画面中，纹理绑定从 2,221 次降至 1,195 次，矩形参数上传从 577 次降至 371 次，但 968,960 个像素中有 1 个与对照不同，严格画面对照失败。中间渐变和随后的不透明画面均逐像素一致。该修订继续单独定位差异。[逐帧对照和调用数](../viewer_verify_output/opaque-sampler-pixels-563rnla_/report.json) · [七项产品用例](../viewer_verify_output/web-product-i3_ze1_d/report.json)
 
 ## 放行条件
 
