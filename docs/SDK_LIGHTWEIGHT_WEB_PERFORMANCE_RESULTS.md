@@ -89,6 +89,24 @@
 - **热缓存影像。** 北京近景、返回全球、再次近景的首批细节，在相同冻结输入上分别由 464、529、469 ms 降至 180、170、184 ms。对照为 `70eaa2a3…`，试验包 `75ab3ea3…` 使用空闲 GPU 配额保留可复用纹理。两边三段的中心与边缘参考色均匹配，试验包三段满收敛为 377、368、381 ms。三个终点都在可绘制的下一帧使用了新相机，后两段输入到提交 P95 为 19.2、17.5 ms，仍有时限差距。全球段仅事件到浏览器派发 P95 已为 18.7 ms。此处每包各一次。[对照](../viewer_verify_output/performance-W1X-I-_c3gzylj/measurements.json) · [缓存试验](../viewer_verify_output/performance-W1X-I-pkwqkm01/measurements.json)
 - **地形输入。** V6 的硬件地形试跑还遇到一个未录制的中间姿态请求。随后按参考 GPU 网格预算遍历北京全部 123 个离散滚轮姿态，数值引擎完成全部姿态，容量中止为零。V7 封存 6,238 个响应，清单摘要为 `099321472b580863470cf2c00ba6d03f1003709b421f2d29cc211c22c8d43ae9`。硬件地形重复测量单独核对每轮的实际请求与参考拓扑。[冻结清单](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-terrain-poses-v7.inventory.json)
 
+### 本轮独立硬件回放
+
+| 已测条件 | 结果 | 尚待验收 |
+| --- | --- | --- |
+| 当前部署包，天地图，Worker，冷缓存，冻结北京—巴黎 4 s 飞行及返航，I 组 | 抵达巴黎后 236 ms 出现首批细节，621 ms 满收敛。返抵北京分别为 239、788 ms。两段参考拓扑与五处参考色均匹配。主线程帧工作 P95 均为 3.9 ms，超过 50 ms 的长任务为零。 | 每个终点各一次。飞行段没有物理滚轮输入样本，滚轮响应另测。[原始回放](../viewer_verify_output/performance-W2-I-av0uuudg/measurements.json) |
+| 天地图，Worker，冷缓存，北京物理滚轮，T 组，同一 V7 输入 | 逐对拓扑更新、批处理，以及批处理叠加几何计算优化的首次近景分别用 1,208、1,124、1,031 ms。最后一个候选的全球回程和再次近景分别为 194、265 ms，三段参考拓扑匹配。 | 第一次近景仍超过 1 s；首次近景和再次近景未通过一帧输入门槛。单独给同批记录增加预读的首次近景为 1,221 ms。[几何候选](../viewer_verify_output/performance-W1X-T-o2uc32y1/measurements.json) · [预读对照](../viewer_verify_output/performance-W1X-T-js9qznwq/measurements.json) |
+| 天地图，Worker，北京物理滚轮，I 组，栅栏后验证上传 | 一个候选在提交前等待第二个 GPU 栅栏，初始地形一直没有上屏。复用已完成栅栏并恢复轮询后，冷缓存诊断的三个终点均绘制了正确细节。首次近景 21 次 GL 错误查询总计 6.0 ms，最长 0.6 ms。 | 带采样的首次近景 820 ms 满收敛，全球回程输入 P95 20.0 ms，再次近景后台原子步 3.7 ms。该候选留在实验包。[超时记录](../viewer_verify_output/performance-W1X-I-agla4emt/run.json) · [修正后逐调用记录](../viewer_verify_output/performance-W1X-I-qqmakl5l/measurements.json) |
+
+同一部署包、同一跨洲路线的 Blue Marble 冷缓存 I 组，到达巴黎和北京后分别用 252、232 ms 达到全可见区域 L7。两个终点的首批细节分别出现在 241、218 ms，五处参考色匹配。L7 是该图源上限，两段均计入图源上限组。[Blue Marble 往返](../viewer_verify_output/performance-W2-I-ojq33rwq/measurements.json)
+
+地形的单核对照复用了首次近景的 576 个片段和 2,359,296 个三角形。六轮交替测量中，误差度量计算由 104.6–106.3 ms 降至 79.5–81.8 ms，最大相对数值差为 1.86 × 10⁻¹⁶。浏览器候选同时修改了法线长度计算，表中浏览器耗时是两处变更与批处理的合计结果。[逐轮内核结果](../viewer_verify_output/web-perf-baseline.5zOtpV/w1x-geometry-metric-kernel.json)
+
+### 北京大倾角的真实瓦片绘制
+
+使用相同冻结几何、相机、深度测试与瓦片预算，在 Intel WebGL2 上按像素测量实际可见纹理的需求。CPU 与 GPU 都覆盖 899,149 个像素、2,576 个象限，选择的 252 张瓦片逐张一致。GPU 对 4 个象限选高了一级，均复用了集合里已有的瓦片。两者都定位到唯一超过锚点上限的像素 `(1249, 68)`，GPU 的父片误差为 1.26532 px。[CPU 逐象限参考](../viewer_verify_output/web-perf-baseline.5zOtpV/b2-pixel-demand.json) · [逐像素 GPU 回执](../viewer_verify_output/pixel-feedback-3980_vzt/report.json)
+
+将四张真实子片上传到同地理范围的 512 × 512 纹理，逐个比对 262,144 个源纹素，再用 SDK 的地表着色器绘制相同几何。受影响象限的 345 个屏幕像素全部更新，其他像素颜色变化为零，整幅覆盖差异为零。见证像素的 RGB 从 `(29, 50, 25)` 变为 `(109, 109, 90)`。完整视区最大误差的 GPU 实测导数估计为 1.249335 px，独立 CPU 参考为 1.249307 px。这次渲染核实了固定视角的终端画质。运行时仍需验证相机中断、异步回读、上传峰值及从停手到上屏的时间。[绘制与退出回执](../viewer_verify_output/pixel-feedback-3980_vzt/report.json) · [真实影像来源与摘要](../viewer_verify_output/web-perf-baseline.5zOtpV/b2-visible-tile-images/manifest.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)

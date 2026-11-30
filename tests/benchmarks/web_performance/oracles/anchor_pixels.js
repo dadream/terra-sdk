@@ -44,7 +44,7 @@ function rasterize(points, target, probe, texelsPerUv) {
 }
 
 function sample(directory, measure, all=false) {
-  const {index,cut,context,adapter,array,endpoint}=frozenCut(directory,measure.phase)
+  const {receipt,index,cut,context,adapter,array,endpoint}=frozenCut(directory,measure.phase)
   if (measure.geometrySha256!==index.sha256 || measure.topologySha256!==endpoint.topology.sha256)
     throw Error('Probe identities differ from the frozen geometry')
   const selection=all ? [] : measure.anchorLimits
@@ -84,7 +84,7 @@ function sample(directory, measure, all=false) {
       probe.maxPixel=[i%width,height-1-Math.floor(i/width)]
     }
   }
-  const result={phase:measure.phase,topologySha256:endpoint.topology.sha256,covered}
+  const result={phase:measure.phase,source:receipt.source,geometrySha256:index.sha256,topologySha256:endpoint.topology.sha256,covered}
   if (!all) return {...result,probes}
   const tiles=new Set(), resources=new Set(), members=new Set()
   for(let y=0;y<adapter.source.level_zero_rows;++y) for(let x=0;x<adapter.source.level_zero_columns;++x)
@@ -95,12 +95,15 @@ function sample(directory, measure, all=false) {
     for(const field of ['uv','cells','indices'])resources.add(layout[field])
   }
   for(const row of index.cuts) if(row.root) for(const draw of row.draws)include(draw)
+  const selectedLevels = {}, anchorErrors = {}
   let visibleQuadrants=0
   for(const draw of cut.draws) if(draw.visible) for(let q=0;q<4;++q) {
     const p=probes[ids.get([draw.level,...draw.id,draw.fragment,q].join('/'))-1]
     if (!p.pixels) continue
     include(draw);members.add(draw.positionKey);++visibleQuadrants
     const level=Math.min(p.level,Math.max(0,p.level+Math.ceil(Math.log2(p.maxPixelError/1.25))))
+    selectedLevels[p.key] = level
+    anchorErrors[p.key] = p.maxPixelError
     const tile=quadrantBinding(adapter,draw,q,level).resource
     tiles.add([level,tile.row,tile.column].join('/'))
   }
@@ -108,7 +111,7 @@ function sample(directory, measure, all=false) {
   const textureBytes=tiles.size*rgbaBytes(adapter.source.tile_size,adapter.source.tile_size,true)
   return {...result,visibleMembers:members.size,visibleQuadrants,tiles:tiles.size,geometryBytes,textureBytes,
     totalBytes:geometryBytes+textureBytes,limited:probes.filter(p=>p.aboveTarget),
-    visibleKeys:probes.filter(p=>p.pixels).map(p=>p.key)}
+    selectedLevels, anchorErrors, visibleKeys:probes.filter(p=>p.pixels).map(p=>p.key)}
 }
 
 if(require.main===module) console.log(JSON.stringify(sample(process.argv[2],JSON.parse(fs.readFileSync(process.argv[3])),process.argv[4]==='--all'),null,2))

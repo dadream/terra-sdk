@@ -46,7 +46,7 @@ function frozenCut(directory, phase) {
     tiltRadians:c.tilt, yawRadians:c.yaw}, {width:c.width, height:c.height, fovRadians:c.verticalFov})
   const context = {matrix:snapshot.projectionView, sx:c.width/2, sy:c.height/2}
   const adapter = new ImageryAdapter(resolveImageryProfile(receipt.source,'',receipt.source,'http://127.0.0.1').texture)
-  return {receipt, endpoint, index, cut, array, context, adapter}
+  return {receipt, endpoint, index, cut, array, context, adapter, snapshot}
 }
 
 function reference(directory, phase) {

@@ -64,3 +64,13 @@ Use `--profile-actions` for a separate diagnostic replay. The `actionTimes` tabl
 For Blue Marble, an all-L7 visible pixel mask can establish the source ceiling at a wheel or flight endpoint. A timed ceiling requires the current view, a completed 250 ms hold, the ordinary endpoint deadline and a passing pixel reference. The matrix reports these runs separately from qualification at 1.25 px.
 
 Read a running or completed matrix with `python3 -B tests/benchmarks/web_performance/oracles/matrix_report.py MATRIX_DIRECTORY`. The report keeps conditioning runs out of timing distributions, counts incomplete attempts, and lists per-phase failure reasons. It reports the variation across trials in terminal time, first imagery detail and median input latency where applicable. Qualification requires all ten measured trials, two conditioning trials, matching package and input identities, passed quality and timing checks, and a coefficient of variation of at most 10% for the reported primary timings.
+
+For an untimed hardware pixel comparison, first run the clipped-triangle reference and the CPU pixel rasterizer on the same frozen endpoint. Write the JSON files to the verified test volume. `verify_pixel_feedback.py` compares the visible draw/quadrant IDs, complete selected tile set, independent quality bound, and location of any anchor ceiling. Its floating-point GPU result can select a finer level than the CPU reference for an individual quadrant. The report retains every difference and rejects coarser selections.
+
+```bash
+node tests/benchmarks/web_performance/oracles/texture_density.js "$geometry" "$phase" > "$out/triangles.json"
+node tests/benchmarks/web_performance/oracles/anchor_pixels.js "$geometry" "$out/triangles.json" --all > "$out/pixel-demand.json"
+python3 -B tests/benchmarks/web_performance/oracles/verify_pixel_feedback.py "$geometry" "$out/pixel-demand.json" --browser "$WEB_SDK_BROWSER_BIN"
+```
+
+Add `--imagery DIRECTORY` for the single-extra-level sampling experiment. Supply north-first JPEG tiles named `level-column-row.jpg`, including permanent roots and the four children of each limited anchor, with a `manifest.json` containing an `images` array of filenames (`file`) and SHA-256 digests (`sha256`). The replay uploads these images, checks the four atlas quadrants against individual child uploads, and compares depth-tested draws with the SDK surface shader at every screen pixel. This measures terminal quality on frozen geometry. Timed convergence, switching during movement, and the working-set peak use the T/I/J runs.
