@@ -18,7 +18,7 @@ function observe(promise) {
 }
 async function flush() { for (let i = 0; i < 32; ++i) await Promise.resolve() }
 function setup({maximumGpuBytes = 220, maximumInputBytes = 160, maximumCompletions = 8,
-  maximumSurfaceEntries = 8192, retainGeometry = false, fallback = false, imageDecoder = null,
+  maximumSurfaceEntries = 8192, maximumTextureBytes = maximumGpuBytes, retainGeometry = false, retainTextures = false, fallback = false, imageDecoder = null,
   transport = {fetch() { throw Error('Unexpected request') }}} = {}) {
   const timers = new Map(), frames = new Map(); let serial = 0
   const clock = {nowMs: () => 0, setTimer(fn) { const id = ++serial; timers.set(id, fn); return id }, clearTimer(id) { timers.delete(id) },
@@ -76,7 +76,7 @@ function setup({maximumGpuBytes = 220, maximumInputBytes = 160, maximumCompletio
   }
   const tasks = new TaskRunner(clock, {maximumSteps: 3})
   const p = new FramePipeline({tasks, transport, imageDecoder, renderHAL: hal,
-    maximumGpuBytes, maximumInputBytes, maximumSurfaceEntries, retainGeometry, maximumUploadBatch: 2, validateCut: cut => {
+    maximumGpuBytes, maximumTextureBytes, maximumInputBytes, maximumSurfaceEntries, retainGeometry, retainTextures, maximumUploadBatch: 2, validateCut: cut => {
       const ordered = cut.draws.slice().sort((a, b) => a.interval[0] - b.interval[0])
       return ordered.length === cut.fragments && ordered[0].interval[0] === 0 && ordered[ordered.length - 1].interval[1] === 1 &&
         ordered.every((draw, index) => index === 0 || ordered[index - 1].interval[1] === draw.interval[0])
@@ -195,6 +195,28 @@ async function reuseIdleGeometry() {
   await t.drain(); t.draw(); await t.ready(); t.draw(); await t.drain()
   assert.strictEqual(target.result.value,'c')
   assert(t.p.stats().geometryCacheHits>0 && t.p.stats().geometryCacheEvictions>0)
+  await t.clean()
+}
+
+async function reuseIdleTextures() {
+  const t = setup({retainTextures:true, maximumGpuBytes:512, maximumTextureBytes:12})
+  async function show(id, root=false) {
+    const cut=t.cut(id,1)
+    const key='image/'+id
+    cut.spec.resources.find(r=>r.kind==='texture').key=key
+    for(const binding of cut.spec.draws[0].bindings) binding.texture=key
+    const stage=cut.start(root)
+    await t.ready(); t.draw(); await t.drain()
+    assert.strictEqual(stage.result.value,id)
+    return [...t.p.gpuEntries.values()].find(entry=>entry.descriptor.key===key).handle
+  }
+  await show('root',true)
+  const a=await show('a')
+  await show('b')
+  assert.strictEqual(await show('a'),a)
+  await show('c')
+  assert(t.p.stats().gpuTextureBytes<=12)
+  assert(t.p.stats().textureCacheHits>0 && t.p.stats().textureCacheEvictions>0)
   await t.clean()
 }
 
@@ -348,7 +370,7 @@ async function physicalGeometryPreparation() {
 async function main() {
   await closedHandoffAndBridge(); await failureAndCancellation(); await contextAndCompletionPressure(); await immediateContextRestore()
   await admissionAndFallback(); await imageUploadOwnership()
-  await physicalGeometryPreparation(); await retirementBeforeUploadReceipt(); await projectedZoomCoverage(); await reuseIdleGeometry()
+  await physicalGeometryPreparation(); await retirementBeforeUploadReceipt(); await projectedZoomCoverage(); await reuseIdleGeometry(); await reuseIdleTextures()
   console.log('FramePipeline surfaces: whole-cut admission, no partial publication, root bridge, failed upload retention, context fencing and drained ownership passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

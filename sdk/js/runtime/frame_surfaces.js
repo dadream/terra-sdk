@@ -14,7 +14,7 @@ function key(source, name) { return source.id + '/' + name }
 const surfaceMethods = {
   initializeSurfaces({renderHAL = null, maximumGpuBytes = 64 * 1024 * 1024,
     maximumGeometryBytes = maximumGpuBytes, maximumTextureBytes = maximumGpuBytes,
-    retainGeometry = false, maximumSurfaceEntries = 8192, maximumSurfacePlans = 8, maximumUploadBatch = 4, validateCut = null} = {}) {
+    retainGeometry = false, retainTextures = false, maximumSurfaceEntries = 8192, maximumSurfacePlans = 8, maximumUploadBatch = 4, validateCut = null} = {}) {
     for (const [value, maximum] of [[maximumGpuBytes, Number.MAX_SAFE_INTEGER], [maximumSurfaceEntries, 65536],
       [maximumSurfacePlans, 64], [maximumUploadBatch, 32], [maximumGeometryBytes, maximumGpuBytes], [maximumTextureBytes, maximumGpuBytes]])
       if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw Error('Invalid surface capacity')
@@ -28,7 +28,8 @@ const surfaceMethods = {
     this.maximumSurfaceEntries = Math.min(maximumSurfaceEntries, renderHAL && renderHAL.stats().maximumResources || maximumSurfaceEntries)
     this.maximumSurfacePlans = maximumSurfacePlans
     this.maximumUploadBatch = Math.min(maximumUploadBatch, renderHAL && renderHAL.maximumBatch || maximumUploadBatch); this.validateCut = validateCut
-    this.idleGeometry = retainGeometry ? new Set() : null
+    this.retainGeometry = retainGeometry; this.retainTextures = retainTextures
+    this.idleGpuAssets = retainGeometry || retainTextures ? new Set() : null
     this.gpuEntries = new Map(); this.surfacePlans = new Set(); this.surfaceWork = new RequestQueue(); this.surfaceUploads = new RequestQueue()
     this.surfaceRetirements = new RequestQueue()
     this.surfaceStage = null; this.displayedCut = null; this.rootCut = null; this.surfaceFrame = null
@@ -37,7 +38,7 @@ const surfaceMethods = {
     this.surfaceEpoch = renderHAL ? renderHAL.stats().epoch : 0
     this.surfaceLost = false; this.surfaceDestroyed = !renderHAL; this.surfaceBridge = false
     this.surfaceListeners = new Set()
-    this.surfaceMetrics = {geometryCacheHits:0, geometryCacheEvictions:0, peakGpuBytes: 0, peakSurfaceWorkBytes: 0, cutsPublished: 0, rootBridges: 0, surfaceFailures: 0}
+    this.surfaceMetrics = {geometryCacheHits:0, geometryCacheEvictions:0, textureCacheHits:0, textureCacheEvictions:0, peakGpuBytes: 0, peakSurfaceWorkBytes: 0, cutsPublished: 0, rootBridges: 0, surfaceFailures: 0}
     if (renderHAL) this.unsubscribeSurface = renderHAL.onContextChange(event => this.surfaceContextChanged(event))
   },
   onSurfaceChange(listener) {
@@ -156,14 +157,18 @@ const surfaceMethods = {
       }
       if (rootTargetCount > pipeline.maximumSurfaceEntries) throw capacity('Root coverage and the complete target cut exceed GPU handle capacity')
       const eviction = []
-      if (pipeline.idleGeometry) {
-        let bytes = Math.max(pipeline.gpuBytes + missingBytes - pipeline.maximumGpuBytes,
-          pipeline.gpuBytes - pipeline.gpuTextureBytes + missingBytes - missingTextures - pipeline.maximumGeometryBytes)
+      if (pipeline.idleGpuAssets) {
+        let totalExcess = pipeline.gpuBytes + missingBytes - pipeline.maximumGpuBytes
+        let textureExcess = pipeline.gpuTextureBytes + missingTextures - pipeline.maximumTextureBytes
+        let geometryExcess = pipeline.gpuBytes - pipeline.gpuTextureBytes + missingBytes - missingTextures - pipeline.maximumGeometryBytes
         let count = pipeline.gpuEntries.size + missingCount - pipeline.maximumSurfaceEntries
-        for (const entry of pipeline.idleGeometry) {
-          if (bytes <= 0 && count <= 0) break
-          if (!wanted.has(entry.descriptor.identity)) {
-            eviction.push(entry); bytes -= entry.descriptor.bytes; --count
+        for (const entry of pipeline.idleGpuAssets) {
+          if (totalExcess <= 0 && count <= 0 && geometryExcess <= 0 && textureExcess <= 0) break
+          const texture = entry.descriptor.kind === 'texture', size = entry.descriptor.bytes
+          if (!wanted.has(entry.descriptor.identity) && (totalExcess > 0 || count > 0 || (texture ? textureExcess : geometryExcess) > 0)) {
+            eviction.push(entry); totalExcess -= size; --count
+            if (texture) textureExcess -= size
+            else geometryExcess -= size
           }
           yield
         }
@@ -194,9 +199,9 @@ const surfaceMethods = {
       // credit returns. Reclaim cached assets only for a persistent deficit.
       if (cost !== null && this.inputBytes() - this.surfaceWorkBytes + cost > this.inputCapacity()) {
         if (this.lruHead) return {kind: 'evict', entry: this.lruHead}
-        if (this.idleGeometry && this.inputCapacity()<this.maximumInputBytes &&
+        if (this.idleGpuAssets && this.inputCapacity()<this.maximumInputBytes &&
             !this.surfacePendingRetirements && !this.surfaceRetirements.length) {
-          for(const entry of this.idleGeometry) if(entry.metric)return {kind:'surface-evict',entry}
+          for(const entry of this.idleGpuAssets) if(entry.metric)return {kind:'surface-evict',entry}
         }
       }
     }
@@ -226,8 +231,8 @@ const surfaceMethods = {
     else if (action.kind === 'surface-prepare') this.prepareSurfaceEntry(action.entry)
     else if (action.kind === 'surface-evict') {
       if (action.eviction) action.eviction.pop()
-      if (this.idleGeometry.delete(action.entry)) {
-        ++this.surfaceMetrics.geometryCacheEvictions
+      if (this.idleGpuAssets.delete(action.entry)) {
+        ++this.surfaceMetrics[action.entry.descriptor.kind === 'texture' ? 'textureCacheEvictions' : 'geometryCacheEvictions']
         this.retireSurfaceEntry(action.entry)
       }
     }
@@ -252,7 +257,8 @@ const surfaceMethods = {
           plan.uninstalledBytes -= row.descriptor.bytes
           if (row.descriptor.kind === 'texture') plan.uninstalledTextures -= row.descriptor.bytes
         } else if (!entry.available) entry.descriptor = row.descriptor
-        if (pipeline.idleGeometry && pipeline.idleGeometry.delete(entry)) ++pipeline.surfaceMetrics.geometryCacheHits
+        if (pipeline.idleGpuAssets && pipeline.idleGpuAssets.delete(entry))
+          ++pipeline.surfaceMetrics[entry.descriptor.kind === 'texture' ? 'textureCacheHits' : 'geometryCacheHits']
         entry.pins.add(plan); plan.held.add(entry)
         if (!entry.available) ++plan.pending
         yield
@@ -380,7 +386,7 @@ const surfaceMethods = {
         if (!entry.handle || this.surfaceLost || entry.epoch !== this.surfaceEpoch) this.dropSurfaceEntry(entry)
         else if (!['retiring', 'retireQueued'].includes(entry.state)) {
           entry.state = 'resident'
-          if (this.destroyed || !entry.pins.size && !(this.idleGeometry && this.idleGeometry.has(entry))) this.retireSurfaceEntry(entry)
+          if (this.destroyed || !entry.pins.size && !(this.idleGpuAssets && this.idleGpuAssets.has(entry))) this.retireSurfaceEntry(entry)
         }
       }
       if (this.destroyed) this.flushSurfaceDestroy()
@@ -398,7 +404,7 @@ const surfaceMethods = {
   },
   dropSurfaceEntry(entry) {
     if (entry.producer || entry.uploadPending || entry.handle) return
-    if (this.idleGeometry) this.idleGeometry.delete(entry)
+    if (this.idleGpuAssets) this.idleGpuAssets.delete(entry)
     if (entry.queueIndex >= 0) (entry.state === 'prepared' ? this.surfaceUploads : entry.state === 'retireQueued' ? this.surfaceRetirements : this.surfaceWork).remove(entry)
     if (this.gpuEntries.get(entry.descriptor.identity) === entry) {
       this.gpuEntries.delete(entry.descriptor.identity); this.gpuBytes -= entry.descriptor.bytes; ++this.surfaceVersion
@@ -549,11 +555,13 @@ const surfaceMethods = {
       for (const entry of plan.held) {
         entry.pins.delete(plan); plan.held.delete(entry)
         if (!entry.pins.size) {
-          if (pipeline.idleGeometry && entry.available && entry.descriptor.kind === 'buffer' &&
+          const image = entry.descriptor.imageRequest
+          const retain = entry.descriptor.kind === 'texture' ? pipeline.retainTextures : pipeline.retainGeometry
+          if (retain && entry.available && (!image || pipeline.sources.has(image.source)) &&
               pipeline.sources.has(plan.spec.source) && !pipeline.destroyed && !pipeline.surfaceLost) {
             entry.cacheOwner = plan.spec.source
             entry.descriptor = {...entry.descriptor, prepare:null}
-            pipeline.idleGeometry.add(entry); ++pipeline.surfaceVersion
+            pipeline.idleGpuAssets.add(entry); ++pipeline.surfaceVersion
           } else pipeline.retireSurfaceEntry(entry)
         }
         yield
@@ -581,8 +589,9 @@ const surfaceMethods = {
     Promise.resolve().then(() => { if (typeof plan.spec.release === 'function') return plan.spec.release() }).then(() => finished(), finished)
   },
   releaseSurfaceSource(source) {
-    if (this.idleGeometry) for (const entry of this.idleGeometry) if (entry.cacheOwner === source) {
-      this.idleGeometry.delete(entry); this.retireSurfaceEntry(entry)
+    if (this.idleGpuAssets) for (const entry of this.idleGpuAssets) if (entry.cacheOwner === source ||
+        entry.descriptor.imageRequest && entry.descriptor.imageRequest.source === source) {
+      this.idleGpuAssets.delete(entry); this.retireSurfaceEntry(entry)
     }
     if (this.surfaceStage && (this.surfaceStage.spec.source === source ||
         this.surfaceStage.rows.some(row => row.descriptor.imageRequest && row.descriptor.imageRequest.source === source)))
@@ -609,9 +618,9 @@ const surfaceMethods = {
     if (!this.renderHAL) return
     if (this.surfaceFrame !== null) { this.tasks.cancelFrame(this.surfaceFrame); this.surfaceFrame = null }
     this.displayedCut = this.rootCut = null
-    if (this.idleGeometry) {
-      for (const entry of this.idleGeometry) this.retireSurfaceEntry(entry)
-      this.idleGeometry.clear()
+    if (this.idleGpuAssets) {
+      for (const entry of this.idleGpuAssets) this.retireSurfaceEntry(entry)
+      this.idleGpuAssets.clear()
     }
     for (const plan of [...this.surfacePlans]) this.cancelSurfacePlan(plan)
     // Plan cleanup queues bounded retirement batches. Later completions also

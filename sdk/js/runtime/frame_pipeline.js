@@ -22,12 +22,10 @@ function label(value, maximum, name) {
 // Leases are valid until release;
 // logical cancellation never proves that native work or disposal has finished.
 class FramePipeline {
-  constructor({tasks, transport, maximumConcurrentRequests = 6, maximumInputBytes = 8 * 1024 * 1024,
-    maximumCpuBytes = 64 * 1024 * 1024,
-    maximumEntries = 4096, maximumDemands = 8192, maximumSources = 16,
-    imageDecoder = null, maximumConcurrentDecodes = 2, maximumImageEntries = 256,
-    renderHAL = null, maximumGpuBytes, maximumGeometryBytes, maximumTextureBytes, retainGeometry, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut,
-    core = null, maximumCoreJobs, maximumCpuAssets}) {
+  constructor(options) {
+    const {tasks, transport, maximumConcurrentRequests = 6, maximumInputBytes = 8 * 1024 * 1024,
+      maximumCpuBytes = 64 * 1024 * 1024, maximumEntries = 4096, maximumDemands = 8192, maximumSources = 16,
+      imageDecoder = null, maximumConcurrentDecodes = 2, maximumImageEntries = 256} = options
     for (const method of ['runBackground', 'destroy'])
       if (!tasks || typeof tasks[method] !== 'function') throw Error('Pipeline requires TaskRunner ' + method)
     if (!transport || typeof transport.fetch !== 'function') throw Error('Pipeline requires TransportHAL')
@@ -60,9 +58,9 @@ class FramePipeline {
       renewedAfterAbort: 0, abortFailures: 0, peakPhysicalInFlight: 0, peakInputBytes: this.decoderBaseBytes, peakEntries: 0,
       imagesDecoded: 0, imageDisposalFailures: 0, peakPhysicalDecodes: 0, peakImageEntries: 0}
     this.drained = new Promise((resolve, reject) => { this.resolveDrained = resolve; this.rejectDrained = reject })
-    this.initializeCore({core, maximumCoreJobs})
-    this.initializeCpuAssets({maximumCpuAssets})
-    this.initializeSurfaces({renderHAL, maximumGpuBytes, maximumGeometryBytes, maximumTextureBytes, retainGeometry, maximumSurfaceEntries, maximumSurfacePlans, maximumUploadBatch, validateCut})
+    this.initializeCore(options)
+    this.initializeCpuAssets(options)
+    this.initializeSurfaces(options)
     this.observeBytes()
   }
   nextSerial() {
