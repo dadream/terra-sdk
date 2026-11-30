@@ -79,6 +79,12 @@
 
 同一冻结输入及天地图几何参考下，Worker 冷缓存 I 组的三个终点（近景、全球、再次近景），包 `3f40235e…` 各用 1756、1087、1613 ms 达到目标，包 `14fa3978…` 各用 640、483、455 ms。后一包的首个终点仍有 12.1 ms 后台原子操作，全球段未通过一帧输入门槛。以上各为一次硬件回放。带调用栈的独立诊断将最长原子操作定位在解码完成后唤醒的资源调度任务，具体 GL 操作可用 `--profile-actions` 分解。[对照包](../viewer_verify_output/performance-W1X-I-nfqejqr8/measurements.json) · [试验包](../viewer_verify_output/performance-W1X-I-pzvzbybd/measurements.json) · [调用栈](../viewer_verify_output/performance-W1X-I-3y6wttpa/measurements.json)
 
+## 分项优化复测
+
+- **冷缓存影像。** 在部署包 `70eaa2a3…` 上，独立诊断记录到北京首次近景 50 批 GPU 上传共占主线程 104.4 ms，50 次同步 `gl.getError()` 共占 97.6 ms，其中 9 次超过 2.5 ms，最长 12.2 ms。相同阶段的 `texImage2D` 调用最长 0.2 ms。试验应保留上传失败检测及旧切面，比较 GPU 栅栏完成后验证的耗时和交互表现。[调用分解](../viewer_verify_output/performance-W1X-I-5e4z0zhq/measurements.json)
+- **热缓存影像。** 北京近景、返回全球、再次近景的首批细节，在相同冻结输入上分别由 464、529、469 ms 降至 180、170、184 ms。对照为 `70eaa2a3…`，试验包 `75ab3ea3…` 使用空闲 GPU 配额保留可复用纹理。两边三段的中心与边缘参考色均匹配，试验包三段满收敛为 377、368、381 ms。三个终点都在可绘制的下一帧使用了新相机，后两段输入到提交 P95 为 19.2、17.5 ms，仍有时限差距。全球段仅事件到浏览器派发 P95 已为 18.7 ms。此处每包各一次。[对照](../viewer_verify_output/performance-W1X-I-_c3gzylj/measurements.json) · [缓存试验](../viewer_verify_output/performance-W1X-I-pkwqkm01/measurements.json)
+- **地形输入。** V6 的硬件地形试跑还遇到一个未录制的中间姿态请求。随后按参考 GPU 网格预算遍历北京全部 123 个离散滚轮姿态，数值引擎完成全部姿态，容量中止为零。V7 封存 6,238 个响应，清单摘要为 `099321472b580863470cf2c00ba6d03f1003709b421f2d29cc211c22c8d43ae9`。硬件地形重复测量单独核对每轮的实际请求与参考拓扑。[冻结清单](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-terrain-poses-v7.inventory.json)
+
 ## 放行条件
 
 当前已确认两图源均能替换根纹理，并复现了精细纹理整批准入失败。保留现有工作站服务作为功能对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
