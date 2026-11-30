@@ -31,6 +31,7 @@ function prepare(directory, referenceFile, output, imagery) {
   fs.mkdirSync(output)
   fs.symlinkSync(path.resolve(directory,'buffers.bin'),path.join(output,'buffers.bin'))
   fs.copyFileSync(path.join(__dirname,'pixel_feedback.js'),path.join(output,'pixel_feedback.js'))
+  fs.copyFileSync(path.join(__dirname,'packed_feedback.js'),path.join(output,'packed_feedback.js'))
   if (imagery) {
     const {browserBundle}=require('../../../../scripts/sdk_modules')
     const digest=bytes=>require('crypto').createHash('sha256').update(bytes).digest('hex')
@@ -47,7 +48,7 @@ function prepare(directory, referenceFile, output, imagery) {
     fs.writeFileSync(path.join(output,'shader.js'),browserBundle(path.resolve(__dirname,'../../../..'),{surface:'adapters/webgl/lightweight_surface.js'}))
   }
   fs.writeFileSync(path.join(output,'fixture.json'),JSON.stringify(fixture))
-  fs.writeFileSync(path.join(output,'index.html'),'<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><pre id="report"></pre>'+(imagery?'<script src="shader.js"></script><script src="surface.js"></script>':'')+'<script src="pixel_feedback.js"></script>')
+  fs.writeFileSync(path.join(output,'index.html'),'<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><pre id="report"></pre>'+(imagery?'<script src="shader.js"></script><script src="surface.js"></script>':'')+'<script src="packed_feedback.js"></script><script src="pixel_feedback.js"></script>')
 }
 
 if(require.main===module) prepare(...process.argv.slice(2))

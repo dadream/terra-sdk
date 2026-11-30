@@ -23,7 +23,7 @@ class Fixture(SimpleHTTPRequestHandler):
         pass
 
 
-def verify(geometry, reference, browser, imagery):
+def verify(geometry, reference, browser, imagery, packed):
     subprocess.run(['mountpoint', '-q', MOUNT], check=True)
     with os.scandir(MOUNT) as entries:
         next(entries)
@@ -38,7 +38,7 @@ def verify(geometry, reference, browser, imagery):
             runner = None
             try:
                 runner = subprocess.Popen(['node', ROOT/'scripts/run_chromium_evidence.js', '--browser', browser,
-                    '--profile', out/'profile', '--url', f'http://127.0.0.1:{server.server_port}/',
+                    '--profile', out/'profile', '--url', f'http://127.0.0.1:{server.server_port}/' + ('?packed' if packed else ''),
                     '--local-fixture', '1', '--dom-output', out/'result.html', '--log-output', out/'browser.log',
                     '--timeout', '90'])
                 runner.wait(timeout=110)
@@ -69,7 +69,10 @@ if __name__ == '__main__':
     args.add_argument('geometry', type=Path)
     args.add_argument('reference', type=Path)
     args.add_argument('--imagery', type=Path, help='Verified north-first source tiles and one extra child level for each limited anchor')
+    args.add_argument('--packed', action='store_true', help='Measure bounded RGBA8UI draw and asynchronous pixel transfer')
     args.add_argument('--browser', default=os.getenv('WEB_SDK_BROWSER_BIN'), required=not os.getenv('WEB_SDK_BROWSER_BIN'))
     options = args.parse_args()
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    verify(options.geometry, options.reference, options.browser, options.imagery)
+    if options.imagery and options.packed:
+        args.error('The source-color comparison requires the full-precision pixel buffer')
+    verify(options.geometry, options.reference, options.browser, options.imagery, options.packed)
