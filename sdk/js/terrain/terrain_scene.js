@@ -119,9 +119,8 @@ class TerrainScene {
     if (this.frameTask !== null) this.tasks.cancelFrame(this.frameTask)
     this.frameTask = null
   }
-  texture(binding) {
-    const adapter = this.adapter, tile = binding.resource, size = adapter.source.tile_size
-    const key = 'imagery/' + this.imageryVersion + '/' + tileId(tile)
+  texture(tile, key) {
+    const adapter = this.adapter, size = adapter.source.tile_size
     return {key, kind: 'texture', bytes: rgbaBytes(size, size, this.mipmaps), mipmaps: this.mipmaps, width: size, height: size,
       imageRequest: {key, source: this.images, url: this.resolveTile(adapter.requestTile(tile)), maxBytes: this.maximumTileBytes,
         limits: {maximumBytes: this.maximumTileBytes, maximumDimension: size, maximumPixels: size * size,
@@ -155,15 +154,17 @@ class TerrainScene {
     // quadrant to its finest displayed ancestor in the active source.
     const displayed = this.pipeline.displayedCut && this.pipeline.displayedCut.spec
     const resident = !root && displayed && displayed.images === this.images && displayed.tiles
+    let residentLevel = 0
+    if (resident) for (const id of resident) residentLevel = Math.max(residentLevel, parseInt(id, 10))
     let imageryError = 0, sourceLimited = false, tileLimited = false, fade = false, oversubscribed = false
     const buffer = (key, data, target = 'vertex') => {
       if (!resources.has(key)) resources.set(key, {key, kind: 'buffer', bytes: data.byteLength, target, *prepare() { return {data} }})
       return key
     }
     const bindingForDraw = binding => {
-      const texture = this.texture(binding)
-      if (!resources.has(texture.key)) resources.set(texture.key, texture)
-      return {texture: texture.key, rect: [binding.uvScale, binding.uvScale, ...binding.uvOffset]}
+      const key = 'imagery/' + this.imageryVersion + '/' + tileId(binding.resource)
+      if (!resources.has(key)) resources.set(key, this.texture(binding.resource, key))
+      return {texture: key, rect: [binding.uvScale, binding.uvScale, ...binding.uvOffset]}
     }
     // Price every permanent root before assigning detail. Offscreen members
     // keep the same globe coverage when input changes before the next cut.
@@ -183,7 +184,7 @@ class TerrainScene {
         const unitError = draw.visible ? projectedTexelBound(metric, quadrant, draw.origin, this.snapshot, this.view,
           {uvScale: 1}, adapter.source.tile_size) : 0
         const bind = level => quadrantBinding(adapter, draw, quadrant, level)
-        let ancestorLevel = resident ? ceiling : 0
+        let ancestorLevel = Math.min(residentLevel, ceiling)
         while (ancestorLevel && !resident.has(tileId(bind(ancestorLevel).resource))) --ancestorLevel
         const ancestor = bind(ancestorLevel)
         let level = fine ? 0 : ancestorLevel, bound = fine ? bind(0) : ancestor

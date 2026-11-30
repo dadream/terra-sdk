@@ -57,8 +57,9 @@ void (async () => {
     assert(projected.viewRestricted && projected.draws.length===reference.cuts[2].visibleSurfaces &&
       scene.pipeline.stats().gpuGeometryBytes<=20*1048576,'Visible-cut geometry exceeded its quota or dropped a visible member')
     scene.preview({...camera,yaw:camera.yaw+Math.PI})
-    assert(scene.render(performance.now()) && scene.pipeline.displayedCut===scene.pipeline.rootCut &&
-      scene.submitted===16,'A changed camera drew a projection prepared for the old direction')
+    assert(scene.render(performance.now()),'Camera reversal did not submit a frame')
+    assert(scene.pipeline.displayedCut===scene.pipeline.rootCut,'Camera reversal retained the previous direction’s local cut')
+    assert(scene.submitted===16,'Camera reversal submitted '+scene.submitted+' of the 16 permanent roots')
     gl.readPixels(0,0,camera.width,camera.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels)
     let fallbackPixels=0
     for(let i=0;i<pixels.length;i+=4) if(pixels[i]>40 || pixels[i+1]>40) ++fallbackPixels

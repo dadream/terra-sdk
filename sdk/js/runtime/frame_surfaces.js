@@ -507,7 +507,9 @@ const surfaceMethods = {
       }
     }
     for (const draw of next.resolved) {
-      if (frame.visible && !frame.visible(draw)) continue
+      // The permanent globe is also the fallback for a new camera. Submit
+      // every root and let GL clip it independently of the capture's view.
+      if (!next.root && frame.visible && !frame.visible(draw)) continue
       for (let axis = 0; axis < 3; ++axis) draw.origin[axis] = draw.anchorOrigin[axis] - (frame.eyeOrigin ? frame.eyeOrigin[axis] : 0)
       if (next.spec.fade && draw.previous) draw.mix = mix
       draws.push(draw)

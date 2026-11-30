@@ -169,7 +169,7 @@ async function projectedZoomCoverage() {
   t.p.renderFrame({viewVersion:2,reusesProjection:()=>true})
   assert.strictEqual(t.p.lastDrawCount,3)
   assert.strictEqual(t.p.displayedCut.spec.id,'visible')
-  t.p.renderFrame({viewVersion:3,reusesProjection:()=>false})
+  t.p.renderFrame({viewVersion:3,reusesProjection:()=>false,visible:()=>false})
   assert.strictEqual(t.p.lastDrawCount,1)
   assert.strictEqual(t.p.displayedCut,t.p.rootCut)
   await t.clean()

@@ -60,6 +60,25 @@ const waveCut={revision:7,draws:[4,1,3,0].map(x=>({visible:true,worldOrigin:[x,0
 assert.deepStrictEqual([...finish(firstWave.call(waveScene,waveCut))],['8/0/0','8/0/1'])
 for(const draw of waveCut.draws) entries.set(draw.bindings[0].texture,{state:'ready'})
 assert.strictEqual(finish(firstWave.call(waveScene,waveCut)),null)
+// The URL resolver is public and may be expensive. Resolve each resource
+// once per publication while preserving per-quadrant ancestor rectangles.
+{
+  const {TerrainScene}=require('../../sdk/js/terrain/terrain_scene')
+  const {ImageryAdapter}=require('../../sdk/js/imagery/terra_imagery_adapter')
+  const scene=Object.create(TerrainScene.prototype), calls=[]
+  Object.assign(scene,{adapter:new ImageryAdapter({id:'test',kind:'global-geodetic',minimum_level:0,maximum_level:4,
+    matrix_level_offset:0,tile_size:256,level_zero_columns:2,level_zero_rows:1,bounds:[[-180,-90],[180,90]]}),
+    images:imageSource,imageryVersion:1,maximumTiles:32,targetPixelError:1.25,manifest:{radius:6378000},
+    view:camera,snapshot,serial:0,resolveTile:tile=>{calls.push(tile);return '/'+tile.level+'/'+tile.column+'/'+tile.row},
+    pipeline:{displayedCut:{spec:{images:imageSource,tiles:new Set(['0/0/0','1/0/0'])}},
+      geometryMetric:()=>metric,core:{geometryQuote:()=>({bytes:48,workspaceBytes:128})}}})
+  const fragment={level:0,id:[0,0,0],fragment:0,visible:true,anchor:[0,0,0],heightRevision:1,uvPattern:0,origin:[0,0,0]}
+  const capture={draws:[fragment,{...fragment,fragment:1}],revision:1}
+  const spec=finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1,false,new Set()))
+  assert.strictEqual(calls.length,1)
+  assert.deepStrictEqual(calls.map(t=>[t.level,t.row,t.column]),[[1,0,0]])
+  assert.strictEqual(new Set(spec.draws[0].bindings.map(b=>b.rect.join('/'))).size,4)
+}
 assert.strictEqual(rgbaBytes(256,256,true),349524)
 assert.strictEqual(rgbaBytes(3,5,true),(15+2+1)*4)
 const mini=lightweightProfile('mini')
