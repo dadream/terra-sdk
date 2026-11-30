@@ -6,6 +6,7 @@ const {projectTriangle, clipTriangle} = require('../../../../sdk/js/terrain/tria
 const {backFacing} = require('../../../../sdk/js/terrain/surface_facing')
 const {spectral2} = require('../../../../sdk/js/math/projection')
 const {quadrantBinding} = require('../../../../sdk/js/terrain/terrain_scene')
+const {rgbaBytes} = require('../../../../sdk/js/imagery/texture_bytes')
 
 // Untimed CPU reference at pixel centres. Interpolate inverse eye depth and
 // UV/w in screen space, as the perspective-correct texture lookup does. Only
@@ -42,11 +43,14 @@ function rasterize(points, target, probe, texelsPerUv) {
   }
 }
 
-function sample(directory, measure) {
+function sample(directory, measure, all=false) {
   const {index,cut,context,adapter,array,endpoint}=frozenCut(directory,measure.phase)
   if (measure.geometrySha256!==index.sha256 || measure.topologySha256!==endpoint.topology.sha256)
     throw Error('Probe identities differ from the frozen geometry')
-  const probes=measure.anchorLimits.map(p=>({...p,pixels:0,aboveTarget:0,maxPixelError:0,maxPixel:null}))
+  const selection=all ? [] : measure.anchorLimits
+  if (all) for (const d of cut.draws) if (d.visible) for(let q=0;q<4;++q)
+    selection.push({key:[d.level,...d.id,d.fragment,q].join('/'),level:Math.min(adapter.source.maximum_level,d.anchor[0]+adapter.levelOffset+1)})
+  const probes=selection.map(p=>({...p,pixels:0,aboveTarget:0,maxPixelError:0,maxPixel:null}))
   const ids=new Map(probes.map((p,i)=>[p.key,i+1]))
   const {width,height}=cut.camera, size=width*height
   const target={width,height,depth:new Float64Array(size),winner:new Uint32Array(size),error:new Float64Array(size)}
@@ -80,8 +84,32 @@ function sample(directory, measure) {
       probe.maxPixel=[i%width,height-1-Math.floor(i/width)]
     }
   }
-  return {phase:measure.phase,topologySha256:endpoint.topology.sha256,covered,probes}
+  const result={phase:measure.phase,topologySha256:endpoint.topology.sha256,covered}
+  if (!all) return {...result,probes}
+  const tiles=new Set(), resources=new Set(), members=new Set()
+  for(let y=0;y<adapter.source.level_zero_rows;++y) for(let x=0;x<adapter.source.level_zero_columns;++x)
+    tiles.add([0,y,x].join('/'))
+  function include(draw) {
+    resources.add(draw.positionKey)
+    const layout=index.layouts[draw.positionKey.split('/').slice(7,-1).join('/')]
+    for(const field of ['uv','cells','indices'])resources.add(layout[field])
+  }
+  for(const row of index.cuts) if(row.root) for(const draw of row.draws)include(draw)
+  let visibleQuadrants=0
+  for(const draw of cut.draws) if(draw.visible) for(let q=0;q<4;++q) {
+    const p=probes[ids.get([draw.level,...draw.id,draw.fragment,q].join('/'))-1]
+    if (!p.pixels) continue
+    include(draw);members.add(draw.positionKey);++visibleQuadrants
+    const level=Math.min(p.level,Math.max(0,p.level+Math.ceil(Math.log2(p.maxPixelError/1.25))))
+    const tile=quadrantBinding(adapter,draw,q,level).resource
+    tiles.add([level,tile.row,tile.column].join('/'))
+  }
+  const geometryBytes=[...resources].reduce((sum,key)=>sum+index.entries[key].bytes,0)
+  const textureBytes=tiles.size*rgbaBytes(adapter.source.tile_size,adapter.source.tile_size,true)
+  return {...result,visibleMembers:members.size,visibleQuadrants,tiles:tiles.size,geometryBytes,textureBytes,
+    totalBytes:geometryBytes+textureBytes,limited:probes.filter(p=>p.aboveTarget),
+    visibleKeys:probes.filter(p=>p.pixels).map(p=>p.key)}
 }
 
-if(require.main===module) console.log(JSON.stringify(sample(process.argv[2],JSON.parse(fs.readFileSync(process.argv[3]))),null,2))
+if(require.main===module) console.log(JSON.stringify(sample(process.argv[2],JSON.parse(fs.readFileSync(process.argv[3])),process.argv[4]==='--all'),null,2))
 module.exports={rasterize,sample}
