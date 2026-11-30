@@ -771,6 +771,16 @@ Blue Marble 斜视参考在北京初始视角只录制了 1,333 个可见地块�
 
 统一包 Direct 冷缓存斜视地形两轮无插桩预热的收敛时间分别为 1,018.2 和 1,001.5 ms，分别驱逐了 1,429、1,417 个缓存几何资源。第三轮增加驱逐归因后，三个中间计划分别为目标腾出 173、783、486 个资源，随即在首次驱逐后的 3.5、4.8、1.7 ms 内结束，三个计划都没有画出。终点的 1,358 个资源中，有 1,235 个曾在这三次腾挪中被驱逐。实验提交 `1124206` 在已有可绘制画面、拟驱逐的资源超过一个上传批次时，给新视图一个 60 Hz 周期来取消大批量驱逐。同一确定性测试中，旧实现为随即取消的计划驱逐 6 个资源，修订后为 0 个，随后稳定计划仍能腾出 6 个资源并完成呈现。核心包 357,384 B，低于 350 KiB 上限，真实 GPU 收益以复测为准。[第二次无插桩预热](../viewer_verify_output/performance-W3-T-a7ho0oxh/measurements.json) · [驱逐和实际提交对应关系](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-transient-gpu-cuts.json) · [驱逐原因和资源峰值](../viewer_verify_output/orbit-gpu-pressure-rms5btc_/report.json) · [发行包检查](../viewer_verify_output/web-perf-baseline.5zOtpV/transient-surface-eviction/release.log)
 
+### 修正夹具后的首轮硬件对照
+
+Blue Marble 斜视 Direct 热缓存使用同一冻结几何与同一发行包比较。修正夹具后，`6bb8c120…` 在转向后沿用初始局部地形的帧数由 70 降至 0。第一与第三个计划航向之间间隔 48.5 ms，测试驱动错过第 1 号采样，实际只发出并提交 248/249 个航向，完整性失败。限时提前绘制包 `8b18321e…` 修正前还出现过 2 帧旧视域复用，修正后为 0 帧。该轮发出并提交 249/249 个航向，均赶上下一可绘制帧，响应 P95 为 0.7 ms、P99 为 0.9 ms、最大为 24.4 ms。首次细节 38.6 ms，265.1 ms 达到 L7，参考颜色、覆盖及拓扑均匹配。最长后台单步 3.3 ms，超过 2.5 ms 门槛。同包地形斜视 Worker 冷缓存单轮完整显示 249 个航向，响应 P95 为 16.6 ms、收敛 87.5 ms、后台单步最长 1.5 ms。两个图源的斜视影像均已在新夹具上开始十轮测量。[显示时间修订包前后对照](../viewer_verify_output/web-perf-baseline.5zOtpV/projected-heading-6bb8c120.json) · [限时提前绘制包前后对照](../viewer_verify_output/web-perf-baseline.5zOtpV/projected-heading-8b18321e.json) · [地形分项](../viewer_verify_output/performance-W3-T-0q98x45s/measurements.json) · [七项产品回归](../viewer_verify_output/web-product-qux9h27r/report.json)
+
+在统一包、Blue Marble、Worker 冷缓存的北京动线上，固定 2 ms 原生滚轮注入相位，允许默认滚轮和拦截滚轮各跑一次。允许时首次近景、返回全球、再次近景的输入到提交 P95 为 18.1、8.2、12.2 ms，拦截时为 19.6、18.3、20.5 ms。两组回执分别确认 0/185 和 185/185 个事件被取消，均未错过下一可绘制帧。这个指定相位的诊断保留在常规十轮之外。[逐段输入、默认行为及端点](../viewer_verify_output/web-perf-baseline.5zOtpV/fullscreen-priority-wheel-ab.json)
+
+GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐归因回放中，三个未画出的中间计划仍驱逐 1,121 个资源，终点需要其中 1,061 个，满收敛 835.4 ms。航向响应 P95 为 18.3 ms，最长后台单步 6.5 ms。该结果用于核实仍有中间目标触发批量驱逐。[GPU 回收硬件回放](../viewer_verify_output/orbit-gpu-pressure-5m41279s/report.json) · [产品回归](../viewer_verify_output/web-product-8tthvg0x/report.json)
+
+跨洲地形 Direct 热缓存的 V32 回放又遇到两个未录入地址。实取确认一项 HTTP 200，另一项是 404 缺片。V33 保留全部 19,069 个原始条目，新增 108 项，其中 4 项 HTTP 200、104 项 HTTP 404，共 19,177 项。采集进程已退出，上游连接清零。新输入已用于地形交替对照。跨洲影像已在修正视域的夹具上用 V32 恢复八个组合，分项采用各自的输入摘要。[缺失地址](../viewer_verify_output/performance-W2-T-x_t6l38c/run.json) · [实取回执和清理](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v33-acquisition.json) · [V33 地形矩阵](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-flight-terrain-v33/matrix.json) · [V32 影像矩阵](../viewer_verify_output/web-perf-baseline.5zOtpV/qualification-projected-flight-imagery-v32/matrix.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
