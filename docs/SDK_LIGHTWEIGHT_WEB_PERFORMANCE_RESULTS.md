@@ -663,6 +663,8 @@ Direct 限时包 `5b80391f…` 在一轮北京冷缓存硬件回放中，首次�
 
 在同一组 767 个输入上跑北京全球与近景八个终点，两种内核各交错执行三次。关闭时间上限、固定每次数值工作量时，每轮均为 928 次推进，八个终点的地块顺序逐一相同；推进调用累计耗时中位数由 700 ms 降至 305 ms。开启 1.25 ms 时间预算后，两包仍在全部终点达到外部参考地形成员和精度，但按时间分片会改变实际地块提交顺序。该组数值计时不包含浏览器输入、绘制和网络。Direct 冷缓存十轮使用相同 JavaScript 的两包做端到端对照。[分轮结果与 Wasm 摘要](../viewer_verify_output/web-perf-baseline.5zOtpV/direct-morton-order/numeric-summary.json) · [硬件对照配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-direct-morton-cold/matrix.json)
 
+新排序包 `7aba4db9…` 的首轮硬件北京 Direct 冷缓存回放已完成。首次近景、返回全球、再次近景满收敛为 924、120、150 ms；三段均匹配参考拓扑、视图且无缺口，最长后台单步为 1.5、1.3、1.4 ms。三段输入 P95 为 11.4、4.8、21.3 ms；再次近景的 63 个滚轮事件全部超过 16.7 ms，其中 56 个在页面捕获监听器取样时已超时。三段均赶上下一可绘制帧。首次近景和全球阶段通过本轮全部门槛，十轮放行仍待交替对照。[端到端时间及逐事件记录](../viewer_verify_output/performance-W1X-T-0cgo3lsb/measurements.json) · [三个落点的独立参考](../viewer_verify_output/performance-W1X-T-0cgo3lsb/reference.json)
+
 ### 影像资源绑定与十轮覆盖
 
 在真实硬件斜视终点，两包均逐项核对 1,333 个地块上的 10,664 个纹理绑定槽，其中 5,332 个用于上一帧纹理渐变。两包的采样矩形、GPU 句柄、当前地形的资源引用和参考颜色均通过。共享绑定包 `4e31fc8d…` 在原始、暂存和已解析三个阶段各使用 6,399 个不同绑定对象，父包暂存和解析后各有 10,664 个。[共享绑定硬件核对](../viewer_verify_output/displayed-binding-audit-or454sxs/report.json) · [父包硬件核对](../viewer_verify_output/displayed-binding-audit-rvbj9x4a/report.json)
