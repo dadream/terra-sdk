@@ -11,7 +11,7 @@
 - **跨洲飞行有一项可冻结的基线。** 发布包在 Worker 冷缓存下连续十轮北京→巴黎→北京，地形两个落点均 10/10 通过，满收敛 P95 为 982/685 ms。斜视天地图影像候选 `57f3482` 的 Worker 冷缓存单轮在 42 ms 出细节、472 ms 满收敛，Direct 热缓存单轮为 40/578 ms，两轮均通过画质和后台单步检查。该候选还在做重复测量。[跨洲十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json) · [影像冷缓存](../viewer_verify_output/performance-W3-I-8qwpv3x7/measurements.json) · [影像热缓存](../viewer_verify_output/performance-W3-I-g06oz4el/measurements.json)
 - **联合性能暂缓放行。** 天地图斜视反向的十轮冷缓存影像回放中，发布包达到 1.25 px 为 0/10，早期反馈候选为 6/10，两包综合通过均为 0/10。另一个组合包单次飞行到达巴黎、北京后，地形用 836/618 ms、影像用 607/555 ms 满收敛。继续验收各路线的分项稳定性和 16.7 ms 输入门槛。[斜视十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json) · [跨洲两组绘制间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
 
-北京滚轮地形组合候选 `c0d88905…` 的前八轮有效 Worker 冷缓存回放，首次近景均达到画质要求，满收敛为 870–933 ms。八轮中三轮同时通过所有门槛；四轮输入到提交 P95 在 16.9–21.9 ms，两轮后台单步分别为 6.5、8.3 ms，其中一轮两项均超标。全球回程与二次近景综合通过分别为 7/8、6/8。[逐轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
+北京滚轮地形组合候选 `c0d88905…` 已完成两轮预热及十轮有效 Worker 冷缓存测量。首次近景十轮均达到目标画质，耗时 870–933 ms，收敛 P50/P95 为 904/933 ms，变异系数 2.3%。十轮中 4 轮综合通过，5 轮输入到提交超限，3 轮后台单步超限，部分轮次同时触发两项。返回全球、再次近景的收敛 P95 分别为 171、263 ms，两处均 8/10 综合通过。三个落点都还有交互指标的运行间波动。[十轮逐项判定](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-overlap-candidate-ten-v7.json) · [原始账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
 
 ### 北京滚轮天地图影像的十轮冷缓存基线
 
@@ -51,6 +51,10 @@
 用发行包的真实输入绑定另测可滚动宿主和全屏宿主。嵌入页默认绑定接管普通滚轮和 Ctrl+滚轮；解除绑定后，一格滚轮令页面滚动 120 px。全屏被动绑定把普通滚轮交给地图，Ctrl+滚轮使浏览器 DPR 从 1 变为 1.1，未再触发地图缩放。此项使用记录交互调用的 Viewer 测试替身。产品候选只在顶层全屏 Globe 选择被动模式，首页 iframe、嵌入模式与 Planar 使用默认绑定。[五种原生输入及退出回执](../viewer_verify_output/wheel-host-input-e9ogo8ux/report.json)
 
 后台逐步计时把地形分项的一次 5.4 ms 超时和影像分项的一次 2.8 ms 超时都定位到上传后的错误校验。一次延后一帧的影像候选在首次近景 603 ms 满收敛，后台单步达 8.2 ms；另次诊断还观察到错误查询 5.7 ms、一次上传批次 4.2 ms、组装细节绘制方案的一个步骤 3.7 ms。把该帧等待和全屏被动绑定放入同一包后，影像首次近景为 564 ms 满收敛、输入 P95 18.0 ms、最长后台单步 14.6 ms。当前继续在隔离包验证上传栅栏之后又发生绘制的情况。[地形调用位置](../viewer_verify_output/wheel-terrain-cost-xzlqtjqg/report.json) · [影像调用位置](../viewer_verify_output/wheel-fade-cost-ycabg04o/report.json) · [延后一帧](../viewer_verify_output/performance-W1X-I-qm0zcazs/measurements.json) · [逐任务复核](../viewer_verify_output/wheel-fade-cost-ndwxm7jk/report.json) · [组合包影像](../viewer_verify_output/performance-W1X-I-4yd04_n7/measurements.json)
+
+另一候选 `ea503c0` 记录真实地形绘制版本。若上传完成之后又提交了绘制，则从原有 GL 完成队列取得额外栅栏，非阻塞检查近期绘制，等待有界，仍执行原有错误校验。无插桩北京影像首次近景一次在 549 ms 满收敛，但输入 P95 22.0 ms、后台单步 12.2 ms；返回全球各项通过，再次近景后台单步 3.5 ms。该结果尚不能支持用追加绘制栅栏解决超时。[影像独立回放](../viewer_verify_output/performance-W1X-I-ruxrftcq/measurements.json)
+
+按需计算顶点高程的实验 `25ded13` 已通过构建。在另一份对照程序中，旧、新着色器使用各自的 GL 程序，对同一几何与相机反复绘制。两次核对均有少量像素不一致；第二次的重复绘制还观察到，同一候选的高程画面两次相差最多 4 个像素。同程序与跨程序差异重叠，当前无法证明逐像素等价。该候选未进入发布验证。[首次硬件核对](../viewer_verify_output/height-shading-m7l7qvbw/report.json) · [同程序和跨程序对照](../viewer_verify_output/height-shading-2sy1am3y/report.json)
 
 `6501d008…` 在同一 V25 数据上分开跑跨洲地形和天地图影像，均为 Worker 冷缓存单轮。抵达巴黎、返回北京的地形满收敛分别为 834、635 ms；巴黎最长单步 6.5 ms，北京各项通过。影像分别在 257、35 ms 出细节，582、632 ms 满收敛，两处各项通过。[跨洲地形](../viewer_verify_output/performance-W2-T-e8k2rlg9/measurements.json) · [跨洲影像](../viewer_verify_output/performance-W2-I-or6jeeyw/measurements.json)
 
