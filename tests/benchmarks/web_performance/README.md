@@ -98,3 +98,14 @@ For W3 terrain fixture preparation, run `python3 -B tests/benchmarks/web_perform
 Use `python3 -B tests/benchmarks/web_performance/oracles/wheel_phase.py RUN [RUN ...]` to locate each trusted W1X measurement event in its observed frame interval. The report normalizes offsets to a 60 Hz period and reports their circular mean and concentration. It counts missing brackets separately when callbacks are skipped. Compare phases between runs before attributing a difference in latency to an SDK change.
 
 The same report locates the 16.7 ms deadline relative to DOM delivery and the beginning and end of the actual SDK draw. It counts each trusted input, including multiple inputs applied by the same submission. Missing submissions and late submissions without a matching draw have separate counts. These timestamps locate delays on the path to SDK submission. Screen presentation requires the compositor trace.
+
+
+To compare two imagery planners on the same captured surface, supply both checkouts and the W1X geometry directory. The command compares ordered draw and resource descriptions, UV bindings, selection and terminal quality across seven cache, fault and budget conditions per phase. It records binding calls and generator steps separately. Use a writable location on the mounted test volume for the report.
+
+```bash
+mountpoint -q viewer_verify_output && test -r "$geometry/cuts.json" &&
+  flock viewer_verify_output/.web-performance.lock \
+    node tests/benchmarks/web_performance/oracles/compare_surface_plans.js \
+    "$baseline_checkout" "$candidate_checkout" "$geometry" \
+    measure-beijing-near measure-return-global measure-repeat-near > "$out/surface-plans.json"
+```
