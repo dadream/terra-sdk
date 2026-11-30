@@ -57,7 +57,13 @@ function measurePlan(version, frozen, layouts, metrics, options = {}) {
     draws: plan.draws, tiles: [...plan.tiles], fade: plan.fade, error: plan.imageryError,
     tileLimited: plan.tileLimited, sourceLimited: plan.sourceLimited
   }
-  return {digest: digest(JSON.stringify(contents)), bindCalls, steps, tiles: plan.tiles, draws: plan.draws.length}
+  const bindingValues = new Set()
+  for (const draw of plan.draws) {
+    for (const binding of draw.bindings) bindingValues.add(binding)
+    if (draw.previous) for (const binding of draw.previous) bindingValues.add(binding)
+  }
+  return {digest: digest(JSON.stringify(contents)), bindCalls, bindingValues: bindingValues.size,
+    steps, tiles: plan.tiles, draws: plan.draws.length}
 }
 
 function compare(phase) {
@@ -83,6 +89,7 @@ function compare(phase) {
     assert.strictEqual(after.digest, before.digest, phase + ' ' + mode + ' imagery plans differ')
     return {phase, mode, geometry: index.sha256, draws: after.draws, tiles: after.tiles.size,
       planSha256: after.digest, baselineBindCalls: before.bindCalls, candidateBindCalls: after.bindCalls,
+      baselineBindingValues: before.bindingValues, candidateBindingValues: after.bindingValues,
       baselineSteps: before.steps, candidateSteps: after.steps}
   })
 }
