@@ -841,6 +841,12 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 候选 `cd7a0b47` 在同一个地形快照的 3,002 个槽位中，仅为 2,097 个有效片段创建行对象，移除 905 个空槽对象和 2,097 次有效行浅拷贝。两版所有保留字段的 SHA-256 相同。十轮交替读取中，构造整份快照的中位耗时由 1.610 ms 降至 1.418 ms。Direct 热缓存的无插桩北京斜视回放在 70.1 ms 满收敛，提交全部 249 次航向，响应 P95 为 16.3 ms，最长后台单步为 3.8 ms，仍比 2.5 ms 门槛高 1.3 ms。[同快照逐轮对照](../viewer_verify_output/web-perf-baseline.5zOtpV/owned-capture-rows/frozen-draws.json) · [浏览器回放](../viewer_verify_output/performance-W3-T-lqmtd8i3/measurements.json)
 
+### 跨洲飞行中的绘制计划取消
+
+对合并候选的北京—巴黎往返，将每个飞行途中启动的绘制计划 ID、取消回执和实际提交的画面逐一匹配。地形 Worker 冷缓存去返程分别启动 152、223 个计划，影像 Direct 热缓存分别启动 240、239 个。全部在提交前取消。每段仍有 240 个不同相机位置的提交，使用已驻留的根网格。两轮的四个航段均通过该次回放的计时和画质检查。最长提交间隔为 22.2–24.0 ms，地形后台最长单步为 0.8 / 1.3 ms，影像为 0.3 / 0.3 ms。[计划 ID 对照及相机轨迹](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/flight-staging.json) · [地形逐帧记录](../viewer_verify_output/performance-W2-T-wcugdl4e/measurements.json) · [影像逐帧记录](../viewer_verify_output/performance-W2-I-83kjay10/measurements.json)
+
+试验提交 `813c9e8` 对桌面飞行复用滚轮的 70 ms 选片调度间隔，逐帧提交相机，抵达时立即调度最终精化。调度测试覆盖连续移动仍能到期选片、抵达立即选片以及外部直接设置视图。候选包 `416130c5` 已构建。与上述两轮使用相同图源、V33 输入和测试器，复测途中真正呈现的计划、沿途覆盖、落点收敛及帧间隔。[候选发行包](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-selection-cadence/release.log)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
