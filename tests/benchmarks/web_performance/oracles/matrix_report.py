@@ -36,6 +36,14 @@ def managed_memory(phase):
             'upperBoundBytes': cpu + gpu + FRAMEBUFFER_RESERVE}
 
 
+def verified_source_ceiling(cell, row):
+    terminal = row.get('terminal', {})
+    if (cell[1] == 'T' or cell[2] != 'blue-marble' or not terminal.get('sourceLimited')
+            or terminal.get('tileLimited') or 'source ceiling unverified' in row.get('reasons', [])):
+        return None
+    return row.get('sourceCeilingMs')
+
+
 def summarize(folder):
     spec = json.loads((folder / 'matrix.json').read_text())
     ledger = folder / 'runs.jsonl'
@@ -73,8 +81,11 @@ def summarize(folder):
             for i, motion in enumerate(motions):
                 phase = motion.get('name', 'reverse-' + str(i))
                 rows = [row for trial in trials for row in trial['rows'] if row['name'] == phase]
-                elapsed = [r['fullMs'] if r.get('fullMs') is not None else r.get('sourceCeilingMs') for r in rows]
-                timing = distribution([v for v in elapsed if v is not None])
+                full = [r['fullMs'] for r in rows if r.get('fullMs') is not None]
+                capped = [value for row in rows if row.get('fullMs') is None
+                          for value in [verified_source_ceiling(cell, row)] if value is not None]
+                elapsed = full + capped
+                timing = distribution(elapsed)
                 reasons = Counter(reason for r in rows for reason in r.get('reasons', []))
                 for row in rows:
                     if not row['memory']['verified']:
@@ -103,7 +114,8 @@ def summarize(folder):
                 result['timingsRepeatable'] = result['sampleComplete'] and all(
                     d['count'] == spec['trials'] and d['cv'] is not None and d['cv'] <= .10 for d in required)
                 result['qualified'] = result['timingsRepeatable'] and passed == len(rows)
-                result['sourceCeilingRuns'] = sum(r['status']=='source-limited' for r in rows)
+                result['targetQualityRuns'] = len(full)
+                result['sourceCeilingRuns'] = len(capped)
                 result['qualifiedAtTargetQuality'] = result['qualified'] and result['sourceCeilingRuns']==0
                 results.append(result)
     return {'packages':spec['packages'], 'inputs':spec['inputs'], 'harness':spec['harnessSha256'], 'results':results}
