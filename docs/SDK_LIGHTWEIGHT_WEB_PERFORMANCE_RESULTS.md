@@ -887,6 +887,8 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 在同一 V34 输入、测试器、硬件浏览器、Worker 冷缓存条件下比较两个包。分批 GPU 回收候选 `6bcf2d05` 返京满收敛为 652.8 ms，对照 `d7e0f6e1` 为 1,003.9 ms。最后 588 个片段从送入绘制管线到提交，由约 728 ms 降至 332 ms；候选这一批启动反而晚约 47 ms。抵达巴黎的收敛分别为 767.0、752.7 ms。两包每程各 240 次不同位置提交，参考视图和拓扑一致，无缺失参考像素，资源均回收。此结果为一次同条件对照。达到 1 秒预算的重复性和完整主线程单帧预算均待验收。该修订包通过七项本地 Web 产品用例。[逐航段对照与回收](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-retirement-batches/first-terrain.json) · [七项产品回归](../viewer_verify_output/web-product-iszeg9k3/report.json)
 
+另一组使用相同 V34 输入，记录 WebGL 回收调用及其物理完成回执。对照返京最终批次回收 440 个缓冲区，提交 268 个回收批次，其中 256 个批次仅含一个缓冲区。修订包回收 442 个缓冲区，提交 28 个回收批次，单缓冲批次为零。两轮最终绘制批次耗时分别为 877.3、378.3 ms；计入收敛的无插桩时间沿用上一段。这组结果将代码修订与硬件上实际减少的回收批次数对应起来。[对照物理回执](../viewer_verify_output/flight-gpu-batches-g6evxanw/report.json) · [修订包物理回执](../viewer_verify_output/flight-gpu-batches-s0iskcmp/report.json)
+
 原矩阵的 `mainFrameMs` 来自 `frameClock.tick`，遗漏同一显示周期间由任务调度器独立执行的后台工作。在已有逐任务区间的四轮北京全屏滚轮诊断中，按实际显示帧边界截取从首次可信输入至最后一次画面提交的区间，并合并帧回调、绘制和主线程后台任务的重叠时间。对照包两轮首次拉近的 P95 分别从 2.5、3.8 ms 升至 8.5、9.5 ms，P99 为 13.2、12.6 ms，超过 Worker 的 8 / 12 ms 预算。该计算仍仅覆盖已记录的 SDK 工作。原矩阵的十轮结果可用于比较各已有指标；完整主线程验收须使用能捕获渲染主线程任务的回放，并逐帧核对。[每轮分项和合并值](../viewer_verify_output/wheel-gesture-occupancy-thqun1xg/main-work-per-frame.json) · [旧矩阵停止时的进程核对](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/frame-budget-matrix-retired.json)
 
 在同一北京斜视终点，Direct 和 Worker 分别用普通行与紧凑页完整回放，四次均提交相同 2,097 个片段，取得相同 1,021 个请求标识、保护相同 1,013 个已知片段。紧凑页把 41,281 条普通依赖行降至 2,337 条，另有 38,944 个已驻留标识分 390 页传递。Worker 关闭回执及资源清零均已核对。[四组依赖与拓扑散列](../viewer_verify_output/web-perf-baseline.5zOtpV/packed-resident-requests/dependency-navigation-drained.json)
