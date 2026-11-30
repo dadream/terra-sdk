@@ -101,6 +101,17 @@
 
 地形的单核对照复用了首次近景的 576 个片段和 2,359,296 个三角形。六轮交替测量中，误差度量计算由 104.6–106.3 ms 降至 79.5–81.8 ms，最大相对数值差为 1.86 × 10⁻¹⁶。浏览器候选同时修改了法线长度计算，表中浏览器耗时是两处变更与批处理的合计结果。[逐轮内核结果](../viewer_verify_output/web-perf-baseline.5zOtpV/w1x-geometry-metric-kernel.json)
 
+栅栏后验证候选 `f6f7502d…` 另做了四次无插桩 I 组回放。北京首次近景、返回全球、再次近景三个终点均达到 1.25 px，十二段都在下一个可绘制帧提交了新相机。下表时间单位为 ms，同一格内的三个数按上述终点顺序排列。每种组合仅测一次。
+
+| 执行与缓存 | 首批细节 | 满收敛 | 本轮未通过项 |
+| --- | --- | --- | --- |
+| Worker 冷 | 420 / 169 / 183 | 850 / 367 / 398 | 首次近景、返回全球的输入延迟 P95 为 19.2、19.3 ms。[原始回放](../viewer_verify_output/performance-W1X-I-bx4_1ihb/measurements.json) |
+| Worker 热 | 189 / 175 / 179 | 389 / 356 / 393 | 首次近景输入延迟超限。[原始回放](../viewer_verify_output/performance-W1X-I-xgja0apd/measurements.json) |
+| Direct 冷 | 447 / 175 / 187 | 877 / 389 / 384 | 再次近景输入延迟和后台原子步骤超限。[原始回放](../viewer_verify_output/performance-W1X-I-53_35w36/measurements.json) |
+| Direct 热 | 182 / 160 / 180 | 380 / 358 / 393 | 首次近景后台原子步骤超限。[原始回放](../viewer_verify_output/performance-W1X-I-h6i64hfc/measurements.json) |
+
+跨洲 T 组的 V8 离线回放遇到 43 个未封存的中途请求。随后按实际飞行姿态运行数值引擎，补录 3,127 个真实响应，累计 9,408 项；这些响应覆盖历次跨洲 T、J 失败日志中出现过的全部地址。采集器在继续细化中途姿态时触及地形容量上限并退出，关闭代理后工作站服务的上游连接数为零。V9 以部分姿态封存，清单摘要为 `58599dd3100912f36516924ad7ced183841a2eb361e0d864d9e4c8d8eac1493a`。跨洲耗时只采用离线运行成功并通过参考核对的轮次。[V8 失败回执](../viewer_verify_output/performance-W2-T-fqfysg_r/run.json) · [V9 输入清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-partial-poses-v9.inventory.json)
+
 ### 北京大倾角的真实瓦片绘制
 
 使用相同冻结几何、相机、深度测试与瓦片预算，在 Intel WebGL2 上按像素测量实际可见纹理的需求。CPU 与 GPU 都覆盖 899,149 个像素、2,576 个象限，选择的 252 张瓦片逐张一致。GPU 对 4 个象限选高了一级，均复用了集合里已有的瓦片。两者都定位到唯一超过锚点上限的像素 `(1249, 68)`，GPU 的父片误差为 1.26532 px。[CPU 逐象限参考](../viewer_verify_output/web-perf-baseline.5zOtpV/b2-pixel-demand.json) · [逐像素 GPU 回执](../viewer_verify_output/pixel-feedback-3980_vzt/report.json)
