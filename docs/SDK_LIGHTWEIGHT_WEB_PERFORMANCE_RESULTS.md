@@ -651,9 +651,13 @@ V25 北京—巴黎往返，两个包各经过两轮预热及十轮 Worker 热�
 
 跨洲数值回放中，两包冷启动和首次抵达两地的推进及交换次数一致。热缓存回访巴黎的交换从 56 降到 18 次，返回北京从 55 降到 16 次，均保持地形成员、精度、发布序列及输入集合。上一版返航候选 `a590115` 在完整 V26 离线硬件回放中，巴黎和北京各一次提交目标地形，分别为 592、588 个可见地块，满收敛分别为 203、184 ms。北京有一次 3.0 ms 后台单步。合并依赖扫描后的硬件表现另行测量。[跨洲数值对照](../viewer_verify_output/native-flight-endpoints-s41ka3v8/frontier-checkpoint-summary.json) · [V26 硬件回放](../viewer_verify_output/performance-W2-T-p9pp7a8i/measurements.json)
 
+合并依赖扫描包 `bf02dee3…` 的首轮真实 Worker 冷缓存斜视返回在 172 ms 提交 1,333 个目标地块，188 ms 满收敛。缺失像素为零，后台单步最长 1.4 ms，退出后的 CPU/GPU 受管字节和在途请求均为零。8 秒动作依次绘制了全部 249 个目标航向，实际提交间隔 P95 为 34.5 ms、最长 50.6 ms。轨迹按离散航向更新。逐次相机调用到绘制以及十轮收敛波动仍须复核。[返航时间线](../viewer_verify_output/performance-W3-T-pg_5x761/measurements.json) · [终点独立参考](../viewer_verify_output/performance-W3-T-pg_5x761/reference.json)
+
 ### 北京冷缓存与内核排序
 
 Direct 限时包 `5b80391f…` 在一轮北京冷缓存硬件回放中，首次近景、返回全球、再次近景分别在 1,021、121、194 ms 满收敛。三段输入 P95 为 7.6、6.6、13.2 ms，均赶上下一可绘制帧；最长后台单步为 2.0、2.0、1.9 ms。仅首次近景超出收敛门槛 21 ms。七项独立产品入口回归通过。[冷缓存端到端计时](../viewer_verify_output/performance-W1X-T-9nc9j_48/measurements.json) · [产品回归](../viewer_verify_output/web-product-xhht1hhv/report.json)
+
+在同一批冻结输入上，无时间上限的父包 `42047068…` 单次 Direct 冷缓存三段满收敛为 996、132、180 ms，后台单步为 3.4、2.7、4.2 ms。全屏允许默认滚轮的热缓存单次三段最长后台单步为 5.8、2.6、6.2 ms。限时后另一次热缓存跟踪中三段数值推进均无一次超过 2.5 ms；增加分片也增加了依赖游标读取次数，首次近景由原诊断的 167 次升至 251 次。[父包冷缓存](../viewer_verify_output/performance-W1X-T-s5sbc2wk/measurements.json) · [父包全屏热缓存](../viewer_verify_output/performance-W1X-T-5jqkstpq/measurements.json) · [限时后的真实调用](../viewer_verify_output/direct-terrain-cost-3nmeayek/report.json)
 
 地形细化与依赖排序使用反向 Morton 顺序。候选 `eb90c1d` 直接比较坐标各位，在同一位按 z、y、x 的顺序判断，省去两次逐位展开编码。对 32 个位位置、轴间同位决胜、相等点及随机坐标进行了 1,162,322 次新旧实现比较，顺序全部相同。Native 与 Wasm ABI 输出也与发布基线逐字节一致。候选发行包 `7aba4db9…` 为 351,379 B，JavaScript 相同的原内核包为 `35baad79…`。[坐标比较结果](../viewer_verify_output/web-perf-baseline.5zOtpV/direct-morton-order/order-equivalence.json) · [编译与发行验证](../viewer_verify_output/web-perf-baseline.5zOtpV/direct-morton-order/wasm-build.log)
 
