@@ -318,6 +318,19 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 
 汇总工具现逐项检查终点画质，将配额受限时首次保持稳定的时间排除在目标画质耗时之外。只有 Blue Marble 的有效 L7 上限可以单列，须同时核对实际绘制的层级掩码。十轮分母包含全部有效回放。后续反馈回收候选 `f25af64` 的冷、热缓存各一次结果另行保留，尚未达到相同的重复测量规模。[汇总判定](../tests/benchmarks/web_performance/oracles/matrix_report.py)
 
+## 复用当前图源已上传的纹理
+
+北京斜视反向中，前一影像候选 `ecd77d72…` 的 Direct 热缓存样本在抵达 38 ms 后已提交新地形，但绑定仍全为 L0。155 ms 才开始渐变，321 ms 首次显示已完成渐变的细节。实验提交 `4862ee0` 让首次地形绘制复用同一图源、同一 WebGL 上下文中已上传的纹理。按永久根和地形最大配额预留内存，只将余下配额用于可复用的纹理。新上传细节继续走原有渐变和画质核对。[原候选时间线](../viewer_verify_output/performance-W3-I-wsb4wgzm/measurements.json)
+
+| 影像独立回放，天地图，候选包 `a9c3b52c…` 各一次 | 首次绘制细节 | 满收敛 | 最长后台单步 |
+| --- | ---: | ---: | ---: |
+| Worker，冷缓存 | 54 ms | 701 ms | 2.9 ms |
+| Direct，热缓存 | 55 ms | 952 ms | 3.5 ms |
+
+两次终点均达到 1.25 px，掩码和参考颜色通过。热缓存首次细节已低于 250 ms，而满收敛比前一候选的单次 856 ms 更慢。两组都超过 2.5 ms 后台单步门槛。候选已通过构建和 350 KiB 包体检查，仍在隔离验证。[冷缓存时间线](../viewer_verify_output/performance-W3-I-50yvu9at/measurements.json) · [热缓存时间线](../viewer_verify_output/performance-W3-I-0nlvhlge/measurements.json)
+
+另以硬件 GPU 对两个候选各做一次 Direct 热缓存重绘，在首个已完成渐变的细节画面直接编码每个屏幕像素所采样的层级和图源，核对实际纹理句柄。899,149 个地形像素中，前一候选首批有 70,428 个超过 L0，中心 40 × 40 有 1,587 个；复用候选首批有 871,448 个超过 L0，中心 1,600 个全部更新。两次的覆盖缺口和错误图源像素均为零。这两次 GPU 读回验证画面，耗时另取无插桩回放。[前一候选像素掩码](../viewer_verify_output/first-detail-3swjoipm/report.json) · [复用候选像素掩码](../viewer_verify_output/first-detail-kjt_x6hd/report.json) · [核对方法](../tests/benchmarks/web_performance/oracles/verify_first_detail.py)
+
 ## 跨洲地形的十轮发布包基线
 
 发布包 `fd6f2810…`、W2 地形分项、冻结 V18、Worker 冷缓存。两轮预热后，十次北京→巴黎→北京均通过地形精度、实际覆盖、内存、主线程和收敛时间门槛。在每段 4 s 的飞行中，去程每轮提交 240–241 帧，回程每轮 240 帧。二十段飞行的相邻提交均在两个 60 Hz 周期内，未观察到中间帧回调没有绘制的情况。这一配置可以作为跨洲地形的性能基线。[十轮独立计时、判定与飞行帧间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json)
