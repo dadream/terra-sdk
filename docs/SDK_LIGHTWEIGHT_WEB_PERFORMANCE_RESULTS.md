@@ -254,6 +254,8 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 对 `c0d88905…` 的 I 组单独插桩。首次近景的 72 次纹理上传调用合计 6.1 ms，单次最长 0.2 ms；15 次校验查询合计 37.0 ms，单次最长 12.3 ms，与该阶段记录的最长后台单步一致。60 次零超时 GPU 栅栏探测合计 0.6 ms。后续优先验证查询发生时是否仍有较新的绘制命令在途，并保留真实错误时整批回退的行为。[影像逐调用计时](../viewer_verify_output/performance-W1X-I-9hofzsst/measurements.json)
 
+同一组合包在 V18 冻结输入上的一次跨洲地形回放，北京飞抵巴黎后 836 ms 满收敛，从巴黎返回北京后 618 ms 满收敛。两个落点的视图、地形拓扑和全屏覆盖均与参考一致，最长后台单步分别为 2.4 ms 和 1.1 ms，均未出现超过 50 ms 的长任务。[跨洲地形回放](../viewer_verify_output/performance-W2-T-na3wifiv/measurements.json) · [终点参考](../viewer_verify_output/performance-W2-T-na3wifiv/reference.json)
+
 ### 斜视反向的缓存与执行模式交叉对照
 
 在同一包 `865c4c26…`、V17 影像字节和固定地形上，分别测量 Worker、Direct 的冷、热缓存，各一次。纹理淘汰数是本次测量阶段的增量；影像准备次数从抵达视角开始统计，包括重新取得已缓存的输入。
@@ -270,6 +272,8 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 候选 `f25af64` 将满足反馈附件所需空间的空闲资源分小批排入退役队列，再等待物理回执；每批之间让出主线程。已显示切面和根切面的资源继续由原引用持有。Direct 各一次无插桩回放中，冷缓存首次细节 324 ms、满收敛 612 ms，热缓存首次细节 321 ms、满收敛 856 ms。两次终点误差均为 1.25 px，长后台单步分别为 3.1 和 2.9 ms。冷缓存这次通过画质核对，热缓存仍超过 250 ms 首次细节目标。已有回放的缓存占用量不同，耗时差异还需要配对重复验证。[冷缓存回放](../viewer_verify_output/performance-W3-I-6gqpltrg/measurements.json) · [热缓存回放](../viewer_verify_output/performance-W3-I-wsb4wgzm/measurements.json)
 
 独立 GPU 对照也验证了这一候选的 Direct 冷缓存终点。申请附件时空闲 GPU 字节为 10,267,164，低于需要的 11,627,520，池内有 279 项可回收资源。收到物理回执后，在 2,576 个可见象限中复核到一个需要四张子片的象限；262,144 个图集纹素均匹配，345 个实际改变的像素全部位于采样掩码内。独立计算的最大误差为 1.24930736 px，CPU/GPU 各自峰值加帧缓冲预留的上界为 395,558,029 B，低于 384 MiB。[GPU 像素、内存及回执](../viewer_verify_output/runtime-feedback-8bslhhpy/report.json)
+
+在同一斜视轨迹测实时地形时，两次 V17 回放合计访问了冻结库以外的 19 个不同地形地址。即使最终切面达到精度，这两次计时也已剔除。通过工作站数据代理分别读取这 19 个地址，取得 2 个有效记录及 17 个服务明确返回的 `404 patch_not_found`，共 6,701 B。V19 在 V18 的 15,999 个真实响应上加入这 19 个，保存状态、原始内容和摘要；采集结束时服务运行、上游连接为零。[组合包缺项](../viewer_verify_output/performance-W3-T-v3mo3dbp/run.json) · [发布包缺项](../viewer_verify_output/performance-W3-T-grcg82nq/run.json) · [V19 清单](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-terrain-v19.inventory.json)
 
 ## 放行条件
 
