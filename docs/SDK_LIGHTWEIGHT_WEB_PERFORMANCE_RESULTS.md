@@ -246,6 +246,10 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 一次无插桩北京原生滚轮中，首次近景用 944 ms 满收敛，输入到提交 P95 为 14.9 ms，最长后台单步为 7.3 ms。相对于同源实验基线，停手到发起最后一批地形从 674 ms 缩短到 550 ms，两次都在停手后读了 496 个地形响应，终点均无缺失像素。返回全球、再次近景分别用 139 ms、215 ms；再次近景输入 P95 为 19.1 ms。已启动该包与当前发布包的独立交替十轮，首次近景单轮低于 1 s 尚不足以放行。[一次无插桩回放](../viewer_verify_output/performance-W1X-T-n6c9vgry/measurements.json) · [独立参考](../viewer_verify_output/performance-W1X-T-n6c9vgry/reference.json) · [交替测试配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-input-overlap/matrix.json)
 
+将有序读取与 GPU 栅栏校验合并为仅桌面浏览器使用的方案后，源码 `a70858c`、发行包 `c0d88905…` 在相同输入上分别测了 T、I，各一次，无插桩。T 组首次近景 912 ms 满收敛，63 个原生输入的 P95 为 16.3 ms，最长后台单步为 0.6 ms，本轮首次近景通过全部门槛。返回全球与再次近景分别为 136 ms、205 ms，返回全球的输入 P95 为 21.4 ms。I 组三个终点分别在 303/266/260 ms 出现细节，550/278/274 ms 满收敛；首次近景输入 P95 为 21.1 ms，最长后台单步为 12.5 ms。三处终点均与独立画质参考匹配。同一包的七项产品入口回归全部通过，测试页面已关闭，两个本地夹具服务均以 0 退出。[产品回执](../viewer_verify_output/web-product-kwfl75d8/report.json)
+
+两个分项在同一包上暴露了不同的失败阶段。[T 组回放](../viewer_verify_output/performance-W1X-T-a2k1nsy7/measurements.json) · [I 组回放](../viewer_verify_output/performance-W1X-I-8rccnj3n/measurements.json) · [影像颜色核对](../viewer_verify_output/performance-W1X-I-8rccnj3n/reference.json)
+
 ### 斜视反向的缓存与执行模式交叉对照
 
 在同一包 `865c4c26…`、V17 影像字节和固定地形上，分别测量 Worker、Direct 的冷、热缓存，各一次。纹理淘汰数是本次测量阶段的增量；影像准备次数从抵达视角开始统计，包括重新取得已缓存的输入。
@@ -258,6 +262,8 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 | Direct，热 | 298 ms | 1,191 ms | 266 | 142 |
 
 两个热缓存样本都经过一次完整反向及视角复位，首次细节超过 250 ms，满收敛超过 1 s。Direct 冷缓存终点相机、地形和图源均正确，误差超过 1.25 px，继续归为画质失败。四次回放均无冻结输入缺失。后续比较反馈附件申请时等待物理回收的成本，并单列输入预算、可回收空间和回收超时。在每种执行模式拿到十轮前，保留各自的观察值。[Worker 冷](../viewer_verify_output/performance-W3-I-tlw680o4/measurements.json) · [Worker 热](../viewer_verify_output/performance-W3-I-p5bxxtom/measurements.json) · [Direct 冷](../viewer_verify_output/performance-W3-I-t3ar3y1h/measurements.json) · [Direct 热](../viewer_verify_output/performance-W3-I-5eyrg6f5/measurements.json)
+
+候选 `f25af64` 将满足反馈附件所需空间的空闲资源分小批排入退役队列，再等待物理回执；每批之间让出主线程。已显示切面和根切面的资源继续由原引用持有。Direct 各一次无插桩回放中，冷缓存首次细节 324 ms、满收敛 612 ms，热缓存首次细节 321 ms、满收敛 856 ms。两次终点误差均为 1.25 px，长后台单步分别为 3.1 和 2.9 ms。冷缓存这次通过画质核对，热缓存仍超过 250 ms 首次细节目标。已有回放的缓存占用量不同，耗时差异还需要配对重复验证。[冷缓存回放](../viewer_verify_output/performance-W3-I-6gqpltrg/measurements.json) · [热缓存回放](../viewer_verify_output/performance-W3-I-wsb4wgzm/measurements.json)
 
 ## 放行条件
 
