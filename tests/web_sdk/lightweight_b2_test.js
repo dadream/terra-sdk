@@ -6,9 +6,9 @@ void (async()=>{
   const json=async name=>(await fetch(name)).json()
   const same=(a,b)=>a&&b&&['headingDegrees','rangeMeters','tiltDegrees'].every(k=>Math.abs(a[k]-b[k])<1e-5) &&
     Object.keys(b.target).every(k=>Math.abs(a.target[k]-b.target[k])<1e-4)
-  function auditTiles(scene) {
+  async function auditTiles(scene) {
     const plan=scene.pipeline.displayedCut, spec=plan.spec, visible=window.coverageMask(scene,true)
-    const candidates=new Set(), supported=new Set(), drawn=new Set()
+    const candidates=new Set(), supported=new Set(), drawn=new Set(), visibleKeys=[]
     const adapter=scene.adapter, {quadrantBinding}=window.tileAudit.scene
     const captured=new Map(spec.groundCapture.draws.map(d=>[[d.level,...d.id,d.fragment,d.heightRevision].join('/'),d]))
     let aboveTarget=0, actualMax=0
@@ -25,6 +25,7 @@ void (async()=>{
         const key=[tile.resource.level,tile.resource.row,tile.resource.column].join('/')
         candidates.add(key)
         if(visible.has(i*4+q)) {
+          visibleKeys.push([fragment.level,...fragment.id,fragment.fragment,q].join('/'))
           supported.add(key);drawn.add(draw.bindings[q].texture)
           const error=unit/draw.bindings[q].rect[0]
           actualMax=Math.max(actualMax,error)
@@ -32,8 +33,11 @@ void (async()=>{
         }
       }
     }
-    return {totalMembers:spec.draws.length,visibleQuadrants:visible.size,desiredTiles:candidates.size,
-      visibleDesiredTiles:supported.size,visibleDrawnTiles:drawn.size,aboveTarget,actualMax}
+    const members=spec.draws.filter(d=>d.visible).map(d=>d.positions.split('/').slice(1,6).join('/')).sort().join('\n')
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(members))
+    const topologySha256=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')
+    return {topologySha256,totalMembers:spec.draws.length,visibleQuadrants:visible.size,desiredTiles:candidates.size,
+      visibleDesiredTiles:supported.size,visibleDrawnTiles:drawn.size,aboveTarget,actualMax,visibleKeys}
   }
   try {
     const {config,dataset,options}=await json('case.json'), catalogue=await json('terrain.json')
@@ -81,7 +85,7 @@ void (async()=>{
             await wait(100)
           }while(performance.now()-start<config.acceptanceMs)
           row.phases.push({name,ms:performance.now()-start,stableFromMs:from===null?null:from-start,ready:from!==null&&performance.now()-from>=config.stableMs,
-            tileAudit:window.tileAudit?auditTiles(viewer.runtime.scene):undefined,endpoint:same(state.view,view),scene:state.scene,terrain:state.resources,profile:state.profile})
+            tileAudit:window.tileAudit?await auditTiles(viewer.runtime.scene):undefined,endpoint:same(state.view,view),scene:state.scene,terrain:state.resources,profile:state.profile})
         }
         await settle('initial',config.view)
         for(const leg of window.TerraNavigationAcceptance.legs(config)) {

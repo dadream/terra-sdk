@@ -45,6 +45,19 @@
 | 同一滚轮终点，天地图 | 26 张，纹理 9,087,624 B | 上界 1.213 px，图源与地形锚点均能支持本次目标。可分别优化实际请求、绘制耗时。[核对结果](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-triangles-tianditu-img-c.json) |
 | 北京反向后斜视，天地图 | 367 张，几何与纹理共 174,341,796 B，桌面 GPU 资产池为 176,160,768 B | 仍有 3 个象限受地形锚点深度约束，上界 1.346 px。可单独验证这些象限是否在最终画面写入像素，再决定是否细分局部锚点。[核对结果](../viewer_verify_output/web-perf-baseline.5zOtpV/b2-triangle-reference.json) |
 
+## 离线影像与换源复验
+
+| 操作 | 结果 | 验收差距 |
+| --- | --- | --- |
+| 北京原生滚轮，Blue Marble，I 组冷缓存，一次 | 首次近景 414 ms 达到 L7，返回全球 508 ms 达到目标，再次近景 414 ms 达到 L7。三个终点首批完成渐变的细节分别用 401、494、200 ms | 此轮用于采集颜色参考。首次近景输入到绘制 P95 为 17.4 ms，超过 16.7 ms。[时间线](../viewer_verify_output/performance-W1X-I-50rb1gkd/measurements.json) |
+| 北京飞巴黎再返回，天地图，I 组冷缓存，一次 | 计时前在原配额内准备 61,907,192 B 几何，计时中几何上传为零。巴黎、北京两端达到 1.25 px 分别用 522、492 ms，首批完成渐变的细节分别用 510、480 ms | 巴黎首批细节超过 500 ms。两端相机、拓扑和覆盖匹配，用该轮建立中心及四侧颜色参考，后续轮次独立核对。[时间线](../viewer_verify_output/performance-W2-I-aku8vzg5/measurements.json) · [颜色参考](../viewer_verify_output/web-perf-baseline.5zOtpV/standard/geometry-W2-tianditu-img-c/colors.json) |
+| 同一路线与颜色参考，天地图，`40f7a047…`，I 组冷缓存，一次 | 巴黎、北京首批细节均在 284 ms 内出现，分别用 665、700 ms 满足目标画质。两端各五处颜色与参考一致，丢失覆盖像素均为零 | 两端均通过本轮独立 I 组门槛，冷、热缓存十轮及运行间波动待验。[时间线](../viewer_verify_output/performance-W2-I-rhq88fki/measurements.json) · [逐点颜色与拓扑](../viewer_verify_output/performance-W2-I-rhq88fki/reference.json) |
+| 同一包，北京原生滚轮，Blue Marble，I 组冷缓存，一次 | 首次与再次近景分别用 175、182 ms 出现细节，372、396 ms 达到 L7。全球视角用 477 ms 达到 1.25 px。三个终点均通过覆盖与颜色核对 | 再次近景的后台原子操作最长 2.7 ms，超过 2.5 ms。近景终点按 L7 源上限单列。[时间线](../viewer_verify_output/performance-W1X-I-_mu5krvl/measurements.json) · [核对结果](../viewer_verify_output/performance-W1X-I-_mu5krvl/reference.json) |
+| 同一包、同一滚轮，天地图，I 组冷缓存，一次 | 首次近景、全球、再次近景的首批细节为 415、466、468 ms，达到 1.25 px 分别用 694、479、481 ms。三段输入到提交 P95 为 15.6、14.6、15.8 ms，中心和四侧颜色均匹配 | 全球段通过本轮门槛。首次、再次近景的最长后台原子操作为 14.3、3.0 ms，均超过 2.5 ms。[逐帧记录](../viewer_verify_output/performance-W1X-I-hhud2jta/measurements.json) · [像素核对](../viewer_verify_output/performance-W1X-I-hhud2jta/reference.json) |
+| 切换图源后恢复当前视区 | 修复前，新的根影像已显示，Worker 尝试恢复旧相机的局部网格，导致当前精细切面未提交。`9a82fb2` 先恢复全球根，按当前相机重新计算，只有版本匹配时才复用局部网格。六种运行组合均通过，浏览器、临时用户目录和夹具服务均已清理 | 属于功能回归。连续缩放、跨洲飞行与同画质收敛分别跟踪。[修复前](../viewer_verify_output/performance-functional-gates.pjpMhP/web/lightweight_viewer/report.json) · [复验](../viewer_verify_output/web-perf-baseline.5zOtpV/restore-viewer/report.json) |
+
+北京斜视的 3 个受限象限中，有 2 个在 Direct 和 Worker 的真实深度绘制中写入像素。对同姿态的冻结几何在像素中心重建透视 UV 导数并比较前后遮挡，三个象限分别写入 0、7 和 345 个像素，在各自锚点上限采样时分别有 0、0 和 1 个像素超过 1.25 px。第三个象限最大为 1.2654 px。CPU 参考与 GPU 掩码的总覆盖均为 899,149 像素。这个结果可以定位局部细分和验证边界；当前运行时在整个斜视画面报告的约 2.50 px 仍须改善。[真实可见象限](../viewer_verify_output/web-perf-baseline.5zOtpV/b2-visible-anchors/report.json) · [像素中心核对](../viewer_verify_output/web-perf-baseline.5zOtpV/b2-anchor-pixel-witness.json)
+
 ## 放行条件
 
 当前已确认两图源均能替换根纹理，并复现了精细纹理整批准入失败。保留现有工作站服务作为功能对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)

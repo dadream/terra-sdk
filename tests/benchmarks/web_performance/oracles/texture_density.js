@@ -14,7 +14,7 @@ const {ImageryAdapter} = require('../../../../sdk/js/imagery/terra_imagery_adapt
 const {resolveImageryProfile} = require('../../../../sdk/js/imagery/terra_imagery_profiles')
 const {rgbaBytes} = require('../../../../sdk/js/imagery/texture_bytes')
 
-function reference(directory, phase) {
+function frozenCut(directory, phase) {
   const read = name => fs.readFileSync(path.join(directory, name))
   const receipt = JSON.parse(read('receipt.json'))
   const indexBytes = read('cuts.json'), bytes = read('buffers.bin')
@@ -46,11 +46,17 @@ function reference(directory, phase) {
     tiltRadians:c.tilt, yawRadians:c.yaw}, {width:c.width, height:c.height, fovRadians:c.verticalFov})
   const context = {matrix:snapshot.projectionView, sx:c.width/2, sy:c.height/2}
   const adapter = new ImageryAdapter(resolveImageryProfile(receipt.source,'',receipt.source,'http://127.0.0.1').texture)
+  return {receipt, endpoint, index, cut, array, context, adapter}
+}
+
+function reference(directory, phase) {
+  const {receipt, endpoint, index, cut, array, context, adapter} = frozenCut(directory, phase)
   const tiles = new Set(), resources = new Set(), size = adapter.source.tile_size, target = 1.25
   const id = t => [t.level,t.row,t.column].join('/')
   for(let y=0;y<adapter.source.level_zero_rows;++y) for(let x=0;x<adapter.source.level_zero_columns;++x)
     tiles.add(id({level:0,row:y,column:x}))
   let triangles = 0, visibleMembers = 0, upperPixels = 0, sourceCeilingQuadrants = 0, anchorCeilingQuadrants = 0
+  const anchorLimits = []
   function include(draw) {
     resources.add(draw.positionKey)
     const key=draw.positionKey.split('/').slice(7,-1).join('/')
@@ -86,7 +92,10 @@ function reference(directory, phase) {
       upperPixels=Math.max(upperPixels,error)
       if(error>target) {
         if(level===adapter.source.maximum_level)++sourceCeilingQuadrants
-        else ++anchorCeilingQuadrants
+        else {
+          ++anchorCeilingQuadrants
+          anchorLimits.push({key:[draw.level,...draw.id,draw.fragment,q].join('/'), level, errorPixels:error})
+        }
       }
     })
   }
@@ -94,8 +103,9 @@ function reference(directory, phase) {
   const geometryBytes=[...resources].reduce((sum,key)=>sum+index.entries[key].bytes,0)
   const textureBytes=tiles.size*rgbaBytes(size,size,true)
   return {phase,source:receipt.source,revision:cut.revision,geometrySha256:index.sha256,triangles,visibleMembers,sourceCeilingQuadrants,anchorCeilingQuadrants,
-    tiles:tiles.size,geometryBytes,textureBytes,totalGpuAssetBytes:geometryBytes+textureBytes,upperPixels}
+    tiles:tiles.size,geometryBytes,textureBytes,totalGpuAssetBytes:geometryBytes+textureBytes,upperPixels,anchorLimits,
+    topologySha256:endpoint.topology.sha256}
 }
 
 if(require.main===module)console.log(JSON.stringify(reference(process.argv[2],process.argv[3]),null,2))
-module.exports={reference}
+module.exports={reference, frozenCut}
