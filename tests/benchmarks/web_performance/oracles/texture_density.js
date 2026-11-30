@@ -34,7 +34,7 @@ function frozenCut(directory, phase) {
       near(Math.sin(c.yaw-end.headingDegrees*Math.PI/180),0) && Math.cos(c.yaw-end.headingDegrees*Math.PI/180)>0
   })
   if (!cut) throw Error('Cannot locate the measured mesh revision')
-  const types = {Uint8Array, Uint16Array, Float32Array}
+  const types = {Uint8Array, Uint16Array, Float32Array, Float64Array}
   function array(key) {
     const item = index.entries[key], Type = types[item.type]
     return new Type(bytes.buffer, bytes.byteOffset + item.offset, item.bytes / Type.BYTES_PER_ELEMENT)
