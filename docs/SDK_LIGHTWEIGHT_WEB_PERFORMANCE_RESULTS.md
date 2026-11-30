@@ -871,6 +871,16 @@ GPU 回收修订包 `1697137d…` 通过七项产品用例。同条件带驱逐�
 
 在同一北京斜视地形依赖流上，精确数值键试验的十轮查找中位耗时为 1.153 ms，原字符串键为 10.556 ms；该数字仅衡量整批查找。另一次不透明表面采样器对照按旧、新、新、旧顺序重复绘制，相同的三个画面分别有 968,960 个像素，画面内各次比较差异均为零。第一次实验的单像素差异保留，继续作为合并前复核项。[冻结依赖查找](../viewer_verify_output/web-perf-baseline.5zOtpV/numeric-tracked-patch-keys/lookup-comparison.json) · [重复像素检查](../viewer_verify_output/sampler-repeat-pixels-vee4_3vp/report.json)
 
+### 原地转向期间的细节回退
+
+核对合并包的首轮正式北京斜视轨迹。Blue Marble Direct 热缓存提交了全部 249 个请求航向。途中 479 次绘制中有 247 次使用全部 16 个根片段和 L0 纹理，根方案与其他方案之间相邻帧切换 460 次。天地图 Worker 冷缓存的 479 次绘制中相应为 245 次根方案、456 次切换。独立地形 Direct 热缓存则有 470/477 次根方案。这里按提交给渲染器的方案统计，屏幕上有多少像素保留细节另做逐像素复核。[七个正式组合的逐帧方案统计](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/oblique-first-trial-plans.json)
+
+在已显示的片段仅覆盖上一个视区时，合并包遇到航向变化就回退到根方案。试验提交 `93e04ea` 对相同注视点、距离和俯仰的原地转向保留可重投影的片段，使用新视锥裁剪，并在其下绘制永久根网格。帧管线回归覆盖原地转向、沿轴拉近、跨位置回退和资源回收。试验包 `203d22d1` 已构建，沿途真实覆盖、可见纹理层级、单帧成本及抵达后画质按同一条轨迹复核。[构建记录](../viewer_verify_output/web-perf-baseline.5zOtpV/orbit-projected-detail/release.log)
+
+在空白 WebGL 页上复用全屏被动监听、2 ms 起始相位、60 Hz 原生滚轮和相同浏览器。三个阶段共 185 个可信事件，13 个起步或反向事件中有 6 个在到达窗口前超出 16.67 ms，持续滚动 172 个均按时到达；端到端 P95 分别为 6.7、6.2、6.7 ms，错过下一可绘制帧为零。SDK 的四轮固定相位对照中，两个未通过首次拉近的短预算样本各有三个已超时送达的事件，均另有一个送达时尚在时限内的事件超时。两轮该事件的窗口延迟、等候绘制和绘制时间分别为 5.9 / 0.4 / 12.2 ms 及 16.4 / 0.6 / 3.2 ms。[空白页端到端记录](../viewer_verify_output/wheel-burst-control-f38ns28r/end-to-end.json) · [SDK 逐事件剩余时间](../viewer_verify_output/wheel-gesture-occupancy-thqun1xg/sdk-deadline-slack.json)
+
+精确数值查找键在同条件斜视热缓存堆采样中，将依赖扫描处累计分配从 261.1 MiB 降到 54.4 MiB，全程估算从 1,101.8 MiB 降到 967.0 MiB；带采样的最长单步仍为 6.1 ms。该包通过七项产品用例。另一试验包 `da98b6d4` 的已驻留依赖走紧凑数值页，也通过七项产品用例；无插桩回放 70.5 ms 满收敛，249 个航向全部按下一可绘制帧提交，响应 P95 为 15.9 ms，但最长单步 15.7 ms。两种改动仍需按后台门槛验证。[数值键分配对照](../viewer_verify_output/web-perf-baseline.5zOtpV/numeric-tracked-patch-keys/paired-allocations.json) · [数值键产品回归](../viewer_verify_output/web-product-_ljfjdb0/report.json) · [紧凑页无插桩回放](../viewer_verify_output/performance-W3-T-b_4szeb4/measurements.json) · [紧凑页产品回归](../viewer_verify_output/web-product-vvs7_xgw/report.json)
+
 ## 放行条件
 
 工作站已验证两种图源均能在北京滚轮和跨洲飞行后提供当前视区的细节。保留每次实际部署包的摘要、截图和复核结果作对照。在经过校验的冻结轨迹上，两项分组分别达到 1.0 s 后，再对默认联合路线验收 1.5 s、首个可绘制帧响应、冷/热缓存及连续 250 ms 稳定画质。北京滚轮、跨洲飞行和斜视反向各自保存所有失败轮次；任何新增资源、绘制、关闭异常均标入原始结果。[运行与复现](../tests/benchmarks/web_performance/README.md)
