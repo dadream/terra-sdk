@@ -232,6 +232,8 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 在组合包 `c0d88905…` 的冷缓存影像回放中，进一步固定滚轮事件的起始相位。相对浏览器 60 Hz 帧时钟延后 2 ms 开始，185 个事件全部落在帧周期的第一四分位，三个阶段输入到提交 P95 为 21.9/18.4/22.9 ms；改在 10 ms 开始，184 个落在第三四分位，P95 为 13.5/10.0/11.6 ms。三段位移、终点画质与所用发行包相同，两轮均无错过下一可绘制帧。前一轮 184 个事件超过一帧时间，后一轮为 1 个。相位控制仅用于诊断；标准十轮保留原始输入方式和全部运行结果。[相位对照与实际落点](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-controlled-phase-comparison.json)
 
+在同样的两个相位，空白 WebGL 页只接收原生滚轮并在下一帧清屏。2 ms 起始相位的三段 P95 均为 17.6 ms，185 个事件中有 126 个超过 16.7 ms；10 ms 起始相位三段为 9.6/9.7/9.7 ms，无一超时。两个相位均无错过下一帧。2 ms 对照中的事件从发出到空白页监听器入口的 P95 已有 17.5–17.6 ms。因此下一步将浏览器派发和 SDK 收到输入后绘制的开销分别归因，端到端验收仍保留原门槛。每种相位各一次，采用专用 X11 显示和硬件 Chromium。首次调用误带地形参考参数，浏览器退出后参考后处理报错，两次均未计入；移除该参数重跑成功。[空白页相位对照](../viewer_verify_output/web-perf-baseline.5zOtpV/wheel-controlled-blank-phases.json) · [2 ms 真实事件](../viewer_verify_output/performance-W1X-C-2h44xq0c/measurements.json) · [10 ms 真实事件](../viewer_verify_output/performance-W1X-C-iv8x1hfc/measurements.json)
+
 ## 北京滚轮地形的十轮发布包基线
 
 在本机发布包 `fd6f2810…` 上，用同一批 V7 冻结地形数据、硬件 WebGL2、Worker 和原生滚轮测量。每轮从冷缓存开始，按首次北京近景、返回全球、再次北京近景运行，先做两轮预热，再统计十轮。表中 P95 为十个对应阶段收敛时间的 P95，通过轮数同时要求画质、输入、主线程、内存和时限达标。[原始记录](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-geometry-frontier-release/runs.jsonl)
