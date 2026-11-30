@@ -554,6 +554,8 @@ V23 地形 Worker 冷缓存两包均已完成两轮预热加十轮测量。发�
 | `a9c3b52c…` | 57 ms | 846 ms | 3.8 ms | 2/10 |
 | `8379219c…` | 58 ms | 728 ms | 4.4 ms | 3/10 |
 
+Direct 热缓存的独立十轮对照也已完成。`8379219c…` 九轮达到目标画质，一轮停在 1.265625 px；达到画质的九轮满收敛 P95 为 838 ms。投影优化包 `fe9157fd…` 十轮都达到目标画质，满收敛 P95 为 825 ms、变异系数 13.6%。两包均有五轮通过所有单轮门槛，投影优化包的五个失败样本均超出后台单步预算。[Direct 热缓存十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-projection-direct-warm-paired-v17.json) · [未达到画质的样本](../viewer_verify_output/performance-W3-I-gyy5i4yo/measurements.json)
+
 斜视地形直接返回候选 `5abf3406…` 的第二次无插桩回放也直接提交了 1,333 块目标地形，绕过中间粗地形。首次提交在终点后 256 ms，满收敛 272 ms，最长后台单步 2.3 ms，当轮各项通过。首轮同一路线为 89 / 104 ms，两轮尚不足以证明波动已经解决。[第二轮](../viewer_verify_output/performance-W3-T-outsn71j/measurements.json) · [参考拓扑和覆盖](../viewer_verify_output/performance-W3-T-outsn71j/reference.json)
 
 斜视影像硬件分段计时中，返回后第一批与第二批反馈绘制之间有 168 ms 空档，期间页面仍提交了五帧。各反馈绘制及读回命令所在分段的 GPU 计时合计约 9.3 ms。候选 `c1ffbca9…` 的一次无插桩 Worker 冷缓存回放 49 ms 出细节、453 ms 满收敛；参考颜色完全一致、缺失像素为零，受管内存上界 395,463,586 B，销毁后 CPU/GPU 和请求计数归零。该轮未记录测量缓存命中，最长后台单步 2.7 ms。另在合并候选中跟踪同一实现的缓存生命周期，并对可见反馈绘制的调度做独立对照。[GPU 分段](../viewer_verify_output/oblique-feedback-sections-o4bl8838/report.json) · [无插桩计时](../viewer_verify_output/performance-W3-I-5mof35ac/measurements.json) · [终点参考](../viewer_verify_output/performance-W3-I-5mof35ac/reference.json)
@@ -577,6 +579,8 @@ V23 地形 Worker 冷缓存两包均已完成两轮预热加十轮测量。发�
 进一步跟踪同包斜视影像缓存，在起点成功写入 176,208 B。约 299 ms 后，首批纹理加载使输入池占用达到 15,784,723 / 16,777,216 B；回收器删除该条目。回到原航向时输入池已降至约 3.0 MB，此时仍需重测。候选 `a7eaad6` 优先回收其他空闲输入，预算或条目数要求时仍可回收最近测量。已验证独占、替换失败、条目及字节压力、换源和销毁，包 `b11f9894…` 进入硬件复核。另用独立参考核对前一测量候选的 2,576 个可见象限和图集 262,144 个纹素，实测最大误差为 1.249307 px。[写入、驱逐和再次读取](../viewer_verify_output/oblique-cache-lifetime-xtyxt_np/report.json) · [独立逐像素参考](../viewer_verify_output/runtime-feedback-dgu6iokz/report.json)
 
 在保留原驱逐策略的 `c1ffbca9…` 上，Direct 热缓存回放的命中计数从重置结束时的 1 增至正式终点的 2。该轮 39 ms 出细节、534 ms 满收敛，后台单步 2.9 ms。合并包的跨洲影像另加任务来源跟踪，巴黎和北京最长后台单步为 2.5 / 1.6 ms，该诊断轮未复现巴黎先前的 2.8 ms。[Direct 热缓存时间线](../viewer_verify_output/performance-W3-I-cxz3hzmb/measurements.json) · [跨洲任务跟踪](../viewer_verify_output/flight-imagery-cost-fjf95cna/report.json)
+
+驱逐修正包 `b11f9894…` 在第一次 Worker 冷缓存回放中，返回终点的测量缓存命中计数已由 0 增至 1。首批细节 40.5 ms，满收敛 402.6 ms，中心及边缘参考颜色差为零，受管内存上界 395,636,833 B，销毁后 CPU/GPU 和请求计数均为零。最长后台单步 7.1 ms，未达 2.5 ms；这次回放已证实缓存能跨越首批纹理压力，单轮计时仍不足以归因耗时改善。[无插桩冷缓存回放](../viewer_verify_output/performance-W3-I-be87clsu/measurements.json) · [像素及拓扑](../viewer_verify_output/performance-W3-I-be87clsu/reference.json)
 
 候选 `5547709` 在一次地形绘制方案内复用相同纹理的采样矩形。北京三个滚轮终点和斜视终点各跑七种选片、配额和缺片条件，28 组绘制内容及顺序摘要均与父版本相同。北京首次近景最终方案的独立绑定对象从 4,608 减到 2,046，斜视从 10,664 减到 6,435。两组的浏览器后台耗时另测。[北京 21 组对照](../viewer_verify_output/web-perf-baseline.5zOtpV/pooled-bindings-wheel.json) · [斜视 7 组对照](../viewer_verify_output/web-perf-baseline.5zOtpV/pooled-bindings-oblique.json)
 
