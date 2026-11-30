@@ -18,6 +18,24 @@ def distribution(values):
     return result
 
 
+# Fixed desktop profile used by this milestone. Resource peaks include the
+# Wasm arena and pipeline workspaces. Summing the two independently recorded
+# high-water marks gives a conservative upper bound even at different times.
+MIB = 1024 ** 2
+CPU_LIMIT, GPU_LIMIT, FRAMEBUFFER_RESERVE = 184*MIB, 168*MIB, 32*MIB
+
+
+def managed_memory(phase):
+    resources = phase.get('diagnostics', {}).get('resources', {})
+    cpu, gpu = resources.get('peakCpuBytes'), resources.get('peakGpuBytes')
+    if (type(cpu) is not int or type(gpu) is not int or cpu <= 0 or gpu <= 0):
+        return {'verified': False, 'upperBoundBytes': None}
+    return {'verified': (phase.get('memoryBudget') == CPU_LIMIT + GPU_LIMIT + FRAMEBUFFER_RESERVE
+                         and cpu <= CPU_LIMIT and gpu <= GPU_LIMIT),
+            'cpuPeakBytes': cpu, 'gpuPeakBytes': gpu, 'framebufferReservedBytes': FRAMEBUFFER_RESERVE,
+            'upperBoundBytes': cpu + gpu + FRAMEBUFFER_RESERVE}
+
+
 def summarize(folder):
     spec = json.loads((folder / 'matrix.json').read_text())
     ledger = folder / 'runs.jsonl'
@@ -35,6 +53,10 @@ def summarize(folder):
                 or trial['warmup'] != (index < 0) or run['release'] != spec['packages'][variant]
                 or run['inputs'] != spec['inputs'] or run['harness'] != spec['harnessSha256']):
             raise ValueError('Conflicting matrix trial ' + str(key))
+        raw = json.loads((Path(trial['directory'])/'measurements.json').read_text())
+        memory = {p['name']: managed_memory(p) for p in raw['phases']}
+        for row in run['rows']:
+            row['memory'] = memory.get('measure-' + row['name'], {'verified': False, 'upperBoundBytes': None})
         admitted[key] = run
 
     results = []
@@ -54,10 +76,15 @@ def summarize(folder):
                 elapsed = [r['fullMs'] if r.get('fullMs') is not None else r.get('sourceCeilingMs') for r in rows]
                 timing = distribution([v for v in elapsed if v is not None])
                 reasons = Counter(reason for r in rows for reason in r.get('reasons', []))
-                passed = sum(r['status'] in ('timing-passed', 'source-limited') for r in rows)
+                for row in rows:
+                    if not row['memory']['verified']:
+                        reasons['managed memory peak'] += 1
+                passed = sum(r['status'] in ('timing-passed', 'source-limited') and r['memory']['verified'] for r in rows)
+                memory_bounds = [r['memory']['upperBoundBytes'] for r in rows if r['memory']['upperBoundBytes'] is not None]
                 result = {'cell':cell, 'variant':variant, 'phase':phase, 'conditioningRuns':warmups,
                           'measuredRuns':len(trials), 'invalidAttempts':invalid, 'targetRuns':spec['trials'],
-                          'passingRuns':passed, 'reasons':dict(reasons), 'terminalMs':timing}
+                          'passingRuns':passed, 'reasons':dict(reasons), 'terminalMs':timing,
+                          'maxManagedUpperBoundBytes':max(memory_bounds, default=None)}
                 if cell[1] in ('I', 'J'):
                     result['firstDetailMs'] = distribution([r['firstDetailedFrameMs'] for r in rows
                                                            if r.get('firstDetailedFrameMs') is not None])
