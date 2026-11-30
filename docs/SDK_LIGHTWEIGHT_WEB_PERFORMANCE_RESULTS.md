@@ -6,6 +6,7 @@
 
 ## 当前判断
 
+- **12 月 1 日计时条件修正。** 此前的滚轮与跨洲回放会丢弃 SDK 请求的后台任务优先级。这些记录保留为默认调度对照。24 个滚轮和跨洲组合已切换到保留优先级的探针。斜视首次提前绘制实验有 5 个航向未提交，修订包正在验证。[调度、航向及跨洲输入补录](#调度探针与斜视提前提交复核)
 - **统一候选首轮。** 两种图源的北京滚轮产品用例均通过。天地图独立影像 Worker 冷缓存从北京飞抵巴黎后 583 ms 满收敛，返回北京后 571 ms 满收敛。北京独立地形 Direct 冷缓存两次预热中，各有一段原生输入超过一帧时限。斜视 12 个分项已切换到逐次核对相机调用的测试器。[端点和输入数据](#跨洲首轮与斜视相机提交) · [斜视组合迁移记录](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-heading-matrix-migration.json)
 - **12 月 1 日复核。** 36 个独立组合中，地形 6/12、影像 4/24 已在至少一个包上取得两轮预热及十轮记录。跨洲地形 Worker 冷缓存有完整达标记录。四个影像组合使用旧夹具，当时只检查了几何上传；新夹具同时检查 CPU 准备。高程候选首轮硬件斜视测试 87.3 ms 满收敛，已通过七项产品回归。统一候选正在做分项验收。[组合清单](../viewer_verify_output/web-perf-baseline.5zOtpV/isolated-coverage-20261201.json) · [硬件结果及统一候选](#冻结根地形与统一候选)
 - **同一合并包的六项首次复测已完成。** 天地图 Worker 冷缓存，三条路线各自分开运行地形和影像，12 个终点均在 1 s 内达到目标画质，8 个同时通过其余单轮门槛。合并包 `fec21146…` 已通过七项产品回归，仍处于候选阶段。[六项实测](#合并包六项首次复测) · [产品回执](../viewer_verify_output/web-product-1bvugizh/report.json)
@@ -738,6 +739,16 @@ Blue Marble 斜视影像 Direct 热缓存的带采样回放中，几何 GPU 上�
 GPU 准入实验包 `e55ce01e…` 通过七项浏览器产品回归，测试夹具关闭且七个浏览器正常退出。该包完成首轮 Blue Marble 斜视 Direct 热缓存硬件回放。首次细节 40.8 ms，296.6 ms 达到图源上限，最长后台单步 2.1 ms，参考颜色匹配。统一包相同条件的首轮是 55.7、286.1 和 1.3 ms。首次细节提前，但两轮的源上限时间和单步耗时没有同步改善，端到端收益还须交替复测。[七项入口与退出回执](../viewer_verify_output/web-product-d9pfjzkc/report.json) · [实验的时序和资源清理](../viewer_verify_output/performance-W3-I-i72ecl3x/measurements.json) · [画面核对](../viewer_verify_output/performance-W3-I-i72ecl3x/reference.json)
 
 斜视轨迹用公开相机 API 更新航向。对两份已有硬件记录逐次拆分，249 次调用均在当前或下一可绘制帧提交，但调用至绘制开始的 P95 分别为 17.1 和 18.1 ms，绘制本身均为 0.3 ms，调用到提交分别为 17.3 和 18.3 ms。新版工具 `6f3ba2c` 记录调用前成功提交的帧数，用记录顺序处理浏览器时钟相同的相邻操作。缺少调用凭据的历史矩阵仍可报告画质和收敛，并会标明一帧响应缺测。桌面实验 `1b16eb2` 将同一批外部相机设置合并，在下一次帧回调前最多提前提交一次；有待处理的输入或动画时保留原帧顺序。已验证合并、暂停、销毁和无重复绘制。实验包 `50745245…` 进入同输入硬件对照。北京滚轮的验收继续以原生可信事件为起点。[逐航向延迟分解](../viewer_verify_output/web-perf-baseline.5zOtpV/heading-call-draw-breakdown.json) · [历史矩阵缺测复核](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-legacy-heading-evidence-audit.json) · [相机方案对照条件](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-external-camera-oblique-worker-cold/matrix.json)
+
+### 调度探针与斜视提前提交复核
+
+SDK 在滚轮手势和公开飞行动画期间会将后台续作设为 `background`。旧测试探针记录零延时任务的等待时间时仅向原计时器转发回调及延时。用统一候选的真实 TaskRunner 和浏览器适配器对照，八次投递里有四次应为后台优先级；不加探针和修正后的探针均正确转发了四次，旧探针转发了零次。测试提交 `78864a9` 保留定时器句柄、接收对象、参数和回调，并在逐阶段结果中按请求优先级报告等待时间。此前披露的北京和跨洲收敛时间、画面及输入超时均保留，优先级调整对性能的作用以新探针实测为准。[适配器调用对照](../viewer_verify_output/web-perf-baseline.5zOtpV/timer-priority-host-arguments.json) · [相同条件的矩阵切换](../viewer_verify_output/web-perf-baseline.5zOtpV/priority-trace-matrix-migration.json)
+
+Blue Marble 斜视 Direct 热缓存各一次，统一包 `d96fa475…` 实际提交 249/249 个航向，调用到提交 P95 为 5.9 ms，最长后台单步 7.7 ms。提前绘制包 `50745245…` 提交 244/249 个航向，所提交航向的 P95 为 4.9 ms，轨迹完整性失败。未采到的航向为 3、7、12、20、37。其前一次相机调用分别在同一个 rAF 内紧接已有绘制，距前次提交仅 0.0–0.1 ms，前次绘制耗时 4.8–10.1 ms。两包终点参考均匹配，提前绘制包的七项产品用例全部通过。地形 Worker 冷缓存上，统一包完整显示了 249 个航向，P95 为 17.4 ms，收敛为 68.7 ms。修订 `5352199` 读取画布所属文档的显示时间，若当前显示机会已提交过画面，保留正常的下一帧回调。发行包 `6bb8c120…` 已通过构建和体积检查，硬件回放与产品回归另计。[三份实测与漏采前的逐帧时间](../viewer_verify_output/web-perf-baseline.5zOtpV/external-camera-oblique-first-comparison.json) · [未加显示帧约束时的产品用例](../viewer_verify_output/web-product-vwju30er/report.json) · [修订包](../viewer_verify_output/web-perf-baseline.5zOtpV/camera-preview-display-time/release.log)
+
+对 GPU 准入检查单独计数，统一包斜视测量段检查 483 个计划、18,928 个目标条目，合计 72,738 步、133.5 ms。预算统计复用包 `e55ce01e…` 检查 480 个计划、17,530 个目标条目，合计 1,206 步、7.6 ms。两次回放的实际计划数量略有差异，单项累计耗时降低约 94%。两次仍各有其他后台单步超限。[统一包计数](../viewer_verify_output/surface-budget-audit-9tox048c/report.json) · [统计复用包计数](../viewer_verify_output/surface-budget-audit-arwga475/report.json)
+
+跨洲地形 Direct 热缓存用 V31 回放统一候选时，另有 7 个不同的地块地址未录入，该轮排除。V32 对照数据清单后补采 357 个响应，其中这 7 项均是上游明确返回的缺片。输入库现有 19,069 项，采集进程已退出，服务正常，上游连接清零。跨洲地形与影像两组已使用同一份 V32 输入。[V31 失败回执](../viewer_verify_output/performance-W2-T-n88xa380/run.json) · [V32 补录](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v32-acquisition.json) · [组间条件与清理](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-priority-v32-migration.json)
 
 ## 放行条件
 
