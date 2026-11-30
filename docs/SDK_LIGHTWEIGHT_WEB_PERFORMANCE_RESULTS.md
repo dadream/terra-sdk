@@ -208,7 +208,7 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 
 同一候选的 T 组另跑一次逐调用插桩。首次北京近景阶段有 184 批上传，合计 91.7 ms，其中 184 次同步 GL 错误查询占 84.2 ms，最长单次 12.1 ms。653 次 `bufferData` 合计 2.6 ms，单次最长 0.1 ms。上传等待同时影响 T、I 两组。下一次 T 实验优先检验几何缓冲上传的验证时机，保留失败回退和新切面上屏前的正确性检查。[地形上传调用分解](../viewer_verify_output/performance-W1X-T-yjs_peu2/measurements.json)
 
-把滚轮停止时保留视区任务与纹理上传栅栏验证组合后，包 `c85f6555…` 的一次无插桩 Worker 冷缓存 I 组，首次近景 332 ms 出现细节，763 ms 满收敛，最长后台原子步 1.9 ms，输入到提交 P95 为 15.2 ms。该终点首次在此组合中同时满足时间、质量和单帧要求。返回全球用 255 ms 满收敛，也通过本轮门槛。再次近景用 287 ms 满收敛，虽然没有错过下一可绘制帧，输入到提交 P95 达到 22.1 ms，仍超限。该段事件产生到浏览器派发 P95 为 18.6 ms，派发到 SDK 提交 P95 为 4.6 ms。三个终点的五处颜色和覆盖均与参考匹配。[组合候选时序](../viewer_verify_output/performance-W1X-I-fez3k1h_/measurements.json) · [独立参考](../viewer_verify_output/performance-W1X-I-fez3k1h_/reference.json)
+把滚轮停止时保留视区任务与纹理上传栅栏验证组合后，包 `c85f6555…` 的一次无插桩 Worker 冷缓存 I 组，首次近景 332 ms 出现细节，763 ms 满收敛，最长后台原子步 1.9 ms，输入到提交 P95 为 15.2 ms。该终点达到了单次收敛、画质与输入要求。返回全球用 255 ms 满收敛。该包的纹理错误查询在栅栏 Promise 回调中执行，未进入后台单步计时；1.9 ms 仅是已计时任务的最大值，这两处终点的完整原子耗时仍待核验。再次近景用 287 ms 满收敛，虽然没有错过下一可绘制帧，输入到提交 P95 达到 22.1 ms，仍超限。该段事件产生到浏览器派发 P95 为 18.6 ms，派发到 SDK 提交 P95 为 4.6 ms。三个终点的五处颜色和覆盖均与参考匹配。[组合候选时序](../viewer_verify_output/performance-W1X-I-fez3k1h_/measurements.json) · [独立参考](../viewer_verify_output/performance-W1X-I-fez3k1h_/reference.json)
 
 同一工作站的空白 WebGL 对照页在三个阶段分别收到 63、59、63 个可信滚轮事件，监听器立即提交一次清屏。事件产生到提交的 P95 分别为 2.7、2.8、2.7 ms，监听器内的 P95 不超过 0.2 ms。这说明该设备的输入路径可以达到一帧，SDK 工作负载下的派发延迟仍须计入端到端门槛。对照与 SDK 分轮串行运行。[原生输入对照页](../viewer_verify_output/performance-W1X-C-fi0_mw0v/measurements.json)
 
@@ -251,6 +251,8 @@ I 组首次近景的输入到提交 P95 为 17.9 ms，最长原子操作为 13.1
 将有序读取与 GPU 栅栏校验合并为仅桌面浏览器使用的方案后，源码 `a70858c`、发行包 `c0d88905…` 在相同输入上分别测了 T、I，各一次，无插桩。T 组首次近景 912 ms 满收敛，63 个原生输入的 P95 为 16.3 ms，最长后台单步为 0.6 ms，本轮首次近景通过全部门槛。返回全球与再次近景分别为 136 ms、205 ms，返回全球的输入 P95 为 21.4 ms。I 组三个终点分别在 303/266/260 ms 出现细节，550/278/274 ms 满收敛；首次近景输入 P95 为 21.1 ms，最长后台单步为 12.5 ms。三处终点均与独立画质参考匹配。同一包的七项产品入口回归全部通过，测试页面已关闭，两个本地夹具服务均以 0 退出。[产品回执](../viewer_verify_output/web-product-kwfl75d8/report.json)
 
 两个分项在同一包上暴露了不同的失败阶段。[T 组回放](../viewer_verify_output/performance-W1X-T-a2k1nsy7/measurements.json) · [I 组回放](../viewer_verify_output/performance-W1X-I-8rccnj3n/measurements.json) · [影像颜色核对](../viewer_verify_output/performance-W1X-I-8rccnj3n/reference.json)
+
+对 `c0d88905…` 的 I 组单独插桩。首次近景的 72 次纹理上传调用合计 6.1 ms，单次最长 0.2 ms；15 次校验查询合计 37.0 ms，单次最长 12.3 ms，与该阶段记录的最长后台单步一致。60 次零超时 GPU 栅栏探测合计 0.6 ms。后续优先验证查询发生时是否仍有较新的绘制命令在途，并保留真实错误时整批回退的行为。[影像逐调用计时](../viewer_verify_output/performance-W1X-I-9hofzsst/measurements.json)
 
 ### 斜视反向的缓存与执行模式交叉对照
 
