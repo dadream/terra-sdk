@@ -6,7 +6,8 @@
 
 ## 当前判断
 
-- **12 月 1 日 03:18 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。该包的 36 个独立组合均已有交替对照配置，11 个组合取得首轮预热数据，其余 25 个等待首次预热，正式十轮验收通过 0/36。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
+- **12 月 1 日 03:45 工作站进度。** 本机 18766 继续提供已修复纹理更新的功能基线 `fd6f2810`。合并候选 `d7e0f6e1` 已通过七项 Web 产品用例，包含北京滚轮两种图源。该包的 36 个独立组合均已有交替对照配置，11 个组合进入预热，其余 25 个等待首次预热，正式十轮验收通过 0/36。地形和影像分项通过后再启动联合性能验收。[产品回归](../viewer_verify_output/web-product-nlh6lnax/report.json) · [同包分项验收明细](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/isolated-qualification.json)
+- **斜视影像仍有后台慢步。** 布局复用包 `5940dec7` 在 Blue Marble、Direct、热缓存下，首次专项回放的最长后台单步为 1.3 ms；交替对照的首次预热升至 8.7 ms，超过 2.5 ms 门槛。该预热提交了全部 249 次航向，均赶上下一可绘制帧，响应 P95 为 0.7 ms，38.1 ms 首见细节，263.1 ms 达到 L7 图源上限。元数据解码包 `35c31872` 也已通过七项产品回归，地形冷缓存回放的最长后台单步仍有 4.7 ms。[影像专项回放](../viewer_verify_output/web-perf-baseline.5zOtpV/surface-layout-reuse/first-hardware.json) · [影像交替预热](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-layout-blue-oblique-direct-warm/runs.jsonl) · [地形冷缓存回放](../viewer_verify_output/performance-W3-T-k_ccrzic/measurements.json) · [解码包产品回归](../viewer_verify_output/web-product-e1sjffj1/report.json)
 - **斜视地形的缓存驱逐已在真实硬件上消除一次。** Direct 冷缓存修订包满收敛 103.9 ms，统一对照包三轮为 1,001.5–1,041.3 ms。修订包另一次带计数回放也没有驱逐。含相机调度的合并包已构建，正式稳定性仍待十轮对照。[分项结果与合并包](#斜视地形缓存修正与统一发行包)
 - **跨洲和斜视影像要按正确可见范围复测。** 已查实部分冻结网格只覆盖录制视角，旧夹具在相机转向后仍把它们当作完整地形提交。已有十轮记录的四个影像组合中，跨洲和斜视三个受此问题影响。北京滚轮的冻结网格没有被裁剪。地形单测直接运行真实选片。四个受影响的旧影像矩阵已停止并保留账本。[范围和地形驱逐实测](#冻结影像视域与转向中的地形驱逐)
 - **12 月 1 日计时条件修正。** 此前的滚轮与跨洲回放会丢弃 SDK 请求的后台任务优先级。这些记录保留为默认调度对照。24 个滚轮和跨洲组合已切换到保留优先级的探针。斜视首次提前绘制实验有 5 个航向未提交，修订包正在验证。[调度、航向及跨洲输入补录](#调度探针与斜视提前提交复核)
