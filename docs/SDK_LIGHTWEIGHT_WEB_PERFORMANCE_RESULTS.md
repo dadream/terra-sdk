@@ -11,7 +11,7 @@
 - **跨洲飞行有一项可冻结的基线。** 发布包在 Worker 冷缓存下连续十轮北京→巴黎→北京，地形两个落点均 10/10 通过，满收敛 P95 为 982/685 ms。斜视影像候选最新一次 Worker 冷缓存到达后 39 ms 出细节、484 ms 满收敛；Direct 热缓存 40/569 ms，最长后台单步 2.8 ms，仍高出预算 0.3 ms。[跨洲十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-terrain-worker-cold-paired-v18.json) · [影像冷缓存](../viewer_verify_output/performance-W3-I-z6xmvkqb/measurements.json) · [影像热缓存](../viewer_verify_output/performance-W3-I-7ytppzr9/measurements.json)
 - **联合性能暂缓放行。** 天地图斜视反向的十轮冷缓存影像回放中，发布包达到 1.25 px 为 0/10，早期反馈候选为 6/10，两包综合通过均为 0/10。另一个组合包单次飞行到达巴黎、北京后，地形用 836/618 ms、影像用 607/555 ms 满收敛。继续验收各路线的分项稳定性和 16.7 ms 输入门槛。[斜视十轮](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-paired-v17.json) · [跨洲两组绘制间隔](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-combined-standalone-intervals.json)
 
-当前北京滚轮地形组合候选 `c0d88905…` 已完成三轮有效 Worker 冷缓存回放。首次近景分别为 870、911、904 ms，三轮同时满足画质、收敛和交互门槛。同轮全球回程有一轮输入到提交 P95 为 19.2 ms，未达到 16.7 ms；二次近景三轮均通过。实测规模仍低于每格十轮。[前三轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
+北京滚轮地形组合候选 `c0d88905…` 的前四轮有效 Worker 冷缓存回放，首次近景分别为 870、911、904、928 ms，四轮均达到画质与收敛要求。第四轮后台单步 6.5 ms，综合通过为 3/4。全球回程有一轮输入到提交 P95 为 19.2 ms，二次近景四轮均通过。实测规模仍低于每格十轮。[逐轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-wheel-combined-v7/runs.jsonl)
 
 ## 已部署版本的真实图源复验
 
@@ -343,6 +343,8 @@ V23 用当前发布包的 Wasm 数值核心按实际相机函数逐一访问 W3 
 同一包 `8379219c…` 又完成了跨路线的天地图 Worker 冷缓存回放，各路线一次。北京首次滚轮近景 182 ms 出细节、663 ms 满收敛，输入 P95 为 16.6 ms，但最长后台单步达 11.7 ms；回到全球为 66/381 ms，全部可测门槛通过；再次近景为 71/402 ms，输入 P95 为 21.5 ms，最长单步为 2.8 ms。跨洲抵达巴黎首次细节/满收敛为 236/617 ms，返京为 35/937 ms；两段各绘制 240 帧，两处终点均通过，最大提交间隔分别为 20.1 和 19.3 ms。以同一包另做斜视终点独立 GPU 重绘，2,576 个可见象限最大误差为 1.24930736 px，图集 262,144 个纹素与子片一致，受管内存上界 395,554,699 B。[北京滚轮](../viewer_verify_output/performance-W1X-I-g0ku9awp/measurements.json) · [跨洲飞行](../viewer_verify_output/performance-W2-I-sr4p30jw/measurements.json) · [斜视画质](../viewer_verify_output/runtime-feedback-j7p4lx1x/report.json)
 
 针对前一候选 `a9c3b52c…` 的独立插桩把斜视反向的两次后台超时定位到具体任务。生成绘制方案的单步用 4.0 ms，随后校验和复制提交资源的单步用 2.6 ms。该轮普通上传最长 1.3 ms。两个实验分别减少祖先查找时构造的临时绑定对象，以及重复投影同一相机时计算的参数。最终耗时以无插桩对照为准。[后台任务调用位置](../viewer_verify_output/feedback-cost-zvp8kirh/report.json)
+
+减少临时绑定的实验 `e2ee9c3` 单轮 Worker 冷缓存 40/561 ms 出细节和满收敛，最长后台单步 3.5 ms；Direct 热缓存为 54/575 ms、2.8 ms，均超过 2.5 ms 的单步门槛。另一次独立插桩区分了两种 WebGL 读回。SDK 将可见性写入 GPU 缓冲，119 次分块提取合计 7.2 ms、每次最多 0.2 ms。另有一次 11.3 ms 同步读回属于终点像素核验工具。北京滚轮的另一处 12.5 ms 已定位在 SDK 纹理上传后的 GL 错误校验，发生在正常绘制路径。分别保留这三种观测的归属。[无插桩冷缓存](../viewer_verify_output/performance-W3-I-giu5ndfc/measurements.json) · [热缓存](../viewer_verify_output/performance-W3-I-7qkw315c/measurements.json) · [两种读回](../viewer_verify_output/feedback-cost-m77v51v7/report.json) · [北京滚轮逐调用](../viewer_verify_output/performance-W1X-I-cvtkm53a/measurements.json)
 
 帧间隔汇总现在同时检查 W3 的整条航向序列。在此前的十轮对照中，发布包和早期反馈候选各十轮都按序提交了全部 249 个航向。最长相邻提交间隔分别是 49.2 和 41.7 ms。这条 8 s 轨迹按约 32 ms 的间隔给出新航向，期间可有动画回调沿用相同相机。报告分别统计提交间隔和遗漏的目标航向。[十轮帧间隔与航向核对](../viewer_verify_output/web-perf-baseline.5zOtpV/oblique-imagery-flight-pacing-v17.json)
 
