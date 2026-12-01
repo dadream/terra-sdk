@@ -6,19 +6,23 @@
 
 ## 当前判断
 
-- **12 月 1 日进度复核。** 正式候选 `41128d37` 的跨洲地形已积累 7 轮有效样本，其中 2 轮全部阶段通过。下表其余四组计数与 09:19 相同。截至本次核对，36 个独立组合中有 5 个取得正式样本，地形 0/12、影像 0/24 完成验收。功能基线继续在本机 18766 运行。[跨洲地形账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-terrain/runs.jsonl)
+- **12 月 1 日 10:01，统一候选仍为地形 0/12、影像 0/24 通过正式验收。** 下表统计同一包 `41128d37` 的有效正式轮次，五个组合已有样本，31 个尚无该包的正式样本。分子要求同一轮所有阶段达标；预热与不同候选单列。桌面功能基线继续在本机 18766 运行。
 - 北京斜视独立地形候选 `7302f6a3` 在 Direct 热缓存的一次硬件回放中，249 次航向输入均赶上下一帧，输入至提交 P95 为 2.3 ms，满收敛 100.5 ms，后台最长单步 1.9 ms。前一候选在相同输入、测试程序及硬件合成路径上的独立轮次分别为 15.0、133.3、4.8 ms。本轮计时门槛通过，仍须重复验证波动及独立画质对照。[本轮](../viewer_verify_output/performance-W3-T-kz915ay0/run.json) · [对照轮](../viewer_verify_output/performance-W3-T-rodicr37/run.json)
-- 地形候选修订 `9e49b05` 让高程重建、输入变更和拓扑共享同一个时间预算。真实 Wasm 回归覆盖了时限已到且仍有多个输入排队的情形。五个固定斜视相机前后各三轮，输入步骤 P99 从 1.48–1.66 ms 降到约 1.28 ms，六轮均请求相同的 2,039 条路径。关闭时限时逐字段及顺序一致；启用 1.25 ms 切片时绘制数和误差一致，拓扑与字段摘要仍有差异。该包 `0c21529d` 需要完成画面及硬件回放核对。[Wasm 构建](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/wasm-final.log) · [切片输出](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/fields-after-1.25.json)
+- 地形候选修订 `9e49b05` 让高程重建、输入变更和拓扑共享同一个时间预算。真实 Wasm 回归覆盖了时限已到且仍有多个输入排队的情形。五个固定斜视相机前后各三轮，输入步骤 P99 从 1.48–1.66 ms 降到约 1.28 ms，六轮均请求相同的 2,039 条路径。关闭时限时逐字段及顺序一致；启用 1.25 ms 切片时绘制数和误差一致，五处按成员比较仅槽号和高程修订号不同，枚举顺序也有变化。硬件回放全部 249 次提交赶上下一帧，响应 P95 为 12.6 ms，满收敛 132.5 ms，终点拓扑、视图及覆盖一致。最长后台单步 12.6 ms，超过 2.5 ms。正式轨迹中能包含该单步的渲染主线程任务只有一个，墙钟 12.92 ms、线程 CPU 0.37 ms，具体等待点待查。[硬件回放](../viewer_verify_output/performance-W3-T-mhjubkky/run.json) · [线程计时](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/renderer-long-step.json) · [Wasm 构建](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/wasm-final.log) · [切片输出](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/fields-after-1.25.json)
 
-- **12 月 1 日 09:19，功能基线可继续使用，性能里程碑尚未达到。** 北京滚轮候选 `ce0ee51d` 的七项产品回归全部通过，包括两种图源的滚轮更新；测试夹具已关闭。下表按统一候选 `41128d37` 的正式有效轮次统计，分子要求同一轮所有阶段都通过。五个组合已有正式样本，尚无组合达到十轮放行条件。其余 31 个组合尚无该候选的正式样本。地形、影像分别通过后再进行联合验收。[七项产品回执](../viewer_verify_output/web-product-2xm45ud2/report.json) · [路线及验收口径](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md)
+- 北京滚轮候选 `ce0ee51d`、斜视地形候选 `7302f6a3` 和修复图源退出的飞行候选 `986e8ae5` 已分别通过全部七项产品回归，包含两种图源的滚轮更新及消费者销毁。三个套件各自关闭了夹具。[滚轮产品回执](../viewer_verify_output/web-product-2xm45ud2/report.json) · [斜视产品回执](../viewer_verify_output/web-product-mdleihci/report.json) · [图源退出产品回执](../viewer_verify_output/web-product-lyh3x4_4/report.json)
 
 | 组合 | 整轮通过 / 已测 | 原始账本 |
 | --- | ---: | --- |
-| 北京滚轮，地形，Worker 冷缓存 | 2 / 6 | [地形滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-terrain/runs.jsonl) |
-| 北京滚轮，天地图影像，Worker 冷缓存 | 3 / 6 | [影像滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) |
-| 北京—巴黎往返，地形，Worker 冷缓存 | 2 / 6 | [地形飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-terrain/runs.jsonl) |
-| 北京—巴黎往返，天地图影像，Worker 冷缓存 | 1 / 4 | [影像飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-imagery/runs.jsonl) |
-| 北京斜视，Blue Marble 影像，Direct 热缓存 | 0 / 6 | [斜视影像](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-orbit-blue/runs.jsonl) |
+| 北京滚轮，地形，Worker 冷缓存 | 3 / 8 | [地形滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-terrain/runs.jsonl) |
+| 北京滚轮，天地图影像，Worker 冷缓存 | 4 / 7 | [影像滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) |
+| 北京—巴黎往返，地形，Worker 冷缓存 | 3 / 8 | [地形飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-terrain/runs.jsonl) |
+| 北京—巴黎往返，天地图影像，Worker 冷缓存 | 2 / 5 | [影像飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-imagery/runs.jsonl) |
+| 北京斜视，Blue Marble 影像，Direct 热缓存 | 0 / 8 | [斜视影像](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-orbit-blue/runs.jsonl) |
+
+- 跨洲 V46 封存 21,532 条响应，控制包完成了一次十处无漏绘、两端拓扑正确的往返，但十处全部只显示 L0。延后取消的候选 `aa0fbd35` 在专门的深度对照中有四处绘出细节。余下六处把当前 GPU 批次保留的所有高层级片段单独重绘，仍得到零像素。在同批冻结数据上，复算九个实际选择相机并恢复完整数值网格，十处各取 35 条视线；这六处的 210 条视线全部命中 L0 以上片段，且片段均在原选择相机视野外。数值重放只抽样网格，整幅画质以 GPU 回放为准。候选 `203a26bb`（`e2c4ada`）在飞行的中间地形阶段允许完整粗网格进入既有几何预算检查；实绘覆盖、耗时和峰值仍待核对。[控制回放](../viewer_verify_output/flight-coverage-nmwqda1e/report.json) · [同帧 GPU 深度对照](../viewer_verify_output/flight-coverage-o21o4419/report.json) · [数值网格与视线](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-stage-grace/retained-corridor-rays/report.json)
+- 飞行地形布局修订 `700b3de` 只为当前绘制范围准备 UV 和索引布局。七个实际相机、16 次发布的对照中，布局数 124 → 111，CPU 资源申请 264 → 238，796 条请求及每次绘制使用的布局缓冲摘要一致。候选 `4d59038e` 已通过七项产品回归。[布局对照](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-layout-visibility/comparison.json) · [产品回执](../viewer_verify_output/web-product-z_5r5fkp/report.json)
+- 北京斜视 Blue Marble 独立影像的前七个统一候选正式样本中，3,374 个运动帧有 39 个渲染主线程超过 12 ms；其中 28 帧占用最长的任务来自浏览器 DOM 调度。独立交替组的相机预算候选 `e44d6db4` 前五轮主线程 P99 为 6.2–8.9 ms，五轮均无下一帧漏提交；两轮全项通过，剩余三轮的唯一超项是后台单步 11.0、4.1、4.7 ms。[逐帧核对](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/orbit-blue-seven-formal-tails.json) · [A/B 原始轮次](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-preview-budget-orbit-blue/runs.jsonl)
 
 - 地形请求在枚举时会多次检查同一组子节点是否已重建。修订 `c2c4a21` 复用一次检查得到的状态。在五个斜视相机上按原数据交替运行，前后各三轮，每轮枚举 3,135 批，累计枚举耗时中位数由 861.3 ms 降为 555.9 ms（−35.5%）。两包各请求相同的 2,039 条路径。关闭时钟切片时五处绘制顺序和字段一致；启用 1.25 ms 切片时，绘制成员和几何字段一致，槽号、高程修订序号和枚举顺序有差异。Native 三项用例、Native/Wasm 契约摘要、Direct/Worker 一致性及导航回归通过。候选 `7302f6a3` 的交互和端到端收敛仍待硬件实测。[逐轮计时与字段核对](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-request-readiness/request-parity.json) · [构建与包大小](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-request-readiness/wasm-final.log)
 - 飞行候选 `aa0fbd35` 的消费者页面退出曾超时，浏览器配置已清除，夹具已关闭，但 SDK 内还留有一个影像条目。确定性复现中，旧图源的待上传影像在上一张图释放期间重新请求，销毁时无法交付，并触发 `Cannot release owned image`。修订 `69e21bb` 在图源关闭时撤销尚未交付的请求，已交付给 GPU 上传的影像继续等到持有者释放。相同时序下，销毁现能完成，条目及字节均归零；候选 `986e8ae5` 已排入产品复测。[原始产品失败](../viewer_verify_output/web-product-kmfkgwk2/report.json) · [修复前](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-image-drain/prior-drain.json) · [修复后](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-image-drain/fixed-drain.json)
