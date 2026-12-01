@@ -6,6 +6,8 @@
 
 ## 当前判断
 
+- 斜视像素复核在同一相机依次重绘两种坐标格式。四个视角中，保持 float32 的相邻两次绘制各有 37、17、7、6 个像素变化，保持原格式则分别变化 30、23、12、10 个；每幅 968,960 像素。四个视角每次抽取三个实际上传的坐标向量，两种格式的 GPU uniform 读回值全部相同。现有画面对照本身会波动，尚不能据此归因于坐标转换或确认两版画面等价。已追加关闭颜色抖动、在独立颜色和深度缓冲上重绘的对照，逐像素零差异门槛仍保留。[同格式与跨格式原始像素对照](../viewer_verify_output/relative-origin-repeat-os7uer3_/report.json)
+
 - **12 月 1 日，跨洲候选 `dad1b13a` 在 V40 的一次有窗口回放中完整覆盖了北京至巴黎往返视口。** 十个沿途抽查均无漏绘，终点视图和拓扑与参考一致，测试退出后资源归零。本轮发起的 2,171 条不同地形路径全部命中冻结输入。以深度测试后的可见地形象限核查，只有去程中点绘出一个 L4 象限，其余九处仅绘出 L0。去程在飞行中发起 35 个地形提交，34 个被取消；返程 40 个中有 37 个被取消。同一批实际选瓦片相机在独立数值重放中若继续运行到各自阈值，仍有 8/63 批遇到未收录依赖，V40 的覆盖结论限于这次实际浏览器路径。[十个视角与终点](../viewer_verify_output/flight-coverage-1bcgk7j2/report.json) · [浏览器提交和输入记录](../viewer_verify_output/performance-W2-T-v0w6punb/measurements.json) · [按实际选择相机复算](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-transit-selection/corridor-discovery/v40-actual-selection/receipt.json)
 - 飞行候选 `aa0fbd35`（提交 `36e5f24`）允许当前版本、同一图源的地形批次额外准备一个 70 ms 间隔，每个选择版本最多延期一次，抵达或显式切换视角时立即选择。相机、地表提交、交互与公开接口回归通过，发行核心为 358,334 B。该候选与 `dad1b13a` 的同输入硬件对照另按地形层级统计实际像素面积，并与整幅地表覆盖像素数核对。当前记录尚不足以判定这一修改提升了途中细节或改善了独立计时。[候选清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-stage-grace/release/current/manifest.json)
 
