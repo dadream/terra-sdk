@@ -15,10 +15,41 @@ def metrics(values):
                 p99=percentile(values,.99), maximum=max(values,default=None))
 
 
+def heading_response(data, label, samples):
+    requests = [r for r in data.get('requestedHeadings', []) if r['phase'] == label]
+    frames = data['frames']
+    times = []
+    late = 0
+    for index, request in enumerate(requests):
+        # The frame array records successful submissions in program order.
+        # Two events may share a clock reading at adjacent request boundaries.
+        start = request.get('firstFrameIndex')
+        stop = requests[index+1].get('firstFrameIndex') if index+1 < len(requests) else len(frames)
+        if not isinstance(start, int) or not isinstance(stop, int) or not 0 <= start <= stop <= len(frames):
+            continue
+        for frame in frames[start:stop]:
+            if (frame['phase'] == label and frame['begin'] >= request['at'] and
+                    frame['frameNumber'] >= request['frameNumber'] and
+                    abs(math.remainder(frame['yaw'] - request['yaw'], 2*math.pi)) < 1e-9):
+                times.append(frame['end'] - request['at'])
+                late += frame['frameNumber'] > request['frameNumber'] + 1
+                break
+    elapsed = metrics(times)
+    complete = ([r['tick'] for r in requests] == list(range(samples+1)) and len(times) == len(requests))
+    return dict(expected=samples+1, requested=len(requests), submitted=len(times), complete=complete,
+                missedNextFrame=late, callToSubmitMs=elapsed,
+                passed=complete and late == 0 and elapsed['p95'] <= 1000/60)
+
+
 def analyze(folder):
     run=json.loads((folder/'run.json').read_text())
     data=json.loads((folder/'measurements.json').read_text())
     reference=json.loads((folder/'reference.json').read_text()) if (folder/'reference.json').is_file() else {}
+    gpu_file=folder/'gpu-features.json'
+    features=json.loads(gpu_file.read_text()).get('featureStatus',{}) if gpu_file.is_file() else {}
+    hardware_composited=bool(run.get('headed') and features.get('gpu_compositing')=='enabled' and features.get('webgl')=='enabled')
+    frames_file=folder/'renderer-frames.json'
+    renderer_phases=json.loads(frames_file.read_text())['phases'] if frames_file.is_file() else {}
     rows=[]
     names=[m.get('name','reverse-'+str(i)) for i,m in enumerate(run['trace'].get('motions') or [run['trace']['motion']])]
     for name in names:
@@ -30,6 +61,11 @@ def analyze(folder):
         inputs=[i for i in data['inputs'] if i['phase']==label]
         submitted=[i for i in inputs if i.get('submitted') is not None]
         frames=[f for f in data['frames'] if f['phase']==label]
+        timers=[t for t in data.get('backgroundTimers', []) if t['phase']==label]
+        timer_waits=None
+        if timers and all('priority' in t for t in timers):
+            timer_waits={priority:metrics([t['wait'] for t in timers if (t['priority'] or 'default') == priority])
+                         for priority in sorted({t['priority'] or 'default' for t in timers})}
         origin=phase['origin']
         cuts={c['id']:c for c in data['cuts']}
         current=[f for f in frames if f['end']>=origin and f['desired']==cuts[f['cut']]['presented']]
@@ -48,6 +84,7 @@ def analyze(folder):
         if not data.get('completed') or run['runnerExit'] or run['errors'] or not run['profileRemoved']: reasons.append('run incomplete')
         if not data.get('environment',{}).get('renderer') or 'swiftshader' in data['environment']['renderer'].lower() or not data['environment']['webgl'].startswith('WebGL 2'): reasons.append('hardware missing')
         if run['acquire'] or run.get('recordGeometry'): reasons.append('acquisition run')
+        if run.get('wheelPhaseMs') is not None: reasons.append('diagnostic input phase')
         if run.get('profileActions'): reasons.append('instrumented run')
         if inputs and (len(submitted)!=len(inputs) or len(skipped)!=len(inputs) or max(skipped,default=1)>0 or
                        latency['p95'] is None or latency['p95']>1000/60 or not all(i['trusted'] for i in inputs)):
@@ -55,6 +92,8 @@ def analyze(folder):
         first=min(details)-origin if details else None
         if run['group']=='I' and (not data.get('geometry',{}).get('resident') or data['geometry'].get('geometryPreparations')!=0):
             reasons.append('geometry was prepared during imagery replay')
+        if run['group']=='I' and data.get('geometry',{}).get('unfrozenPreparations')!=0:
+            reasons.append('frozen CPU geometry unverified during imagery replay')
         if run['group']=='I' and (first is None or first>(500 if run['cache']=='cold' else 250)): reasons.append('first detail')
         limit_ms=1500 if run['group']=='J' else 1000
         levels=data.get('masks',{}).get(label,{}).get('histogram',{})
@@ -76,7 +115,10 @@ def analyze(folder):
         if long: reasons.append('long task')
         d=phase['diagnostics']
         ticks=metrics([t['ms'] for t in data.get('ticks',[]) if t['phase']==label])
-        if not ticks['count'] or ticks['p95']>(12 if run['execution']=='direct' else 8) or ticks['p99']>12:
+        renderer_ms=renderer_phases.get(label,{}).get('distribution',{})
+        if not renderer_ms.get('count'):
+            reasons.append('renderer frame work unverified')
+        elif renderer_ms['p95']>(12 if run['execution']=='direct' else 8) or renderer_ms['p99']>12:
             reasons.append('main thread frame')
         if d['tasks']['maximumAtomicMs']>2.5: reasons.append('atomic work')
         if phase.get('memoryBudget')!=384*1024**2: reasons.append('working-set budget')
@@ -102,14 +144,21 @@ def analyze(folder):
             actual=phase['view']['target']
             if abs(actual['longitudeDegrees']-target[0])+abs(actual['latitudeDegrees']-target[1])>.0001:
                 reasons.append('flight endpoint')
+        heading = None
+        if run['route'] == 'W3':
+            heading = heading_response(data, label, run['trace']['motion']['samples'])
+            if not heading['passed']:
+                reasons.append('one-frame heading response')
         rows.append({'name':name,'status':'failed' if reasons else ('source-limited' if cap_expected else 'timing-passed'),'reasons':reasons,
+            'headingResponse':heading,'taskTimerWaitMsByRequestedPriority':timer_waits,
             'inputToSubmit':latency,'inputToDelivery':delivery,'deliveryToSubmit':app,
             'missedNextFrame':sum(n>0 for n in skipped) if skipped else None,
-            'mainFrameMs':ticks,'frameCount':len(frames),'longTasks':len(long),'firstDetailedFrameMs':first,
+            'mainFrameMs':renderer_ms,'frameClockTickMs':ticks,'frameCount':len(frames),'longTasks':len(long),'firstDetailedFrameMs':first,
             'fullMs':phase['stableFromMs'] if phase['stable'] else None,'terminal':final,'reference':check,'sourceCeilingMs':phase.get('limitedFromMs'),
             'stageMs':times,'atomicMaxMs':d['tasks']['maximumAtomicMs'],'coordinator':d['frameCoordinator']['frame']})
-    return {'run':str(folder),'mode':[run[k] for k in ('group','route','source','execution','cache')]+[run.get('variant','standard')],
-            'inputs':run['inputsSha256'],'release':run['release'],'harness':run['harnessSha256'],'rows':rows}
+    return {'hardwareComposited':hardware_composited,'gpuFeatures':features,'run':str(folder),'mode':[run[k] for k in ('group','route','source','execution','cache')]+[run.get('variant','standard')],
+            'inputs':run['inputsSha256'],'release':run['release'],'harness':run['harnessSha256'],
+            'wheelDefault':run.get('wheelDefault'),'wheelPhaseMs':run.get('wheelPhaseMs'),'rows':rows}
 
 
 def main():
@@ -121,7 +170,7 @@ def main():
     groups={}
     for run in results:
         for phase in run['rows']:
-            key=tuple([run['release'],run['inputs'],*run['mode'],phase['name']])
+            key=tuple([run['release'],run['inputs'],*run['mode'],run['wheelDefault'],run['wheelPhaseMs'],run['harness'],phase['name']])
             groups.setdefault(key,[]).append(phase)
     summary=[]
     for key,rows in groups.items():

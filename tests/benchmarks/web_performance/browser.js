@@ -26,12 +26,18 @@ void (async () => {
   // Preserve the original source's anchor demand in native terrain selection.
   // Geometry binds only the immutable root pair when fine publication is disabled.
   if (config.group === 'T') scene.refineImagery = () => {}
-  const binding = sdk.viewer.bindInteraction(viewer,canvas)
+  if (config.wheelDefault) {
+    document.documentElement.style.overflow = 'hidden'
+    document.body.style.overflow = 'hidden'
+  }
+  const binding = sdk.viewer.bindInteraction(viewer,canvas,
+    config.wheelDefault ? {wheelDefault:config.wheelDefault} : undefined)
   const gl = runtime.hal.gl
   const gpu = gl.getExtension('WEBGL_debug_renderer_info')
   const report = {config, environment:{userAgent:navigator.userAgent, dpr:devicePixelRatio,
     width:gl.drawingBufferWidth, height:gl.drawingBufferHeight, renderer:gpu && gl.getParameter(gpu.UNMASKED_RENDERER_WEBGL),
-    webgl:gl.getParameter(gl.VERSION)}, phases:[], cuts:[], frames:[], inputs:[], jobs:[], longTasks:[]}
+    webgl:gl.getParameter(gl.VERSION), schedulerPostTask:typeof window.scheduler?.postTask === 'function'},
+    phases:[], cuts:[], frames:[], inputs:[], jobs:[], longTasks:[]}
   let lastSpec, lastInputView, appliedCount=0, phase='startup', lastChange, lastMotionAt
   const now = () => performance.now()
   if (config.profileActions) {
@@ -71,12 +77,7 @@ void (async () => {
     if(event.mode==='idle' && event.progress===1) arrivedAt=now()
   })
   report.backgroundTimers=[]
-  const setTimer=runtime.tasks.platform.setTimer
-  runtime.tasks.platform.setTimer=(fn,delay)=>{
-    if(delay>0)return setTimer(fn,delay)
-    const at=now()
-    return setTimer(()=>{report.backgroundTimers.push({phase,wait:now()-at});fn()},delay)
-  }
+  traceTaskTimers(runtime.tasks.platform, report.backgroundTimers, () => phase, now)
   const frame = () => new Promise(requestAnimationFrame)
   const observer = new PerformanceObserver(list => {
     for (const item of list.getEntries()) report.longTasks.push({at:item.startTime,ms:item.duration})
@@ -88,7 +89,15 @@ void (async () => {
     const rect=canvas.getBoundingClientRect()
     report.inputs.push({phase,x:event.clientX-rect.left,y:event.clientY-rect.top,time:event.timeStamp,arrival:now(),nextFrame:frameNumber+1,delta:event.deltaY,trusted:event.isTrusted})
   }
-  canvas.addEventListener('wheel',recordWheel,true)
+  canvas.addEventListener('wheel',recordWheel,{capture:true,passive:true})
+  // Registered after the SDK listener. Observe cancellation without making
+  // an otherwise passive canvas wait for the main thread.
+  const policyReceipt = event => {
+    const input = report.inputs.at(-1)
+    input.cancelable = event.cancelable
+    input.prevented = event.defaultPrevented
+  }
+  if (config.wheelDefault) canvas.addEventListener('wheel',policyReceipt,{passive:true})
   const recorder = config.recordGeometry ? window.geometryFixture.recorder(scene) : null
   let switchedAt,firstNewSourceCut
   let previousGeometry
@@ -223,11 +232,27 @@ void (async () => {
     async wheelEnd(name) {
       const last=report.inputs.at(-1)
       if (!last || !last.trusted || last.phase!==name) throw Error('Missing trusted wheel delivery')
+      if (config.wheelDefault) {
+        const inputs = report.inputs.filter(input => input.phase === name)
+        const allow = config.wheelDefault === 'allow'
+        const delivered = inputs.every(input => typeof input.prevented === 'boolean')
+        const matched = allow ? inputs.every(input => !input.prevented) :
+          inputs.some(input => input.prevented) && inputs.every(input => !input.cancelable || input.prevented)
+        if (!delivered || !matched) throw Error('Canvas wheel cancellation differs from requested policy')
+      }
       await settle(name,last.time)
+      if (config.wheelDefault) {
+        const viewport = {x:scrollX,y:scrollY,scale:visualViewport.scale,dpr:devicePixelRatio}
+        report.phases.at(-1).viewportAfterWheel = viewport
+        if (viewport.x || viewport.y || viewport.scale !== 1 || viewport.dpr !== trace.viewport.devicePixelRatio)
+          throw Error('Ordinary wheel input moved the host page')
+      }
     },
     async motion(motion,index) {
       const start=now(), name=motion.name || 'reverse-'+index
       phase=name;arrivedAt=null
+      if (!report.motionStart) report.motionStart = {}
+      report.motionStart[name] = start
       if(motion.kind==='flight') {
         const base=trace.view
         viewer.camera.flyTo(motion.coordinate,{path:motion.path,durationMs:motion.durationMs,
@@ -252,11 +277,18 @@ void (async () => {
           last=tick
         } while(last<motion.samples)
       } else if(motion.kind==='oblique-reverse') {
+        if (!report.requestedHeadings) report.requestedHeadings=[]
         let last=-1
         do {
           await frame()
           const tick=Math.min(motion.samples,Math.floor((now()-start)/motion.durationMs*motion.samples))
-          if(tick!==last) viewer.camera.setView(TerraNavigationScenarios.reverseView(trace.view,motion.headingDegrees,tick/motion.samples))
+          if(tick!==last) {
+            const view=TerraNavigationScenarios.reverseView(trace.view,motion.headingDegrees,tick/motion.samples)
+            const request={phase,tick,yaw:view.headingDegrees*Math.PI/180,frameNumber,firstFrameIndex:report.frames.length}
+            request.at=now()
+            viewer.camera.setView(view)
+            report.requestedHeadings.push(request)
+          }
           last=tick
         } while(last<motion.samples)
       } else throw Error('Unexpected motion '+motion.kind)
@@ -271,6 +303,7 @@ void (async () => {
     async saveGeometry(){if(recorder)report.geometry=await recorder.finish()},
     async close() {
       viewer.off('cameramotion',motionListener);canvas.removeEventListener('wheel',recordWheel,true)
+      canvas.removeEventListener('wheel',policyReceipt)
       observer.disconnect();binding.destroy();cancelAnimationFrame(frameHandle);report.frameTimes=frameTimes
       report.transport=performance.getEntriesByType('resource').filter(e=>e.name.includes('/terra/v1/')).map(
         e=>({url:new URL(e.name).pathname,start:e.startTime,dns:e.domainLookupEnd-e.domainLookupStart,connect:e.connectEnd-e.connectStart,request:e.requestStart,firstByte:e.responseStart,end:e.responseEnd,bytes:e.encodedBodySize}))

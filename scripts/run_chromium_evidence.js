@@ -157,6 +157,22 @@ async function expressionValue(connection, expression, phase = 'page evaluation'
   return result.value
 }
 
+async function captureGpuInfo(port, output) {
+  const response = await fetch(`http://127.0.0.1:${port}/json/version`, {signal:AbortSignal.timeout(5000)})
+  if (!response.ok) throw Error('Chromium browser metadata unavailable')
+  const {webSocketDebuggerUrl} = await response.json()
+  const browser = new CdpConnection(webSocketDebuggerUrl)
+  try {
+    await browser.ready()
+    const {gpu} = await browser.call('SystemInfo.getInfo')
+    const {featureStatus, devices, auxAttributes} = gpu
+    if (!featureStatus?.gpu_compositing || !devices?.length) throw Error('Missing Chromium GPU feature status')
+    fs.writeFileSync(output, JSON.stringify({featureStatus, devices, displayType:auxAttributes?.displayType}, null, 2))
+  } finally {
+    browser.close()
+  }
+}
+
 async function captureDom(connection, destination, phase = 'final DOM capture', write = fs.writeFileSync) {
   const dom = await expressionValue(connection,
     "'<!DOCTYPE html>\\n' + document.documentElement.outerHTML", phase)
@@ -313,7 +329,7 @@ async function main() {
         await require(require('path').resolve(options['input-driver']))({
           call: (method, params) => connection.call(method, params),
           evaluate: expression => expressionValue(connection, expression, 'trusted input driver'),
-          deadline, browserPid: child.pid, profile,
+          deadline, browserPid: child.pid, profile, socket: connection.socket,
           onReady: options['cpu-profile-output'] ? async () => {
             await connection.call('Profiler.enable')
             await connection.call('Profiler.setSamplingInterval', {interval:1000})
@@ -329,6 +345,8 @@ async function main() {
         }
       }
     }
+    // Query feature status after the replay has exercised its actual canvas.
+    if (options['gpu-info-output']) await captureGpuInfo(port, options['gpu-info-output'])
     let status = '', lastProgressAt = 0
     while (Date.now() < deadline) {
       try {

@@ -1,6 +1,7 @@
 """Inject physical wheel notches into the owned Chromium launcher's private Xvfb display."""
 import ctypes
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -45,6 +46,14 @@ try:
     xtest.XTestFakeMotionEvent(display, -1, x, y, 0)
     x11.XFlush(display)
     at = time.monotonic()
+    if 'frameUnixMs' in route:
+        anchor = route['frameUnixMs']/1000
+        wall = time.time()
+        if abs(wall-anchor) > 3:
+            raise RuntimeError('Browser frame clock and input injector wall clock differ')
+        period = 1/route['hz']
+        start = anchor + route['offsetMs']/1000
+        at += start + math.ceil((wall + .010 - start)/period)*period - wall
     count = 0
     for length, delta in route['bursts']:
         for _ in range(length):

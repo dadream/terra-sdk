@@ -32,6 +32,7 @@ ROUTES = {'W1':'beijing-wheel-v1', 'W2':'beijing-paris-return-v1', 'W3':'beijing
 
 def harness_digest():
     inputs = sorted(p for p in HERE.iterdir() if p.suffix in ('.py','.js'))
+    inputs.extend([ROOT/'scripts/run_chromium_evidence.js', HERE.parent/'navigation/scenarios.js'])
     return hashlib.sha256(b''.join(p.read_bytes() for p in inputs)).hexdigest()
 
 
@@ -57,6 +58,9 @@ def arguments():
     parser.add_argument('--inputs', type=Path, required=True)
     parser.add_argument('--headed', action='store_true', help='Use the workstation hardware launcher with normal browser presentation')
     parser.add_argument('--native-wheel', action='store_true', help='Calibrate trusted X11 input on the private headed display')
+    parser.add_argument('--wheel-default', choices=['prevent', 'allow'],
+                        help='Test the specified canvas wheel policy in a scroll-locked full-screen host')
+    parser.add_argument('--wheel-phase-ms',type=float,help='Diagnostic injection offset in a 60 Hz frame')
     parser.add_argument('--acquire', action='store_true')
     parser.add_argument('--rtt-ms', type=int, default=0)
     parser.add_argument('--kbps', type=int, default=0)
@@ -76,6 +80,10 @@ def arguments():
 
 
 def run(parser, args):
+    if args.wheel_phase_ms is not None and (not args.wheel_default or not 0 <= args.wheel_phase_ms < 1000/60):
+        parser.error('Choose a full-screen W1X binding and an offset within one 60 Hz frame')
+    if args.wheel_default and (args.route != 'W1X' or args.group == 'C'):
+        parser.error('Explicit wheel policies require a native W1X viewer replay')
     if not args.inputs.resolve().is_relative_to(OUTPUT.resolve()):
         parser.error('Input store must live on the mounted test volume')
     if args.acquire and args.inputs.with_suffix('.inventory.json').exists(): parser.error('Use the acquisition database, this replay is sealed')
@@ -104,6 +112,10 @@ def run(parser, args):
     release = json.loads((args.release/'manifest.json').read_text())
     route = (ROOT/'testdata/benchmarks'/(ROUTES[args.route]+'.json')).read_bytes()
     config = {k:getattr(args,k) for k in ('route','group','source','execution','cache','acquire','headed','native_wheel','variant')}
+    if args.wheel_phase_ms is not None:
+        config['wheelPhaseMs'] = args.wheel_phase_ms
+    if args.wheel_default:
+        config['wheelDefault'] = args.wheel_default
     config['network'] = {'rttMs':args.rtt_ms,'kbps':args.kbps}
     config['trace'] = json.loads(route)
     if args.route in ('W1','W1X') and args.variant=='product-quality':
@@ -133,12 +145,13 @@ def run(parser, args):
         assets['/'+name]=('application/wasm' if name.endswith('wasm') else 'text/javascript',data)
     solid = io.BytesIO()
     Image.new('RGB',(256,256),(135,145,155)).save(solid,format='PNG')
-    assets.update({'/':('text/html',b'<!doctype html><meta charset=utf-8><link rel=icon href="data:,"><style>*{margin:0}canvas{position:relative;top:.5px;display:block;width:1280px;height:757px}</style><canvas></canvas><script src="/terra_browser_bundle.js"></script><script src="/scenarios.js"></script><script src="/coverage.js"></script><script src="/geometry.js"></script><script src="/bench.js"></script>'),
+    assets.update({'/':('text/html',b'<!doctype html><meta charset=utf-8><link rel=icon href="data:,"><style>*{margin:0}canvas{position:relative;top:.5px;display:block;width:1280px;height:757px}</style><canvas></canvas><script src="/terra_browser_bundle.js"></script><script src="/scenarios.js"></script><script src="/coverage.js"></script><script src="/geometry.js"></script><script src="/task_timer_trace.js"></script><script src="/bench.js"></script>'),
                    '/config':('application/json',json.dumps(config).encode()),
                    '/solid.png':('image/png',solid.getvalue()),
                    '/scenarios.js':('text/javascript',(HERE.parent/'navigation/scenarios.js').read_bytes()),
                    '/coverage.js':('text/javascript',(HERE/'coverage.js').read_bytes()),
                    '/geometry.js':('text/javascript',(HERE/'geometry.js').read_bytes()),
+                   '/task_timer_trace.js':('text/javascript',(HERE/'task_timer_trace.js').read_bytes()),
                    '/bench.js':('text/javascript',(HERE/('input_control.js' if args.group=='C' else 'browser.js')).read_bytes())})
     if args.group=='C':
         assets['/']=('text/html',b'<!doctype html><meta charset=utf-8><link rel=icon href="data:,"><style>*{margin:0}canvas{position:relative;top:.5px}</style><canvas></canvas><script src="/bench.js"></script>')
@@ -209,10 +222,13 @@ def run(parser, args):
         bootstrap=out/'bootstrap.js'
         bootstrap.write_text('void 0')
         runner=None
+        trace_frames = args.group != 'C' and not (args.acquire or args.record_geometry or args.profile_actions)
+        driver = 'renderer_trace.js' if trace_frames else 'driver.js'
         try:
             runner=subprocess.Popen(['node','scripts/run_chromium_evidence.js','--browser',args.browser,
                     '--url',f'http://127.0.0.1:{server.server_port}/','--headed','1' if args.headed else '0','--local-fixture','1','--width','1280','--height','900',
-                    '--profile',out/'profile','--driver-file',bootstrap,'--input-driver',HERE/'driver.js',
+                    '--profile',out/'profile','--driver-file',bootstrap,'--input-driver',HERE/driver,
+                    *(['--gpu-info-output',out/'gpu-features.json'] if trace_frames else []),
                     '--dom-output',out/'result.html','--log-output',out/'browser.log','--timeout','420'],
                     env={**os.environ,'TERRA_PERFORMANCE_OUTPUT':str(out)},cwd=ROOT)
             runner.wait(timeout=445)
@@ -238,6 +254,14 @@ def run(parser, args):
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     failures.append('Could not inspect the proxy control plane: '+str(error))
             (out/'run.json').write_text(json.dumps(meta,indent=2)+'\n')
+        if trace_frames and not failures and meta['runnerExit']==0:
+            from renderer_frames import summarize
+            try:
+                frame_cost = summarize(out)
+                (out/'renderer-frames.json').write_text(json.dumps(frame_cost)+'\n')
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                failures.append('Renderer frame measurement failed: '+str(error))
+                (out/'run.json').write_text(json.dumps(meta,indent=2)+'\n')
         if args.group=='I' and (out/'measurements.json').is_file():
             diagnostic=json.loads((out/'measurements.json').read_text())
             if not diagnostic.get('reference'):

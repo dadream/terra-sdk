@@ -40,10 +40,15 @@ module.exports=async({call,evaluate,deadline,browserPid,profile})=>{
             return [Math.round(screenX+border+rect.left+rect.width/2),
               Math.round(screenY+outerHeight-innerHeight-border+rect.top+rect.height/2)]
           })()`)
+          const timing = {}
+          if (config.wheelPhaseMs !== undefined) {
+            timing.offsetMs = config.wheelPhaseMs
+            timing.frameUnixMs = await evaluate('new Promise(resolve => requestAnimationFrame(t => resolve(performance.timeOrigin + t)))')
+          }
           const script=fs.readFileSync(path.join(__dirname,'native_wheel.py'))
           const result=await new Promise((resolve,reject)=>{
             const child=execFile('docker',['exec','-i','terra-sdk-chromium-hardware155-'+browserPid,
-              'python3','-',profile,JSON.stringify({...motion,screenPoint})],{timeout:10000},
+              'python3','-',profile,JSON.stringify({...motion,screenPoint,...timing})],{timeout:10000},
               (error,stdout)=>error?reject(error):resolve(JSON.parse(stdout)))
             child.stdin.end(script)
           })

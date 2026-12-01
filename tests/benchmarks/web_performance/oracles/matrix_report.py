@@ -61,7 +61,9 @@ def summarize(folder):
         run = trial['measurement']
         if (key in admitted or cell not in spec['cells'] or index not in range(-spec['warmups'], spec['trials'])
                 or trial['warmup'] != (index < 0) or run['release'] != spec['packages'][variant]
-                or run['inputs'] != spec['inputs'] or run['harness'] != spec['harnessSha256']):
+                or run['inputs'] != spec['inputs'] or run['harness'] != spec['harnessSha256']
+                or spec.get('display')=='headed-gpu-compositing' and not run.get('hardwareComposited')
+                or run.get('wheelDefault') != spec.get('wheelDefault', {}).get(variant) or run.get('wheelPhaseMs') is not None):
             raise ValueError('Conflicting matrix trial ' + str(key))
         raw = json.loads((Path(trial['directory'])/'measurements.json').read_text())
         memory = {p['name']: managed_memory(p) for p in raw['phases']}
@@ -72,7 +74,9 @@ def summarize(folder):
         for row in run['rows']:
             label = 'measure-' + row['name']
             row['flight'] = flight[label] if flight else None
-            row['completeRoute'] = not row['flight'] or row['flight'].get('sampledHeadings', {}).get('allInOrder', True)
+            trajectory = row['flight'] or {}
+            row['completeRoute'] = (trajectory.get('sampledHeadings', {}).get('allInOrder', True)
+                                    and trajectory.get('arcMotion', {}).get('followsArc', True))
             row['memory'] = memory.get(label, {'verified': False, 'upperBoundBytes': None})
             row['verifiedCeilingMs'] = verified_source_ceiling(cell, row, raw.get('masks', {}).get(label, {}))
         admitted[key] = run
@@ -99,11 +103,13 @@ def summarize(folder):
                 reasons = Counter(reason for r in rows for reason in r.get('reasons', []))
                 for row in rows:
                     if not row['completeRoute']:
-                        reasons['incomplete heading sequence'] += 1
+                        reasons['incorrect flight arc' if route == 'W2' else 'incomplete heading sequence'] += 1
+                    if route == 'W3' and not row.get('headingResponse'):
+                        reasons['heading response unmeasured'] += 1
                     if not row['memory']['verified']:
                         reasons['managed memory peak'] += 1
                 passed = sum(r['status'] in ('timing-passed', 'source-limited') and r['memory']['verified']
-                             and r['completeRoute']
+                             and r['completeRoute'] and (route != 'W3' or (r.get('headingResponse') or {}).get('passed', False))
                              for r in rows)
                 memory_bounds = [r['memory']['upperBoundBytes'] for r in rows if r['memory']['upperBoundBytes'] is not None]
                 result = {'cell':cell, 'variant':variant, 'phase':phase, 'conditioningRuns':warmups,
@@ -118,8 +124,19 @@ def summarize(folder):
                         'worstIntervalMs': max((f['submitIntervalMs']['maximum'] for f in flights), default=None),
                         'intervalsOverTwo60HzPeriods': sum(f['intervalsOverTwo60HzPeriods'] for f in flights),
                         'interveningRafCallbacks': sum(f['interveningRafCallbacks'] for f in flights)}
+                    if route == 'W2':
+                        arcs = [f['arcMotion'] for f in flights if 'arcMotion' in f]
+                        result['inFlight']['verifiedArcs'] = sum(a['followsArc'] for a in arcs)
+                        result['inFlight']['maxCameraUpdateIntervalMs'] = max(
+                            (a['maxUpdateIntervalMs'] for a in arcs), default=None)
                     if route == 'W3':
                         result['inFlight']['completeHeadingSequences'] = sum(f['sampledHeadings']['allInOrder'] for f in flights)
+                        headings = [r['headingResponse'] for r in rows if r.get('headingResponse')]
+                        result['headingMedianMs'] = distribution([h['callToSubmitMs']['p50'] for h in headings
+                                                                  if h['callToSubmitMs']['count']])
+                        result['headingTrialP95Ms'] = distribution([h['callToSubmitMs']['p95'] for h in headings
+                                                                    if h['callToSubmitMs']['count']])
+                        result['headingMissedDrawableFrames'] = sum(h['missedNextFrame'] for h in headings) if headings else None
                 if cell[1] in ('I', 'J'):
                     result['firstDetailMs'] = distribution([r['firstDetailedFrameMs'] for r in rows
                                                            if r.get('firstDetailedFrameMs') is not None])
@@ -132,7 +149,7 @@ def summarize(folder):
                     result['missedDrawableFrames'] = sum(missed) if missed and len(missed) == len(rows) else None
                 result['trialAtomicMaximumMs'] = distribution([r['atomicMaxMs'] for r in rows
                                                                if r.get('atomicMaxMs') is not None])
-                required = [result[k] for k in ('terminalMs', 'firstDetailMs', 'inputMedianMs') if k in result]
+                required = [result[k] for k in ('terminalMs', 'firstDetailMs', 'inputMedianMs', 'headingMedianMs') if k in result]
                 result['sampleComplete'] = (invalid == 0 and warmups == spec['warmups']
                                             and len(rows) == len(trials) == spec['trials'])
                 result['timingsRepeatable'] = result['sampleComplete'] and all(

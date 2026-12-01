@@ -84,8 +84,8 @@ window.geometryFixture = (() => {
     const layouts=new Map()
     for(const [key,row] of Object.entries(index.layouts)) layouts.set(key,Object.fromEntries(
       Object.entries(row).map(([k,id])=>[k,buffers.get(id)])))
-    const nav=scene.navigation,pool=scene.pipeline, fallback=nav.root
-    if(!fallback) throw Error('Permanent roots were not established')
+    const nav=scene.navigation,pool=scene.pipeline
+    if(!nav.root) throw Error('Permanent roots were not established')
     nav.pause()
     await nav.whenIdle()
     scene.cancelImagery()
@@ -134,32 +134,50 @@ window.geometryFixture = (() => {
         add(draw.positionKey,data,'vertex',quote.workspaceBytes,buffers.get('metric/'+draw.positionKey))
       }
     }
+    function frozenCapture(cut) {
+      return {draws:cut.draws,revision:cut.revision,viewRestricted:!!cut.viewRestricted,positions:new Map(cut.draws.map(d=>[d.slot,d.positionKey])),
+        retain(){return this},release(){}}
+    }
+    const rootKeys=new Set(root.draws.map(d=>d.positions))
+    const savedRoot=index.cuts.find(c=>c.root && !c.viewRestricted && c.draws.length===rootKeys.size &&
+      new Set(c.draws.map(d=>d.positionKey)).size===rootKeys.size && c.draws.every(d=>rootKeys.has(d.positionKey)))
+    if(!savedRoot)throw Error('Missing complete frozen geometry for the permanent roots')
+    const fallback=frozenCapture(savedRoot)
     const geometryBytes=[...resources.values()].reduce((n,r)=>n+(r.kind==='buffer'?r.bytes:0),0)
-    let resident=false, measuredGeometryUploads=0
+    let resident=false, measuredGeometryUploads=0, unfrozenPreparations=0
     if(geometryBytes<=pool.maximumGeometryBytes) {
-      const capture=root.groundCapture.retain()
       const spec={...root,id:'frozen-geometry',resources:[...resources.values()],cpuAssets:[],
-        groundCapture:capture,release:()=>capture.release()}
+        groundCapture:fallback,release:()=>fallback.release()}
       scene.specs.add(spec)
-      let stage
-      try {stage=pool.stageCut(spec,{root:true})} catch(e){capture.release();throw e}
-      await stage.promise
+      await pool.stageCut(spec,{root:true}).promise
       resident=true
+    }
+    // A capture containing only the original view's visible meshes can look
+    // complete to the normal planner because every remaining draw is visible.
+    // Preserve the recorded restriction for coarse, detailed and fade stages.
+    const stageCut=pool.stageCut.bind(pool)
+    pool.stageCut=(spec, options)=>{
+      if(spec.groundCapture?.viewRestricted)spec.viewRestricted=true
+      return stageCut(spec,options)
     }
     const prepareEntry=pool.prepareSurfaceEntry.bind(pool)
     pool.prepareSurfaceEntry=entry=>{
       if(entry.descriptor.kind==='buffer')++measuredGeometryUploads
       return prepareEntry(entry)
     }
-    const originalPrepare=pool.core.prepareGeometry.bind(pool.core)
-    pool.core.prepareGeometry=(capture,slot,...args)=>{
-      if(!capture.positions) return originalPrepare(capture,slot,...args)
+    function requireFrozen(capture) {
+      if(capture.positions)return
+      ++unfrozenPreparations
+      throw Error('Imagery replay requested live terrain geometry')
+    }
+    pool.core.prepareGeometry=(capture,slot)=>{
+      requireFrozen(capture)
       const key=capture.positions.get(slot)
+      if(!buffers.has(key))throw Error('Missing frozen position buffer for slot '+slot)
       return completed({data:buffers.get(key),metric:buffers.get('metric/'+key)})
     }
-    const nativeLayouts=scene.layouts.bind(scene)
     scene.layouts=async(capture,work,leases)=>{
-      if(!capture.positions)return nativeLayouts(capture,work,leases)
+      requireFrozen(capture)
       for(const key of new Set(capture.draws.map(geometryKey))) {
         const data=layouts.get(key),bytes=Object.values(data).reduce((sum,a)=>sum+a.byteLength,0)
         leases.set(key,await work.wait(pool.requestCpuAsset({source:scene.source,key:'frozen/layout/'+key,
@@ -171,8 +189,9 @@ window.geometryFixture = (() => {
     const distance=(a,b)=>Math.hypot(Math.log(a.range/b.range), (a.longitude-b.longitude)*Math.PI/180,
       (a.latitude-b.latitude)*Math.PI/180,a.yaw-b.yaw,a.tilt-b.tilt,(a.targetHeight-b.targetHeight)/Math.max(1,b.range))
     const cuts=index.cuts.filter(c=>!c.root)
-    for(const c of cuts) c.capture={draws:c.draws,revision:c.revision,positions:new Map(c.draws.map(d=>[d.slot,d.positionKey])),
-      retain(){return this},release(){}}
+    for(const c of cuts)c.capture=frozenCapture(c)
+    nav.root.release()
+    nav.root=fallback
     nav.converge=async(view,version,work,root)=>{
       if(root) throw Error('Unexpected terrain root demand during imagery replay')
       if(nav.display && nav.displayVersion===version) return true
@@ -194,7 +213,8 @@ window.geometryFixture = (() => {
     }
     nav.resume()
     return {sha256:index.sha256,bytes:body.byteLength,cuts:cuts.length,resident,geometryBytes,
-      get geometryPreparations(){return measuredGeometryUploads}}
+      get geometryPreparations(){return measuredGeometryUploads},
+      get unfrozenPreparations(){return unfrozenPreparations}}
   }
   return {recorder,replay}
 })()
