@@ -6,7 +6,7 @@
 
 ## 当前判断
 
-- **12 月 1 日 10:54，统一候选仍为地形 0/12、影像 0/24 通过正式验收。** 下表统计同一包 `41128d37` 的有效正式轮次，五个组合共取得 46 个有效正式轮次，其中 14 轮全项达标；31 个组合尚无该包的正式样本。分子要求同一轮所有阶段达标；预热与不同候选单列。桌面功能基线继续在本机 18766 运行。
+- **12 月 1 日 11:12，统一候选仍为地形 0/12、影像 0/24 通过正式验收。** 下表统计同一包 `41128d37` 的有效正式轮次，五个组合共取得 48 个有效正式轮次，其中 15 轮全项达标，四个组合已测满十轮；31 个组合尚无该包的正式样本。分子要求同一轮所有阶段达标；预热与不同候选单列。桌面功能基线继续在本机 18766 运行。
 - 北京斜视独立地形候选 `7302f6a3` 在 Direct 热缓存的一次硬件回放中，249 次航向输入均赶上下一帧，输入至提交 P95 为 2.3 ms，满收敛 100.5 ms，后台最长单步 1.9 ms。前一候选在相同输入、测试程序及硬件合成路径上的独立轮次分别为 15.0、133.3、4.8 ms。本轮计时门槛通过，仍须重复验证波动及独立画质对照。[本轮](../viewer_verify_output/performance-W3-T-kz915ay0/run.json) · [对照轮](../viewer_verify_output/performance-W3-T-rodicr37/run.json)
 - 地形候选修订 `9e49b05` 让高程重建、输入变更和拓扑共享同一个时间预算。真实 Wasm 回归覆盖了时限已到且仍有多个输入排队的情形。五个固定斜视相机前后各三轮，输入步骤 P99 从 1.48–1.66 ms 降到约 1.28 ms，六轮均请求相同的 2,039 条路径。关闭时限时逐字段及顺序一致；启用 1.25 ms 切片时绘制数和误差一致，五处按成员比较仅槽号和高程修订号不同，枚举顺序也有变化。硬件回放全部 249 次提交赶上下一帧，响应 P95 为 12.6 ms，满收敛 132.5 ms，终点拓扑、视图及覆盖一致。最长后台单步 12.6 ms，超过 2.5 ms。正式轨迹中能包含该单步的渲染主线程任务只有一个，墙钟 12.92 ms、线程 CPU 0.37 ms，具体等待点待查。[硬件回放](../viewer_verify_output/performance-W3-T-mhjubkky/run.json) · [线程计时](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/renderer-long-step.json) · [Wasm 构建](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/wasm-final.log) · [切片输出](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/fields-after-1.25.json)
 
@@ -15,10 +15,15 @@
 | 组合 | 整轮通过 / 已测 | 原始账本 |
 | --- | ---: | --- |
 | 北京滚轮，地形，Worker 冷缓存 | 3 / 10 | [地形滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-terrain/runs.jsonl) |
-| 北京滚轮，天地图影像，Worker 冷缓存 | 4 / 9 | [影像滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) |
+| 北京滚轮，天地图影像，Worker 冷缓存 | 5 / 10 | [影像滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) |
 | 北京—巴黎往返，地形，Worker 冷缓存 | 4 / 10 | [地形飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-terrain/runs.jsonl) |
-| 北京—巴黎往返，天地图影像，Worker 冷缓存 | 3 / 7 | [影像飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-imagery/runs.jsonl) |
+| 北京—巴黎往返，天地图影像，Worker 冷缓存 | 3 / 8 | [影像飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-imagery/runs.jsonl) |
 | 北京斜视，Blue Marble 影像，Direct 热缓存 | 0 / 10 | [斜视影像](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-orbit-blue/runs.jsonl) |
+
+- 天地图影像独立、Worker 冷缓存，北京首次拉近的十轮首批细节为 352–395 ms，满收敛 644–694 ms，两项样本变异系数分别为 3.20%、2.16%。返回全球及再次近景的首批细节波动仍为 24.96%、39.88%。跨洲影像去巴黎八轮中七轮在 566–640 ms 满收敛，另一轮用 2,210 ms，首批细节 1,869 ms。该次在抵达后约 63 ms 有一个渲染主线程 DOM 调度任务占用 1,625.35 ms 墙钟，线程 CPU 仅 1.47 ms；终点参考颜色和覆盖通过，等待的具体调用仍待定位。[北京十轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) · [跨洲慢样本原始追踪](../viewer_verify_output/performance-W2-I-2kkd2_30/renderer-tasks.json.gz)
+- 斜视地形候选 `66c6ae07` 在一轮独立硬件回放中提交全部 249 个航向，零次错过下一帧。响应 P95 为 14.4 ms，主线程 P95/P99 为 6.66/7.75 ms，后台最长单步 1.5 ms，满收敛 116.1 ms。另一合并包 `9afd40cc` 通过全部七项产品回归；其首轮候选预热地形计时通过，Blue Marble 影像后台单步超限。更早的坐标格式严格像素对照已覆盖四个不同眼点，诊断重绘的三角形和象限编号全部相同，正式着色在首次跨格式对照仍各有 31、19、9、4 个像素不同；相同格式重复画也有差异。独立计时与像素对照分别保留。[独立地形](../viewer_verify_output/performance-W3-T-rbk8sbj2/measurements.json) · [合并包回归](../viewer_verify_output/web-product-mx33ev76/report.json) · [四个相机画面](../viewer_verify_output/terrain-triangle-focus-cju2q89w/report.json)
+- 在冻结的 123 个返京地形片段上，桌面每次最多准备 16 项，四次 CPU 分项首批 16 个产物在 5.85–6.05 ms 完成，同时准备 123 项时为 46.65–47.29 ms。每次核对全部 4,525,296 字节和 12,138 个迭代步骤。单轮硬件阶段追踪中，同时准备数从最多 123 降至 16，但去返中间批次取消数从 5/5 升至 18/23。并发限制只恢复了首批产出速度，尚不能判断沿途画质和端到端速度。提交 `f1dcd54` 覆盖物理完成才归还名额、取消和替换；同 Wasm 的对照 `02a86fdc` 与修订包 `9e710c1e` 已进入独立计时。[CPU 交替对照](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-funded-coarse/one-wave-preparation/geometry-output.json) · [硬件准备与取消](../viewer_verify_output/flight-preparation-window-4hk_l23v/report.json)
+- 出发前完整地形的 `a5442a9f` 在一轮诊断中，去程出发时已显示 1,174 个片段，第一个在途发布把它替换为仅 11 个。返程相应为 1,166 和 19。这轮与一次独立计时各遇到一个未封存的地形块，两轮都作废。V48 通过本机代理补录两条实际 404，共 21,537 条响应，采集完成时上游连接为零。修订 `7b479d0` 让桌面 Globe 飞行途中的替换批次也先按完整地形报价，超预算仍采用视域裁剪；平面、普通交互和抵达后的精度分支已有回归。包 `078abd1a` 的实绘像素和无掩膜耗时与出发地形候选按同一 V48 比较。[上屏记录](../viewer_verify_output/performance-W2-T-3nqwnklt/measurements.json) · [封存与关闭](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v48-acquisition.json) · [发行包](../viewer_verify_output/web-perf-baseline.5zOtpV/desktop-flight-full-coverage/release/current/manifest.json)
 
 - 三个组合首次完成统一候选的十轮测量。北京滚轮地形首次近景满收敛 893–976 ms（样本变异系数 3.81%），输入 P95 为 9.4–20.6 ms（22.34%），三轮首次近景超过一帧时限。跨洲地形去、返程满收敛分别为 766–800 ms、516–583 ms（1.67%、3.91%），十轮中四轮全项通过。Blue Marble 斜视十轮都达到了 L7，耗时 240–280 ms，但十轮的主线程帧耗时均超标，其中六轮也超过后台单步上限。[逐阶段十轮样本与统计](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/first-three-desktop-ten-run-gaps.json)
 - `1d59db40` 的一次独立追踪捕获了去返各五次中间批次取消，十次都在资源准备阶段，每批仍有 94–213 项未就绪。去程一批在连续选择检查中从 144 降到 141、140，下一次保持在 140 即被取消。原包的七项产品回归通过。[取消时的资源与选择检查](../viewer_verify_output/flight-selection-progress-51k3cvh7/report.json) · [产品回执](../viewer_verify_output/web-product-kzb_5yeg/report.json)
