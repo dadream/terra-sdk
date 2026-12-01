@@ -6,7 +6,7 @@
 
 ## 当前判断
 
-- **12 月 1 日 12:14，统一候选仍为地形 0/12、影像 0/24 通过正式验收。** 下表统计同一包 `41128d37` 的有效正式轮次，六个组合共取得 51 个有效正式轮次，其中 15 轮全项达标，五个组合已测满十轮；30 个组合尚无该包的正式样本。分子要求同一轮所有阶段达标；预热与不同候选单列。桌面功能基线继续在本机 18766 运行。[同包验收报告](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/desktop-release-qualification-1142.json)
+- **12 月 1 日 12:14，统一候选仍为地形 0/12、影像 0/24 通过正式验收。** 下表统计同一包 `41128d37` 的有效正式轮次，六个组合共取得 51 个有效正式轮次，其中 15 轮全项达标，五个组合已测满十轮；30 个组合尚无该包的正式样本。分子要求同一轮所有阶段达标；预热与不同候选单列。桌面功能基线继续在本机 18766 运行。[同包验收报告](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/desktop-release-qualification-1214.json)
 - 北京斜视独立地形候选 `7302f6a3` 在 Direct 热缓存的一次硬件回放中，249 次航向输入均赶上下一帧，输入至提交 P95 为 2.3 ms，满收敛 100.5 ms，后台最长单步 1.9 ms。前一候选在相同输入、测试程序及硬件合成路径上的独立轮次分别为 15.0、133.3、4.8 ms。本轮计时门槛通过，仍须重复验证波动及独立画质对照。[本轮](../viewer_verify_output/performance-W3-T-kz915ay0/run.json) · [对照轮](../viewer_verify_output/performance-W3-T-rodicr37/run.json)
 - 地形候选修订 `9e49b05` 让高程重建、输入变更和拓扑共享同一个时间预算。真实 Wasm 回归覆盖了时限已到且仍有多个输入排队的情形。五个固定斜视相机前后各三轮，输入步骤 P99 从 1.48–1.66 ms 降到约 1.28 ms，六轮均请求相同的 2,039 条路径。关闭时限时逐字段及顺序一致；启用 1.25 ms 切片时绘制数和误差一致，五处按成员比较仅槽号和高程修订号不同，枚举顺序也有变化。硬件回放全部 249 次提交赶上下一帧，响应 P95 为 12.6 ms，满收敛 132.5 ms，终点拓扑、视图及覆盖一致。最长后台单步 12.6 ms，超过 2.5 ms。正式轨迹中能包含该单步的渲染主线程任务只有一个，墙钟 12.92 ms、线程 CPU 0.37 ms，具体等待点待查。[硬件回放](../viewer_verify_output/performance-W3-T-mhjubkky/run.json) · [线程计时](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/renderer-long-step.json) · [Wasm 构建](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/wasm-final.log) · [切片输出](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/fields-after-1.25.json)
 
@@ -31,6 +31,7 @@
 - 合并包 `d23a2c37` 的 V49 地形飞行去、返程分别在 915.6、616.1 ms 收敛，后台最长单步 0.6、1.0 ms。返程通过当轮门槛。去程主线程 P99 为 14.87 ms，五帧超过 12 ms。四帧的 Chromium 主帧任务墙钟为 9.06–13.02 ms，线程 CPU 为 0.88–1.27 ms，同帧还有 2.52–2.85 ms 的 DOM 任务。另一帧可见 3.50 ms 增量标记、6.28 ms C++ GC 清扫及后台任务。五处都保留在正式结果，已安排同步 GL 调用探针。[无探针计时](../viewer_verify_output/performance-W2-T-zw7zd_15/measurements.json) · [五帧任务及耗时](../viewer_verify_output/web-perf-baseline.5zOtpV/desktop-flight-and-upload-validation/slow-display-spans.json)
 - 提交 `5fda946` 使用既有 Terser 在 Mini Program 属性名池生成后重新分配局部变量名，复构并通过发布检查。核心大小由 358,570 B 缩至 356,522 B，Web 的 11 个文件 SHA-256 逐一相同。新完整包 `3d263306` 已生成，Web 产品回归已启动。原 `ab7dff33` 的队列将保留其原包编号。[新包清单](../viewer_verify_output/web-perf-baseline.5zOtpV/desktop-combined-performance-pool/release/current/manifest.json)
 - 临时内存浏览器配置只替换了诊断容器的配置目录，输入仍为相同 V36，测量证据仍存数据盘。巴黎、北京分别为 598.8、584.6 ms，最长后台步骤 2.4、2.6 ms。采样的浏览器主线程未进入可见的 FUSE 等待，容器与资源均已清零。磁盘配置的第二次诊断也未重现秒级停顿，当前证据不足以归因于配置写盘。[临时内存对照](../viewer_verify_output/flight-imagery-wait-dwt9igm3/report.json)
+- 首轮滚轮合并包 `ab7dff33` 的一帧输入、完整主线程和后台时间全部通过，首次北京近景停手后满收敛为 1,149.8 ms，超出预算 149.8 ms。精细地形前的完整粗批次为 220 个片段，提交前耗时 163.0 ms，同输入统一候选先提交的近景粗批次为 7 个片段、86.5 ms。修订 `e1141e9` 将完整粗批次限定在首次显示、飞行中或指定的抵达视图，普通滚轮优先准备可见片段。相机测试验证抵达版本只使用一次，后续滚轮和取消飞行不继承该标记。修订包 `e3be6a48` 完成构建，核心 356,693 B，正在复测同包的滚轮与跨洲。[三个同输入结果](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/wheel-draw-tail/coarse-cut-landing.json) · [候选清单](../viewer_verify_output/web-perf-baseline.5zOtpV/desktop-flight-only-coarse-cut/release/current/manifest.json)
 - 正式桌面硬件测试器已集成到功能主工作树（`fdc8a5d`）。测试器摘要与原矩阵完全相同，并在快速滚轮、跨洲影像与斜视各重算一个正式样本，三个与原账本逐字段一致。帧时钟、航向输入和浏览器调度优先级的回归通过。
 
 | 组合 | 整轮通过 / 已测 | 原始账本 |
