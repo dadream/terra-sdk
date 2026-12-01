@@ -6,6 +6,10 @@
 
 ## 当前判断
 
+- **12 月 1 日进度复核。** 正式候选 `41128d37` 的跨洲地形已积累 7 轮有效样本，其中 2 轮全部阶段通过。下表其余四组计数与 09:19 相同。截至本次核对，36 个独立组合中有 5 个取得正式样本，地形 0/12、影像 0/24 完成验收。功能基线继续在本机 18766 运行。[跨洲地形账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-terrain/runs.jsonl)
+- 北京斜视独立地形候选 `7302f6a3` 在 Direct 热缓存的一次硬件回放中，249 次航向输入均赶上下一帧，输入至提交 P95 为 2.3 ms，满收敛 100.5 ms，后台最长单步 1.9 ms。前一候选在相同输入、测试程序及硬件合成路径上的独立轮次分别为 15.0、133.3、4.8 ms。本轮计时门槛通过，仍须重复验证波动及独立画质对照。[本轮](../viewer_verify_output/performance-W3-T-kz915ay0/run.json) · [对照轮](../viewer_verify_output/performance-W3-T-rodicr37/run.json)
+- 地形候选修订 `9e49b05` 让高程重建、输入变更和拓扑共享同一个时间预算。真实 Wasm 回归覆盖了时限已到且仍有多个输入排队的情形。五个固定斜视相机前后各三轮，输入步骤 P99 从 1.48–1.66 ms 降到约 1.28 ms，六轮均请求相同的 2,039 条路径。关闭时限时逐字段及顺序一致；启用 1.25 ms 切片时绘制数和误差一致，拓扑与字段摘要仍有差异。该包 `0c21529d` 需要完成画面及硬件回放核对。[Wasm 构建](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/wasm-final.log) · [切片输出](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/fields-after-1.25.json)
+
 - **12 月 1 日 09:19，功能基线可继续使用，性能里程碑尚未达到。** 北京滚轮候选 `ce0ee51d` 的七项产品回归全部通过，包括两种图源的滚轮更新；测试夹具已关闭。下表按统一候选 `41128d37` 的正式有效轮次统计，分子要求同一轮所有阶段都通过。五个组合已有正式样本，尚无组合达到十轮放行条件。其余 31 个组合尚无该候选的正式样本。地形、影像分别通过后再进行联合验收。[七项产品回执](../viewer_verify_output/web-product-2xm45ud2/report.json) · [路线及验收口径](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md)
 
 | 组合 | 整轮通过 / 已测 | 原始账本 |
