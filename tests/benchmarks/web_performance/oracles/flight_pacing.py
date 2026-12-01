@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analyze import metrics
+from routes import FLIGHT_ROUTES
 
 
 def pacing(folder):
@@ -59,7 +60,7 @@ def arc_motion(start, finish, frames):
 
 
 def flight_phases(run, data):
-    if (run['route'] not in ('W2', 'W3') or run['acquire'] or run['profileActions'] or run['recordGeometry']
+    if (run['route'] not in (*FLIGHT_ROUTES, 'W3') or run['acquire'] or run['profileActions'] or run['recordGeometry']
             or run['errors'] or run['runnerExit'] or not run['profileRemoved'] or not data['completed']):
         raise ValueError('Expected a completed uninstrumented, offline flight')
     phases = []
@@ -89,7 +90,7 @@ def flight_phases(run, data):
                 seenDuringMotion=sum(job['key'] in submitted for job in stages),
                 seenOnlyLater=sum(job['key'] in later for job in stages),
                 cancelled=sum(job.get('error') == 'AbortError' for job in stages))
-        if run['route'] == 'W2' and run.get('variant') == 'standard':
+        if run['route'] in FLIGHT_ROUTES and run.get('variant') == 'standard':
             trace = run['trace']
             start = [trace['view']['target']['longitudeDegrees'], trace['view']['target']['latitudeDegrees']]
             for motion in trace['motions']:

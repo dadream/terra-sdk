@@ -211,9 +211,15 @@ void (async () => {
   window.bench = {ready:true,config,report,
     async initial(){
       if(config.group==='I') {
+        report.geometrySetup = []
+        const mark = stage => report.geometrySetup.push({stage,at:now()})
+        mark('waiting for roots')
         while(!nav.root) await frame()
+        // Hold native terrain while the already verified archive is copied
+        // into the browser. Resume only after installing the replay geometry.
+        nav.pause()
         report.reference=[]
-        report.geometry=await window.geometryFixture.replay(scene,report.reference)
+        report.geometry=await window.geometryFixture.replay(scene,report.reference,mark)
         viewer.camera.setView(trace.view)
       }
       if(config.variant==='cold-flight') return

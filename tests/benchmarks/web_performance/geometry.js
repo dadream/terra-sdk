@@ -69,8 +69,10 @@ window.geometryFixture = (() => {
     }
     return {snapshot,finish}
   }
-  async function replay(scene,reference) {
+  async function replay(scene,reference,mark) {
+    mark('fetching archive')
     const [index,body]=await Promise.all([fetch('/geometry/cuts.json').then(r=>r.json()),fetch('/geometry/buffers.bin').then(r=>r.arrayBuffer())])
+    mark('checking archive')
     const hash=await crypto.subtle.digest('SHA-256',body)
     if(index.sha256!==Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join(''))throw Error('Frozen geometry checksum mismatch')
     const buffers=new Map()
@@ -86,7 +88,7 @@ window.geometryFixture = (() => {
       Object.entries(row).map(([k,id])=>[k,buffers.get(id)])))
     const nav=scene.navigation,pool=scene.pipeline
     if(!nav.root) throw Error('Permanent roots were not established')
-    nav.pause()
+    mark('draining live navigation')
     await nav.whenIdle()
     scene.cancelImagery()
     await Promise.all([...scene.imageryJobs])
@@ -146,6 +148,7 @@ window.geometryFixture = (() => {
     const geometryBytes=[...resources.values()].reduce((n,r)=>n+(r.kind==='buffer'?r.bytes:0),0)
     let resident=false, measuredGeometryUploads=0, unfrozenPreparations=0
     if(geometryBytes<=pool.maximumGeometryBytes) {
+      mark('pinning geometry')
       const spec={...root,id:'frozen-geometry',resources:[...resources.values()],cpuAssets:[],
         groundCapture:fallback,release:()=>fallback.release()}
       scene.specs.add(spec)
@@ -212,6 +215,7 @@ window.geometryFixture = (() => {
       return true
     }
     nav.resume()
+    mark('fixture installed')
     return {sha256:index.sha256,bytes:body.byteLength,cuts:cuts.length,resident,geometryBytes,
       get geometryPreparations(){return measuredGeometryUploads},
       get unfrozenPreparations(){return unfrozenPreparations}}

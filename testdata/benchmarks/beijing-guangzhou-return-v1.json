@@ -1,0 +1,16 @@
+{
+  "id": "beijing-guangzhou-return-v1",
+  "viewport": {"width": 1280, "height": 757, "devicePixelRatio": 1},
+  "verticalFovRadians": 0.5235987755982988,
+  "terrainPixelError": 1.25,
+  "imageryPixelError": 1.25,
+  "view": {
+    "schema": "terra.view-state.v2", "mode": "globe",
+    "target": {"longitudeDegrees": 116.4074, "latitudeDegrees": 39.9042, "heightMeters": 0},
+    "rangeMeters": 14000, "headingDegrees": 0, "tiltDegrees": 45
+  },
+  "motions": [
+    {"kind": "flight", "path": "arc", "durationMs": 4000, "name": "guangzhou", "coordinate": [113.2644,23.1291,0]},
+    {"kind": "flight", "path": "arc", "durationMs": 4000, "name": "beijing", "coordinate": [116.4074,39.9042,0]}
+  ]
+}

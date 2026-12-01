@@ -14,6 +14,7 @@ from PIL import Image, ImageChops
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(Path.cwd() / 'tests/benchmarks/web_performance'))
 import run as benchmark
+from routes import FLIGHT_ROUTES
 
 
 def compare(probe, sample):
@@ -37,8 +38,8 @@ def compare(probe, sample):
 
 
 def verify(parser, args):
-    if args.route not in ('W2', 'W3') or args.variant != 'standard' or args.group not in ('I', 'T') or args.acquire:
-        parser.error('Use an offline standard W2 or W3 terrain or imagery replay')
+    if args.route not in (*FLIGHT_ROUTES, 'W3') or args.variant != 'standard' or args.group not in ('I', 'T') or args.acquire:
+        parser.error('Use an offline standard W2G, W2 or W3 terrain or imagery replay')
     output = benchmark.OUTPUT
     subprocess.run(['mountpoint', '-q', output], check=True)
     next(output.iterdir())
@@ -82,7 +83,7 @@ def verify(parser, args):
         terminal = json.loads((folder / 'reference.json').read_text())
         samples = [compare(probe, sample) for sample in data['flightCoverage']]
         phases = (['measure-' + leg['name'] for leg in meta['trace']['motions']]
-                  if args.route == 'W2' else ['measure-reverse-0'])
+                  if args.route in FLIGHT_ROUTES else ['measure-reverse-0'])
         expected = [(name, i) for name in phases for i in range(5)]
         clean = (data['completed'] and meta['profileRemoved'] and not meta['runnerExit'] and not meta['errors']
                  and data['cleanup'] == {'cpu': 0, 'gpu': 0, 'core': True, 'requests': 0})

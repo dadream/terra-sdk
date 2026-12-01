@@ -20,14 +20,14 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageChops
 from replay_store import ReplayStore
+from routes import FLIGHT_ROUTES, ROUTES
 import reference_pixels
 
 ROOT = Path(__file__).resolve().parents[3]
-OUTPUT = ROOT / 'viewer_verify_output'
+OUTPUT = Path(os.getenv('TERRA_WEB_PERFORMANCE_OUTPUT_ROOT', ROOT / 'viewer_verify_output')).resolve()
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT/'scripts'))
 from workstation_web_state import upstream_state
-ROUTES = {'W1':'beijing-wheel-v1', 'W2':'beijing-paris-return-v1', 'W3':'beijing-oblique-reverse-v1', 'taian':'taian-rapid-zoom-v1', 'W1X':'beijing-native-wheel-v1'}
 
 
 def harness_digest():
@@ -95,7 +95,7 @@ def run(parser, args):
     if args.route=='W1X' and not args.native_wheel: parser.error('W1X requires --native-wheel --headed')
     if args.variant!='standard' and args.group!='J': parser.error('Product variations require a joint run')
     if args.variant=='switch-source' and args.route!='W1': parser.error('Switch sources on the wheel route')
-    if args.variant in ('cold-flight','reverse-flight') and args.route!='W2': parser.error('Select the flight route')
+    if args.variant in ('cold-flight','reverse-flight') and args.route not in FLIGHT_ROUTES: parser.error('Select a flight route')
     if args.variant=='cold-flight' and args.cache!='cold': parser.error('Cold flight requires a new cache')
     if args.record_colors and (args.group!='I' or args.acquire): parser.error('Freeze colors from an offline imagery-only run')
     geometry = args.geometry_dir
@@ -129,16 +129,19 @@ def run(parser, args):
     if harness_digest()!=LOADED_HARNESS:
         parser.error('Benchmark source changed while waiting for the GPU')
     config['harnessSha256']=LOADED_HARNESS
+    assets = {}
     if geometry and not args.record_geometry:
         receipt=json.loads((geometry/'receipt.json').read_text())
         if not receipt.get('usable'): parser.error('Reference geometry lacks converged, error-free endpoints')
         if (receipt['traceSha256'],receipt['source'])!=(config['traceSha256'],args.source):
             parser.error('Reference source or route differs from this replay')
         for name,sha in receipt['files'].items():
-            if hashlib.sha256((geometry/name).read_bytes()).hexdigest()!=sha:
+            body = (geometry/name).read_bytes()
+            if hashlib.sha256(body).hexdigest()!=sha:
                 parser.error('Reference geometry digest mismatch')
+            if args.group == 'I' and name in ('buffers.bin', 'cuts.json'):
+                assets['/geometry/'+name] = ('application/octet-stream', body)
 
-    assets = {}
     for name in ('terra_browser_bundle.js','terra_worker.js','terra_sdk.wasm'):
         data = (args.release/'web'/name).read_bytes()
         assert hashlib.sha256(data).hexdigest()==release['files']['web/'+name]
@@ -182,10 +185,7 @@ def run(parser, args):
         def do_GET(self):
             route = urlsplit(self.path).path
             try:
-                if args.group=='I' and route in ('/geometry/buffers.bin','/geometry/cuts.json'):
-                    body=(geometry/route.rsplit('/',1)[1]).read_bytes()
-                    status,mime,checksum=200,'application/octet-stream',None
-                elif route in assets:
+                if route in assets:
                     mime,body = assets[route]
                     status,checksum=200,None
                 else:

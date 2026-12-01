@@ -6,10 +6,10 @@ module.exports=async({call,evaluate,deadline,browserPid,profile})=>{
   const out=process.env.TERRA_PERFORMANCE_OUTPUT
   let ready=false,report={},failure
   const dispatch=[],masks={}
-  async function invoke(expression) {
+  async function invoke(expression, expires = deadline) {
     await evaluate(`window.benchCall={done:false};Promise.resolve().then(()=>${expression}).then(
       ()=>window.benchCall.done=true,e=>{window.benchCall.error=String(e);window.benchCall.done=true});true`)
-    while(Date.now()<deadline) {
+    while(Date.now()<expires) {
       const result=await evaluate('window.benchCall')
       if(result.error) throw Error(result.error)
       if(result.done) return
@@ -100,7 +100,7 @@ module.exports=async({call,evaluate,deadline,browserPid,profile})=>{
   finally {
     if (ready) {
       try {
-        await invoke('Promise.resolve(window.bench.close()).then(r=>{window.benchClose=r})')
+        await invoke('Promise.resolve(window.bench.close()).then(r=>{window.benchClose=r})', Date.now()+18000)
       } catch (e) { failure=(failure||'')+' teardown '+e }
       try {report=await evaluate('window.benchClose || window.bench.report || {}')} catch(e){failure=(failure||'')+' report '+e}
     }

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from matrix_report import summarize
+from routes import PRIMARY_FLIGHT_ROUTE
 from run import harness_digest
 
 
@@ -13,7 +14,7 @@ def release_report(release, matrices):
     package = json.loads((release / 'manifest.json').read_text())['id']
     harness = harness_digest()
     cells = {}
-    for route, execution, cache in itertools.product(('W1X', 'W2', 'W3'), ('direct', 'worker'), ('cold', 'warm')):
+    for route, execution, cache in itertools.product(('W1X', PRIMARY_FLIGHT_ROUTE, 'W3'), ('direct', 'worker'), ('cold', 'warm')):
         # Terrain uses resident L0 imagery. Qualify each real imagery source separately.
         for group, source in (('T', 'tianditu-img-c'), ('I', 'tianditu-img-c'), ('I', 'blue-marble')):
             key = (route, group, source, execution, cache)

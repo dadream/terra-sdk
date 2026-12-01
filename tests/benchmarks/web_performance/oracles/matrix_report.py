@@ -1,6 +1,7 @@
 """Report measured A/B trials separately from conditioning runs and incomplete attempts."""
 import argparse
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 from statistics import mean, stdev
@@ -8,9 +9,10 @@ import sys
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
-from analyze import metrics
+from analyze import hardware_webgl, metrics
 from flight_pacing import flight_phases
-from run import ROOT, ROUTES
+from routes import FLIGHT_ROUTES, ROUTES
+from run import ROOT
 
 
 def distribution(values):
@@ -62,13 +64,16 @@ def summarize(folder):
         if (key in admitted or cell not in spec['cells'] or index not in range(-spec['warmups'], spec['trials'])
                 or trial['warmup'] != (index < 0) or run['release'] != spec['packages'][variant]
                 or run['inputs'] != spec['inputs'] or run['harness'] != spec['harnessSha256']
+                or 'traceSha256' in spec and run.get('traceSha256') != spec['traceSha256'][cell[0]]
                 or spec.get('display')=='headed-gpu-compositing' and not run.get('hardwareComposited')
                 or run.get('wheelDefault') != spec.get('wheelDefault', {}).get(variant) or run.get('wheelPhaseMs') is not None):
             raise ValueError('Conflicting matrix trial ' + str(key))
         raw = json.loads((Path(trial['directory'])/'measurements.json').read_text())
+        if spec.get('display') == 'headed-gpu-compositing' and not hardware_webgl(raw):
+            raise ValueError('Software or unverified WebGL renderer in ' + str(trial['directory']))
         memory = {p['name']: managed_memory(p) for p in raw['phases']}
         flight = {}
-        if cell[0] in ('W2', 'W3') and index >= 0:
+        if cell[0] in (*FLIGHT_ROUTES, 'W3') and index >= 0:
             metadata = json.loads((Path(trial['directory'])/'run.json').read_text())
             flight = {p['phase']: p for p in flight_phases(metadata, raw)}
         for row in run['rows']:
@@ -84,7 +89,10 @@ def summarize(folder):
     results = []
     for cell in spec['cells']:
         route = cell[0]
-        trace = json.loads((ROOT / 'testdata/benchmarks' / (ROUTES[route] + '.json')).read_text())
+        trace_bytes = (ROOT / 'testdata/benchmarks' / (ROUTES[route] + '.json')).read_bytes()
+        if 'traceSha256' in spec and hashlib.sha256(trace_bytes).hexdigest() != spec['traceSha256'][route]:
+            raise ValueError(f'Route trace changed for {route}')
+        trace = json.loads(trace_bytes)
         motions = trace.get('motions') or [trace['motion']]
         for variant in spec['packages']:
             key = lambda index: (*cell, index, variant)
@@ -103,7 +111,7 @@ def summarize(folder):
                 reasons = Counter(reason for r in rows for reason in r.get('reasons', []))
                 for row in rows:
                     if not row['completeRoute']:
-                        reasons['incorrect flight arc' if route == 'W2' else 'incomplete heading sequence'] += 1
+                        reasons['incorrect flight arc' if route in FLIGHT_ROUTES else 'incomplete heading sequence'] += 1
                     if route == 'W3' and not row.get('headingResponse'):
                         reasons['heading response unmeasured'] += 1
                     if not row['memory']['verified']:
@@ -116,7 +124,7 @@ def summarize(folder):
                           'measuredRuns':len(trials), 'invalidAttempts':invalid, 'targetRuns':spec['trials'],
                           'passingRuns':passed, 'reasons':dict(reasons), 'terminalMs':timing,
                           'maxManagedUpperBoundBytes':max(memory_bounds, default=None)}
-                if route in ('W2', 'W3'):
+                if route in (*FLIGHT_ROUTES, 'W3'):
                     flights = [r['flight'] for r in rows if r['flight']]
                     result['inFlight'] = {
                         'runs': len(flights),
@@ -124,7 +132,7 @@ def summarize(folder):
                         'worstIntervalMs': max((f['submitIntervalMs']['maximum'] for f in flights), default=None),
                         'intervalsOverTwo60HzPeriods': sum(f['intervalsOverTwo60HzPeriods'] for f in flights),
                         'interveningRafCallbacks': sum(f['interveningRafCallbacks'] for f in flights)}
-                    if route == 'W2':
+                    if route in FLIGHT_ROUTES:
                         arcs = [f['arcMotion'] for f in flights if 'arcMotion' in f]
                         result['inFlight']['verifiedArcs'] = sum(a['followsArc'] for a in arcs)
                         result['inFlight']['maxCameraUpdateIntervalMs'] = max(

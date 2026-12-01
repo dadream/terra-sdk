@@ -1,5 +1,6 @@
 """Qualify a desktop Web release, optionally alternating it with a comparison release."""
 import argparse
+import hashlib
 import itertools
 import json
 from pathlib import Path
@@ -8,7 +9,8 @@ import subprocess
 import sys
 
 from analyze import analyze
-from run import OUTPUT, HERE, ROUTES, harness_digest
+from routes import PRIMARY_FLIGHT_ROUTE, ROUTES
+from run import OUTPUT, HERE, ROOT, harness_digest
 
 
 def main():
@@ -19,7 +21,7 @@ def main():
     parser.add_argument('--baseline',required=True,type=Path)
     parser.add_argument('--candidate',type=Path,help='Optional second release for paired trials')
     parser.add_argument('--browser',required=True)
-    parser.add_argument('--routes',nargs='+',choices=ROUTES,default=['W1','W2','W3'])
+    parser.add_argument('--routes',nargs='+',choices=ROUTES,default=['W1X',PRIMARY_FLIGHT_ROUTE,'W3'])
     parser.add_argument('--groups',nargs='+',choices=['T','I','J'],default=['T','I','J'])
     parser.add_argument('--sources',nargs='+',choices=['blue-marble','tianditu-img-c'],default=['blue-marble','tianditu-img-c'])
     parser.add_argument('--executions',nargs='+',choices=['direct','worker'],default=['direct','worker'])
@@ -40,9 +42,12 @@ def main():
         paths['B']=args.candidate.resolve()
     releases={k:json.loads((v/'manifest.json').read_text())['id'] for k,v in paths.items()}
     harness=harness_digest()
+    traces={route:hashlib.sha256((ROOT/'testdata/benchmarks'/(ROUTES[route]+'.json')).read_bytes()).hexdigest()
+            for route in args.routes}
     cells=list(itertools.product(args.routes,args.groups,args.sources,args.executions,args.caches))
     spec={'inputs':inventory['sha256'],'packages':releases,'cells':[list(x) for x in cells],
-          'warmups':2,'trials':10,'harnessSha256':harness,'browser':args.browser,'display':'headed-gpu-compositing'}
+          'warmups':2,'trials':10,'harnessSha256':harness,'browser':args.browser,'display':'headed-gpu-compositing',
+          'traceSha256':traces}
     if args.wheel_default:
         spec['wheelDefault']=dict(zip('AB',args.wheel_default))
     manifest=args.output/'matrix.json'
@@ -73,7 +78,8 @@ def main():
                 if child.returncode==0 and (out/'run.json').is_file():
                     run=analyze(out)
                     result.update(integrity=run['inputs']==inventory['sha256'] and run['release']==releases[version]
-                                  and run['harness']==harness and run['hardwareComposited'],measurement=run)
+                                  and run['harness']==harness and run['hardwareComposited']
+                                  and run['traceSha256']==traces[route],measurement=run)
                 with path.open('a') as ledger: ledger.write(json.dumps(result)+'\n')
                 if not result['integrity']: raise SystemExit('Trial integrity failure; inspect '+str(out))
 

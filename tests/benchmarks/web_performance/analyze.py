@@ -5,6 +5,8 @@ import math
 from pathlib import Path
 from statistics import mean, stdev
 
+from routes import FLIGHT_ROUTES
+
 
 def percentile(values, fraction):
     return sorted(values)[math.ceil(len(values)*fraction)-1] if values else None
@@ -41,13 +43,25 @@ def heading_response(data, label, samples):
                 passed=complete and late == 0 and elapsed['p95'] <= 1000/60)
 
 
+def hardware_webgl(data):
+    environment = data.get('environment', {})
+    renderer = environment.get('renderer')
+    version = environment.get('webgl')
+    software = ('swiftshader', 'llvmpipe', 'softpipe', 'lavapipe', 'software rasterizer', 'gdi generic')
+    return (isinstance(renderer, str) and bool(renderer.strip()) and
+            isinstance(version, str) and version.startswith('WebGL 2') and
+            not any(name in renderer.lower() for name in software))
+
+
 def analyze(folder):
     run=json.loads((folder/'run.json').read_text())
     data=json.loads((folder/'measurements.json').read_text())
     reference=json.loads((folder/'reference.json').read_text()) if (folder/'reference.json').is_file() else {}
     gpu_file=folder/'gpu-features.json'
     features=json.loads(gpu_file.read_text()).get('featureStatus',{}) if gpu_file.is_file() else {}
-    hardware_composited=bool(run.get('headed') and features.get('gpu_compositing')=='enabled' and features.get('webgl')=='enabled')
+    gpu_renderer = hardware_webgl(data)
+    hardware_composited=bool(run.get('headed') and gpu_renderer and
+                             features.get('gpu_compositing')=='enabled' and features.get('webgl')=='enabled')
     frames_file=folder/'renderer-frames.json'
     renderer_phases=json.loads(frames_file.read_text())['phases'] if frames_file.is_file() else {}
     rows=[]
@@ -82,7 +96,7 @@ def analyze(folder):
         final=phase['state']
         reasons=[]
         if not data.get('completed') or run['runnerExit'] or run['errors'] or not run['profileRemoved']: reasons.append('run incomplete')
-        if not data.get('environment',{}).get('renderer') or 'swiftshader' in data['environment']['renderer'].lower() or not data['environment']['webgl'].startswith('WebGL 2'): reasons.append('hardware missing')
+        if not gpu_renderer: reasons.append('hardware missing')
         if run['acquire'] or run.get('recordGeometry'): reasons.append('acquisition run')
         if run.get('wheelPhaseMs') is not None: reasons.append('diagnostic input phase')
         if run.get('profileActions'): reasons.append('instrumented run')
@@ -136,7 +150,7 @@ def analyze(folder):
                 reasons.append('wheel displacement')
         if run.get('variant')=='switch-source' and (data.get('wrongSource') or data.get('firstNewSourceMs') is None):
             reasons.append('source switch')
-        if run['route']=='W2':
+        if run['route'] in FLIGHT_ROUTES:
             target=next(m['coordinate'] for m in run['trace']['motions'] if m['name']==name)
             if run.get('variant')=='reverse-flight' and name==names[0]:
                 start=run['trace']['view']['target'];target=[start['longitudeDegrees'],start['latitudeDegrees']]
@@ -157,7 +171,7 @@ def analyze(folder):
             'fullMs':phase['stableFromMs'] if phase['stable'] else None,'terminal':final,'reference':check,'sourceCeilingMs':phase.get('limitedFromMs'),
             'stageMs':times,'atomicMaxMs':d['tasks']['maximumAtomicMs'],'coordinator':d['frameCoordinator']['frame']})
     return {'hardwareComposited':hardware_composited,'gpuFeatures':features,'run':str(folder),'mode':[run[k] for k in ('group','route','source','execution','cache')]+[run.get('variant','standard')],
-            'inputs':run['inputsSha256'],'release':run['release'],'harness':run['harnessSha256'],
+            'inputs':run['inputsSha256'],'release':run['release'],'harness':run['harnessSha256'],'traceSha256':run['traceSha256'],
             'wheelDefault':run.get('wheelDefault'),'wheelPhaseMs':run.get('wheelPhaseMs'),'rows':rows}
 
 
