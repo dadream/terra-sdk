@@ -39,6 +39,19 @@ def harness_digest():
 LOADED_HARNESS = harness_digest()
 
 
+def frozen_root_proof(release_dir, geometry_dir, binding):
+    run = subprocess.run(['node', HERE/'root_metric_proof.js', release_dir, geometry_dir,
+                          binding['package']['execution']], capture_output=True, check=False, timeout=15)
+    if run.returncode:
+        raise ValueError('Frozen root metric proof failed: '+run.stderr.decode(errors='replace').strip())
+    proof = json.loads(run.stdout)
+    if proof.get('package') != binding['package'] or proof.get('archive') != binding['archive']:
+        raise ValueError('Frozen root metric proof differs from the verified release or geometry receipt')
+    if proof.get('status') not in ('available', 'unsupported'):
+        raise ValueError('Invalid frozen root metric proof status')
+    return run.stdout
+
+
 def same_view(actual, reference):
     if actual.keys() != reference.keys(): return False
     for name, expected in reference.items():
@@ -98,7 +111,7 @@ def run(parser, args):
     if args.variant in ('cold-flight','reverse-flight') and args.route not in FLIGHT_ROUTES: parser.error('Select a flight route')
     if args.variant=='cold-flight' and args.cache!='cold': parser.error('Cold flight requires a new cache')
     if args.record_colors and (args.group!='I' or args.acquire): parser.error('Freeze colors from an offline imagery-only run')
-    geometry = args.geometry_dir
+    geometry = args.geometry_dir.resolve() if args.geometry_dir else None
     if geometry or args.group == 'I' or args.record_geometry:
         if not geometry or not geometry.resolve().is_relative_to(OUTPUT.resolve()):
             parser.error('Supply a geometry directory on the test volume')
@@ -109,7 +122,8 @@ def run(parser, args):
             parser.error('Reference recording did not finish with a verified receipt')
     out = Path(tempfile.mkdtemp(prefix='performance-'+args.route+'-'+args.group+'-',dir=OUTPUT))
     print(out,flush=True)
-    release = json.loads((args.release/'manifest.json').read_text())
+    release_dir = args.release.resolve()
+    release = json.loads((release_dir/'manifest.json').read_text())
     route = (ROOT/'testdata/benchmarks'/(ROUTES[args.route]+'.json')).read_bytes()
     config = {k:getattr(args,k) for k in ('route','group','source','execution','cache','acquire','headed','native_wheel','variant')}
     if args.wheel_phase_ms is not None:
@@ -131,7 +145,8 @@ def run(parser, args):
     config['harnessSha256']=LOADED_HARNESS
     assets = {}
     if geometry and not args.record_geometry:
-        receipt=json.loads((geometry/'receipt.json').read_text())
+        receipt_bytes=(geometry/'receipt.json').read_bytes()
+        receipt=json.loads(receipt_bytes)
         if not receipt.get('usable'): parser.error('Reference geometry lacks converged, error-free endpoints')
         if (receipt['traceSha256'],receipt['source'])!=(config['traceSha256'],args.source):
             parser.error('Reference source or route differs from this replay')
@@ -143,9 +158,18 @@ def run(parser, args):
                 assets['/geometry/'+name] = ('application/octet-stream', body)
 
     for name in ('terra_browser_bundle.js','terra_worker.js','terra_sdk.wasm'):
-        data = (args.release/'web'/name).read_bytes()
+        data = (release_dir/'web'/name).read_bytes()
         assert hashlib.sha256(data).hexdigest()==release['files']['web/'+name]
         assets['/'+name]=('application/wasm' if name.endswith('wasm') else 'text/javascript',data)
+    if args.group=='I':
+        asset='web/'+('terra_browser_bundle.js' if args.execution=='direct' else 'terra_worker.js')
+        config['rootMetricProof']={
+            'package':{'id':release['id'],'execution':args.execution,'asset':asset,
+                       'assetSha256':release['files'][asset]},
+            'archive':{'receiptSha256':hashlib.sha256(receipt_bytes).hexdigest(),
+                       'cutsSha256':receipt['files']['cuts.json'],'buffersSha256':receipt['files']['buffers.bin'],
+                       'traceSha256':receipt['traceSha256'],'source':receipt['source'],
+                       'referenceRelease':receipt.get('referenceRelease')}}
     solid = io.BytesIO()
     Image.new('RGB',(256,256),(135,145,155)).save(solid,format='PNG')
     assets.update({'/':('text/html',b'<!doctype html><meta charset=utf-8><link rel=icon href="data:,"><style>*{margin:0}canvas{position:relative;top:.5px;display:block;width:1280px;height:757px}</style><canvas></canvas><script src="/terra_browser_bundle.js"></script><script src="/scenarios.js"></script><script src="/coverage.js"></script><script src="/geometry.js"></script><script src="/task_timer_trace.js"></script><script src="/bench.js"></script>'),
@@ -188,6 +212,9 @@ def run(parser, args):
                 if route in assets:
                     mime,body = assets[route]
                     status,checksum=200,None
+                elif route=='/geometry/root-metric-proof.json' and args.group=='I':
+                    body=frozen_root_proof(release_dir,geometry,config['rootMetricProof'])
+                    status,mime,checksum=200,'application/json',hashlib.sha256(body).hexdigest()
                 else:
                     status,mime,checksum,body=store.get(route)
             except Exception as exc:
@@ -284,8 +311,7 @@ def run(parser, args):
                 (geometry/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
                 if not receipt['usable']: raise SystemExit('Incomplete reference endpoints; see '+str(geometry/'receipt.json'))
             else:
-                expected=json.loads((geometry/'receipt.json').read_text())
-                reference={p['name']:p for p in expected['endpoints']}
+                reference={p['name']:p for p in receipt['endpoints']}
                 checks={}
                 for endpoint,name in zip(endpoints,masks):
                     label=endpoint['name']; ref=reference[label]

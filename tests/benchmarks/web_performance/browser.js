@@ -219,7 +219,7 @@ void (async () => {
         // into the browser. Resume only after installing the replay geometry.
         nav.pause()
         report.reference=[]
-        report.geometry=await window.geometryFixture.replay(scene,report.reference,mark)
+        report.geometry=await window.geometryFixture.replay(scene,report.reference,mark,config.rootMetricProof)
         viewer.camera.setView(trace.view)
       }
       if(config.variant==='cold-flight') return
