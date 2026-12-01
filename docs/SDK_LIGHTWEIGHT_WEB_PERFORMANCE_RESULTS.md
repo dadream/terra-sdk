@@ -6,6 +6,19 @@
 
 ## 当前判断
 
+- **12 月 1 日 09:04，功能基线可继续使用，性能里程碑尚未达到。** 北京滚轮候选 `ce0ee51d` 的七项产品回归全部通过，包括两种图源的滚轮更新；测试夹具已关闭。下表按统一候选 `41128d37` 的正式有效轮次统计，分子要求同一轮所有阶段都通过。五个组合已有正式样本，尚无组合达到十轮放行条件。其余 31 个组合尚无该候选的正式样本。地形、影像分别通过后再进行联合验收。[七项产品回执](../viewer_verify_output/web-product-2xm45ud2/report.json) · [路线及验收口径](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md)
+
+| 组合 | 整轮通过 / 已测 | 原始账本 |
+| --- | ---: | --- |
+| 北京滚轮，地形，Worker 冷缓存 | 2 / 6 | [地形滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-terrain/runs.jsonl) |
+| 北京滚轮，天地图影像，Worker 冷缓存 | 3 / 5 | [影像滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) |
+| 北京—巴黎往返，地形，Worker 冷缓存 | 2 / 6 | [地形飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-terrain/runs.jsonl) |
+| 北京—巴黎往返，天地图影像，Worker 冷缓存 | 1 / 3 | [影像飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-imagery/runs.jsonl) |
+| 北京斜视，Blue Marble 影像，Direct 热缓存 | 0 / 6 | [斜视影像](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-orbit-blue/runs.jsonl) |
+
+- 斜视测试的四幅画面各有 968,960 个像素，前后两种坐标格式绘制出的地形象限归属逐像素一致，颜色分别有 30、24、10、11 个像素不同。同格式重复绘制也有变化，严格画质对照仍待通过。地形数值核心另已修订 Wasm 内存视图复用（`e172f03`），在五个相机位置、两种任务切片配置的逐字段对照中，2,039 条请求和绘制结果一致，22,185 次访问的视图分配由 22,185 降至 701。较早一次独立计时对照有四处有序元数据摘要不同，保留原记录；实际帧耗时收益仍需硬件验证。[逐像素对照](../viewer_verify_output/relative-origin-quadrants-ops5suxw/report.json) · [Wasm 分配与对照记录](../viewer_verify_output/web-perf-baseline.5zOtpV/orbit-core-steps/view-reuse.json)
+- 跨洲离线数据 V44 新增 91 条真实响应，先前失败的三个选择相机在各自阈值下均能独立收敛。完整浏览器往返仍须验证沿途实际绘出的细节、终点收敛和输入延迟。[采集与清理回执](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v44-acquisition.json) · [三处相机复算](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-transit-selection/corridor-discovery/v44-missing-browser-selections/round-10.json)
+
 - **12 月 1 日 08:49，北京滚轮同一候选的地形、天地图影像均已各通过一次独立硬件回放。** 影像首次近景在 167 ms 出细节、664 ms 满收敛，输入至提交 P95 为 15.3 ms；退回全球、再次近景分别在 370、389 ms 满收敛。三段均无下一帧漏提交。结合地形首次近景的 6.6 ms 响应和 882 ms 满收敛，已对 `ce0ee51d` 与 `41128d37` 启动这两个 Worker 冷缓存组合的交替验证，每包各两次预热、十次正式回放。[地形回放](../viewer_verify_output/performance-W1X-T-igru62fb/measurements.json) · [影像回放](../viewer_verify_output/performance-W1X-I-qnvbq58k/measurements.json) · [重复性验证配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-selection-projection-beijing/matrix.json)
 - 斜视地形的一批 8 个缓冲上传在错误检查处占用主线程约 7.0 ms。绘制 643 的栅栏已收到完成回执，绘制 644 的栅栏仅等待 11.1 ms，随总等待期限到达而丢弃，当时没有更新的绘制。另一批等到最新绘制回执，查询用时 0.4 ms。修订 `78ec93f` 在非渐变场景允许已确认过上一绘制的最新栅栏最多再等一帧；有新绘制、上下文丢失、主动清理或期限到达时仍会结束等待，上传发布前保留错误检查。回归覆盖完成、停滞和被新绘制取代三种情况，候选 `131cef12` 已构建，硬件计时待测。同轮还有一次数值核心任务单步耗时 2.8 ms，也超过 2.5 ms。[逐批栅栏](../viewer_verify_output/orbit-upload-validation-s4f8gbnd/validation.json) · [主线程归因](../viewer_verify_output/orbit-upload-validation-s4f8gbnd/report.json)
 - V42 已收录两个后来报告的真实请求，并按其实际选择相机补录共 120 条地形响应。选择版本 61 已可在冻结数据上独立收敛，版本 87 尚缺后续细分依赖。采集完成，服务仍运行，上游连接为零。[V42 补录和清理回执](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v42-acquisition.json)
