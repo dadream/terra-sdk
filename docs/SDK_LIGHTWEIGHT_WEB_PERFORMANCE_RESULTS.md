@@ -6,18 +6,25 @@
 
 ## 当前判断
 
-- **12 月 1 日 11:12，统一候选仍为地形 0/12、影像 0/24 通过正式验收。** 下表统计同一包 `41128d37` 的有效正式轮次，五个组合共取得 48 个有效正式轮次，其中 15 轮全项达标，四个组合已测满十轮；31 个组合尚无该包的正式样本。分子要求同一轮所有阶段达标；预热与不同候选单列。桌面功能基线继续在本机 18766 运行。
+- **12 月 1 日 11:35，统一候选仍为地形 0/12、影像 0/24 通过正式验收。** 下表统计同一包 `41128d37` 的有效正式轮次，五个组合共取得 49 个有效正式轮次，其中 15 轮全项达标，四个组合已测满十轮；31 个组合尚无该包的正式样本。分子要求同一轮所有阶段达标；预热与不同候选单列。桌面功能基线继续在本机 18766 运行。
 - 北京斜视独立地形候选 `7302f6a3` 在 Direct 热缓存的一次硬件回放中，249 次航向输入均赶上下一帧，输入至提交 P95 为 2.3 ms，满收敛 100.5 ms，后台最长单步 1.9 ms。前一候选在相同输入、测试程序及硬件合成路径上的独立轮次分别为 15.0、133.3、4.8 ms。本轮计时门槛通过，仍须重复验证波动及独立画质对照。[本轮](../viewer_verify_output/performance-W3-T-kz915ay0/run.json) · [对照轮](../viewer_verify_output/performance-W3-T-rodicr37/run.json)
 - 地形候选修订 `9e49b05` 让高程重建、输入变更和拓扑共享同一个时间预算。真实 Wasm 回归覆盖了时限已到且仍有多个输入排队的情形。五个固定斜视相机前后各三轮，输入步骤 P99 从 1.48–1.66 ms 降到约 1.28 ms，六轮均请求相同的 2,039 条路径。关闭时限时逐字段及顺序一致；启用 1.25 ms 切片时绘制数和误差一致，五处按成员比较仅槽号和高程修订号不同，枚举顺序也有变化。硬件回放全部 249 次提交赶上下一帧，响应 P95 为 12.6 ms，满收敛 132.5 ms，终点拓扑、视图及覆盖一致。最长后台单步 12.6 ms，超过 2.5 ms。正式轨迹中能包含该单步的渲染主线程任务只有一个，墙钟 12.92 ms、线程 CPU 0.37 ms，具体等待点待查。[硬件回放](../viewer_verify_output/performance-W3-T-mhjubkky/run.json) · [线程计时](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/renderer-long-step.json) · [Wasm 构建](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/wasm-final.log) · [切片输出](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-input-time-budget/fields-after-1.25.json)
 
 - 北京滚轮候选 `ce0ee51d`、斜视地形候选 `7302f6a3` 和修复图源退出的飞行候选 `986e8ae5` 已分别通过全部七项产品回归，包含两种图源的滚轮更新及消费者销毁。三个套件各自关闭了夹具。[滚轮产品回执](../viewer_verify_output/web-product-2xm45ud2/report.json) · [斜视产品回执](../viewer_verify_output/web-product-mdleihci/report.json) · [图源退出产品回执](../viewer_verify_output/web-product-lyh3x4_4/report.json)
+
+
+- **跨洲在途细节可以连续保留，端点预算仍有差距。** V48 同一像素核对下，出发地形包 `a5442a9f` 在十处抽查中五处有地形细节。途中完整地形包 `078abd1a` 十处均有细节，九处每像素均高于 L0，去程 30% 处少一个像素（1280 × 757，坐标 1114、218），两端参考拓扑与覆盖都通过。此轮严格覆盖未通过。另一轮无像素探针的同包计时，巴黎 1,283 ms、北京 1,099 ms，超出 1 秒预算 283、99 ms。最终提交包含 1,166、1,136 个片段，几何池峰值接近 64 MiB。[出发地形](../viewer_verify_output/flight-coverage-ws3d5_it/report.json) · [完整地形](../viewer_verify_output/flight-coverage-yjh6la0v/report.json) · [独立计时](../viewer_verify_output/performance-W2-T-1jzhc66l/measurements.json)
+- 固定 Wasm 和 V47，独立回放准备窗口的对照包 `02a86fdc` 两端满收敛 867、550 ms，限制并发的 `9e710c1e` 为 799、566 ms。去程最长后台单步从 7.4 到 12.0 ms，返程从 9.0 降至 0.8 ms。两包两端参考与清理通过。合并完整地形与并发限制的 `da9e70b5` 已构建，核心 358,369 B。在 V48 不加像素探针的出发地形回放又发现两条未封存地址，V49 从实测缺失地址出发有限补录 177 项（39 条 200、138 条 404），共 21,714 条，关闭后无上游连接。V49 的正式时序和十处像素复核已提交本机硬件。[并发限制](../viewer_verify_output/performance-W2-T-w922o8r5/measurements.json) · [同 Wasm 对照](../viewer_verify_output/performance-W2-T-mfsmnvcb/measurements.json) · [V49 数据和关闭证据](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v49-acquisition.json)
+- 巴黎影像慢轮中，停顿开始于抵达后 62.75 ms，已发出的最后一条 HTTP 响应在 63.30 ms 结束，五个影像任务到 1,694.9–1,699.6 ms 才返回。抵达后 75–1,650 ms 浏览器主线程、I/O 线程和渲染主线程均无新追踪任务，浏览器及渲染合成线程仍有 381、518 个任务。原追踪可以排除 HTTP 本身持续 1.6 秒，尚未定位同步调用或系统等待。离线带调用探针复测没有重现秒级停顿，首次 OS 探针漏掉 Chromium 重写参数的子进程，已修正后重跑。[时序对齐](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-imagery-wait/observed-stall.json) · [首次诊断回放](../viewer_verify_output/performance-W2-I-zfvcsr_d/measurements.json)
+- 北京斜视着色对照的 4 个不同相机中，抽出的 8 个独立三角形和各自片段在四次重复读回中逐像素一致。原画面同格式重复的 78 个差异像素中，有 69 个分别匹配根地形和细节地形单独绘制时的颜色。分开两层深度后仍有少数差异，同时改变了整幅画面上十几万至三十多万像素的可见层，严格着色仍待通过。另一次 `66c6ae07` 诊断仍发现 5.5、4.6 ms 的同步错误查询，两次均有更新画面在查询前不足 1 ms 刚提交。修订 `fb0e1c6` 在当时最新绘制的栅栏确认时立即校验，拒绝更旧的回执，保留上传错误和上下文丢失处理。聚焦回归及 `9687b86f` 发行体积通过。[隔离绘制证据](../viewer_verify_output/root-layer-depth-qg_vrez3/report.json) · [GPU 调用证据](../viewer_verify_output/orbit-upload-validation-f1qyfvdn/validation.json)
+- 正式桌面硬件测试器已集成到功能主工作树（`fdc8a5d`）。测试器摘要与原矩阵完全相同，并在快速滚轮、跨洲影像与斜视各重算一个正式样本，三个与原账本逐字段一致。帧时钟、航向输入和浏览器调度优先级的回归通过。
 
 | 组合 | 整轮通过 / 已测 | 原始账本 |
 | --- | ---: | --- |
 | 北京滚轮，地形，Worker 冷缓存 | 3 / 10 | [地形滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-terrain/runs.jsonl) |
 | 北京滚轮，天地图影像，Worker 冷缓存 | 5 / 10 | [影像滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) |
 | 北京—巴黎往返，地形，Worker 冷缓存 | 4 / 10 | [地形飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-terrain/runs.jsonl) |
-| 北京—巴黎往返，天地图影像，Worker 冷缓存 | 3 / 8 | [影像飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-imagery/runs.jsonl) |
+| 北京—巴黎往返，天地图影像，Worker 冷缓存 | 3 / 9 | [影像飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-imagery/runs.jsonl) |
 | 北京斜视，Blue Marble 影像，Direct 热缓存 | 0 / 10 | [斜视影像](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-orbit-blue/runs.jsonl) |
 
 - 天地图影像独立、Worker 冷缓存，北京首次拉近的十轮首批细节为 352–395 ms，满收敛 644–694 ms，两项样本变异系数分别为 3.20%、2.16%。返回全球及再次近景的首批细节波动仍为 24.96%、39.88%。跨洲影像去巴黎八轮中七轮在 566–640 ms 满收敛，另一轮用 2,210 ms，首批细节 1,869 ms。该次在抵达后约 63 ms 有一个渲染主线程 DOM 调度任务占用 1,625.35 ms 墙钟，线程 CPU 仅 1.47 ms；终点参考颜色和覆盖通过，等待的具体调用仍待定位。[北京十轮账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) · [跨洲慢样本原始追踪](../viewer_verify_output/performance-W2-I-2kkd2_30/renderer-tasks.json.gz)
