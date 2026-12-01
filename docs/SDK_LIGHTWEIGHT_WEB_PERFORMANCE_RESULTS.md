@@ -6,6 +6,9 @@
 
 ## 当前判断
 
+- **12 月 1 日，跨洲候选 `dad1b13a` 在 V40 的一次有窗口回放中完整覆盖了北京至巴黎往返视口。** 十个沿途抽查均无漏绘，终点视图和拓扑与参考一致，测试退出后资源归零。本轮发起的 2,171 条不同地形路径全部命中冻结输入。以深度测试后的可见地形象限核查，只有去程中点绘出一个 L4 象限，其余九处仅绘出 L0。去程在飞行中发起 35 个地形提交，34 个被取消；返程 40 个中有 37 个被取消。同一批实际选瓦片相机在独立数值重放中若继续运行到各自阈值，仍有 8/63 批遇到未收录依赖，V40 的覆盖结论限于这次实际浏览器路径。[十个视角与终点](../viewer_verify_output/flight-coverage-1bcgk7j2/report.json) · [浏览器提交和输入记录](../viewer_verify_output/performance-W2-T-v0w6punb/measurements.json) · [按实际选择相机复算](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-transit-selection/corridor-discovery/v40-actual-selection/receipt.json)
+- 飞行候选 `aa0fbd35`（提交 `36e5f24`）允许当前版本、同一图源的地形批次额外准备一个 70 ms 间隔，每个选择版本最多延期一次，抵达或显式切换视角时立即选择。相机、地表提交、交互与公开接口回归通过，发行核心为 358,334 B。该候选与 `dad1b13a` 的同输入硬件对照另按地形层级统计实际像素面积，并与整幅地表覆盖像素数核对。当前记录尚不足以判定这一修改提升了途中细节或改善了独立计时。[候选清单](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-stage-grace/release/current/manifest.json)
+
 - **12 月 1 日 08:22，功能基线继续提供手测，性能基线仍在验收。** 统一候选 `41128d37` 有 5/36 个组合取得正式硬件样本，地形 0/12、影像 0/24 通过十轮验收。北京滚轮、Worker 冷缓存第四轮首次进入近景时，地形和天地图独立影像均未错过下一可绘制帧，但输入至提交 P95 分别为 20.6 和 18.5 ms，超过 60 Hz 的 16.67 ms 预算。新候选 `ce0ee51d` 去除了视口中心缩放的冗余地面求交（`23d29a7`），并让跨帧准备的同一地形批次按选定时的相机计算纹理误差（`9351899`）。相机、交互、纹理质量、地表提交、影像需求五项回归通过，发行包已构建，两项修订的浏览器收益待测。[地形账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-terrain/runs.jsonl) · [影像账本](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) · [新包清单](../viewer_verify_output/web-perf-baseline.5zOtpV/selected-imagery-projection/release/current/manifest.json)
 - 斜视候选 `be83d4d3` 的四幅硬件画面分别有 24、15、16、7 个像素与对照绘制不同，每幅共 968,960 像素。该候选以及继承它的后续构建仍需逐像素复核；已安排同一视角、同一数据格式的重复绘制作为对照，以判断差异来自重复绘制还是坐标格式。已记录的响应和收敛改善来自单轮测量。[四幅画面原始测量](../viewer_verify_output/performance-W3-T-6pzvx7rp/measurements.json)
 
