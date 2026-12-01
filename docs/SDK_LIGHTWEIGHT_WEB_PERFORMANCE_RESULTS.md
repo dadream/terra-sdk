@@ -6,6 +6,10 @@
 
 ## 当前判断
 
+- **12 月 1 日 08:40，北京原生滚轮的地形候选 `ce0ee51d` 完成一轮三段硬件回放。** Worker 冷缓存首次近景、退回全球、再次近景的输入至提交 P95 分别为 6.6、5.9、6.7 ms，满收敛分别为 882、170、161 ms，三段均通过且未错过下一可绘制帧。同期统一候选 `41128d37` 也有通过轮次。按每轮全部阶段通过统计，北京滚轮地形 2/5、北京天地图影像 3/4、跨洲地形 1/5、跨洲天地图影像 0/2、北京斜视 Blue Marble 影像 0/5。正式放行仍为地形 0/12、影像 0/24，单轮差异不能证明新候选的稳定收益。[逐轮账本摘要与两次专项实测](../viewer_verify_output/web-perf-baseline.5zOtpV/rendering-latency/desktop-five-cells-0840.json)
+- 北京斜视地形候选 `41a22bba` 单轮 249 次航向均赶上下一帧，响应 P95 为 14.2 ms，主线程 P95/P99 为 7.29/8.74 ms，满收敛 132 ms；最长后台单步 3.5 ms，超过预算 1.0 ms。在其前一候选 `be83d4d3` 的独立诊断中，两次超限分别为 5.9、3.2 ms，均落在 WebGL 上传错误查询 `getError()`，追踪未发现与主线程垃圾回收重合。正在复核查询前的上传与绘制栅栏。修订 `099f1b5` 为每个链接的地表程序只分配一次固定采样器单元，相应回归通过，候选核心 358,326 B，单独进行同输入硬件对照。[慢调用时间线](../viewer_verify_output/terrain-draw-atomic-qzptrz2p/report.json) · [候选清单](../viewer_verify_output/web-perf-baseline.5zOtpV/linked-terrain-samplers/release/current/manifest.json)
+- V40 的跨洲地形独立计时请求了两条未收录路径，该轮作废。V41 补录了这两条、前次计时仍缺的一条，以及用实际选择相机继续细分得到的依赖，共 192 条响应。63 批相机按各自阈值独立完成的数量由 55 增至 58，仍有 5 批未完成。采集已退出，上游连接为零，两个候选均已排入相同 V41 的离线计时与沿途地形面积对照。[V40 失败记录](../viewer_verify_output/performance-W2-T-5wkcoc1m/run.json) · [V41 输入与清理回执](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v41-acquisition.json)
+
 - 斜视像素复核在同一相机依次重绘两种坐标格式。四个视角中，保持 float32 的相邻两次绘制各有 37、17、7、6 个像素变化，保持原格式则分别变化 30、23、12、10 个；每幅 968,960 像素。四个视角每次抽取三个实际上传的坐标向量，两种格式的 GPU uniform 读回值全部相同。现有画面对照本身会波动，尚不能据此归因于坐标转换或确认两版画面等价。已追加关闭颜色抖动、在独立颜色和深度缓冲上重绘的对照，逐像素零差异门槛仍保留。[同格式与跨格式原始像素对照](../viewer_verify_output/relative-origin-repeat-os7uer3_/report.json)
 
 - **12 月 1 日，跨洲候选 `dad1b13a` 在 V40 的一次有窗口回放中完整覆盖了北京至巴黎往返视口。** 十个沿途抽查均无漏绘，终点视图和拓扑与参考一致，测试退出后资源归零。本轮发起的 2,171 条不同地形路径全部命中冻结输入。以深度测试后的可见地形象限核查，只有去程中点绘出一个 L4 象限，其余九处仅绘出 L0。去程在飞行中发起 35 个地形提交，34 个被取消；返程 40 个中有 37 个被取消。同一批实际选瓦片相机在独立数值重放中若继续运行到各自阈值，仍有 8/63 批遇到未收录依赖，V40 的覆盖结论限于这次实际浏览器路径。[十个视角与终点](../viewer_verify_output/flight-coverage-1bcgk7j2/report.json) · [浏览器提交和输入记录](../viewer_verify_output/performance-W2-T-v0w6punb/measurements.json) · [按实际选择相机复算](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-transit-selection/corridor-discovery/v40-actual-selection/receipt.json)
