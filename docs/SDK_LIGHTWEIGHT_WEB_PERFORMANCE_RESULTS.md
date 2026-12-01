@@ -6,15 +6,20 @@
 
 ## 当前判断
 
-- **12 月 1 日 09:04，功能基线可继续使用，性能里程碑尚未达到。** 北京滚轮候选 `ce0ee51d` 的七项产品回归全部通过，包括两种图源的滚轮更新；测试夹具已关闭。下表按统一候选 `41128d37` 的正式有效轮次统计，分子要求同一轮所有阶段都通过。五个组合已有正式样本，尚无组合达到十轮放行条件。其余 31 个组合尚无该候选的正式样本。地形、影像分别通过后再进行联合验收。[七项产品回执](../viewer_verify_output/web-product-2xm45ud2/report.json) · [路线及验收口径](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md)
+- **12 月 1 日 09:19，功能基线可继续使用，性能里程碑尚未达到。** 北京滚轮候选 `ce0ee51d` 的七项产品回归全部通过，包括两种图源的滚轮更新；测试夹具已关闭。下表按统一候选 `41128d37` 的正式有效轮次统计，分子要求同一轮所有阶段都通过。五个组合已有正式样本，尚无组合达到十轮放行条件。其余 31 个组合尚无该候选的正式样本。地形、影像分别通过后再进行联合验收。[七项产品回执](../viewer_verify_output/web-product-2xm45ud2/report.json) · [路线及验收口径](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md)
 
 | 组合 | 整轮通过 / 已测 | 原始账本 |
 | --- | ---: | --- |
 | 北京滚轮，地形，Worker 冷缓存 | 2 / 6 | [地形滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-terrain/runs.jsonl) |
-| 北京滚轮，天地图影像，Worker 冷缓存 | 3 / 5 | [影像滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) |
+| 北京滚轮，天地图影像，Worker 冷缓存 | 3 / 6 | [影像滚轮](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-wheel-imagery/runs.jsonl) |
 | 北京—巴黎往返，地形，Worker 冷缓存 | 2 / 6 | [地形飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-terrain/runs.jsonl) |
-| 北京—巴黎往返，天地图影像，Worker 冷缓存 | 1 / 3 | [影像飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-imagery/runs.jsonl) |
+| 北京—巴黎往返，天地图影像，Worker 冷缓存 | 1 / 4 | [影像飞行](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-flight-imagery/runs.jsonl) |
 | 北京斜视，Blue Marble 影像，Direct 热缓存 | 0 / 6 | [斜视影像](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-desktop-release-orbit-blue/runs.jsonl) |
+
+- 地形请求在枚举时会多次检查同一组子节点是否已重建。修订 `c2c4a21` 复用一次检查得到的状态。在五个斜视相机上按原数据交替运行，前后各三轮，每轮枚举 3,135 批，累计枚举耗时中位数由 861.3 ms 降为 555.9 ms（−35.5%）。两包各请求相同的 2,039 条路径。关闭时钟切片时五处绘制顺序和字段一致；启用 1.25 ms 切片时，绘制成员和几何字段一致，槽号、高程修订序号和枚举顺序有差异。Native 三项用例、Native/Wasm 契约摘要、Direct/Worker 一致性及导航回归通过。候选 `7302f6a3` 的交互和端到端收敛仍待硬件实测。[逐轮计时与字段核对](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-request-readiness/request-parity.json) · [构建与包大小](../viewer_verify_output/web-perf-baseline.5zOtpV/terrain-request-readiness/wasm-final.log)
+- 飞行候选 `aa0fbd35` 的消费者页面退出曾超时，浏览器配置已清除，夹具已关闭，但 SDK 内还留有一个影像条目。确定性复现中，旧图源的待上传影像在上一张图释放期间重新请求，销毁时无法交付，并触发 `Cannot release owned image`。修订 `69e21bb` 在图源关闭时撤销尚未交付的请求，已交付给 GPU 上传的影像继续等到持有者释放。相同时序下，销毁现能完成，条目及字节均归零；候选 `986e8ae5` 已排入产品复测。[原始产品失败](../viewer_verify_output/web-product-kmfkgwk2/report.json) · [修复前](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-image-drain/prior-drain.json) · [修复后](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-image-drain/fixed-drain.json)
+- V44 跨洲控制包 `dad1b13a` 的一次完整画面对照中，十处均无漏绘、两端拓扑一致。四处绘出了 L0 以上地形：去程中点 L3 占 80,113 像素，返程 10% 处 L13 占满画面，50% 处 L7/L8 共占 968,956 像素，70% 处 L9 占 213,002 像素。六处仍全为 L0。另一次在 V41 上运行的飞行候选报出三条新的实际请求，V44 也未收录这三条，完整飞行可重复性仍待验证。[沿途像素面积和终点](../viewer_verify_output/flight-coverage-b35ahweq/report.json) · [另一轮缺失路径](../viewer_verify_output/performance-W2-T-i70c37ln/run.json)
+- 在四个固定斜视视角分别重绘相同画面，关闭光照的纹理和纯白表面两次读回都逐像素一致。只保留高度着色时，分别有 80、45、35、17 个像素变化；用纯白纹理只保留光照时，分别有 28、17、11、10 个像素变化。现有证据已将问题缩小到涉及几何属性的着色路径，继续核对同一象限内的可见三角形。[着色分项像素读回](../viewer_verify_output/terrain-shading-repeat-spoj0b_q/report.json)
 
 - 斜视测试的四幅画面各有 968,960 个像素，前后两种坐标格式绘制出的地形象限归属逐像素一致，颜色分别有 30、24、10、11 个像素不同。同格式重复绘制也有变化，严格画质对照仍待通过。地形数值核心另已修订 Wasm 内存视图复用（`e172f03`），在五个相机位置、两种任务切片配置的逐字段对照中，2,039 条请求和绘制结果一致，22,185 次访问的视图分配由 22,185 降至 701。较早一次独立计时对照有四处有序元数据摘要不同，保留原记录；实际帧耗时收益仍需硬件验证。[逐像素对照](../viewer_verify_output/relative-origin-quadrants-ops5suxw/report.json) · [Wasm 分配与对照记录](../viewer_verify_output/web-perf-baseline.5zOtpV/orbit-core-steps/view-reuse.json)
 - 跨洲离线数据 V44 新增 91 条真实响应，先前失败的三个选择相机在各自阈值下均能独立收敛。完整浏览器往返仍须验证沿途实际绘出的细节、终点收敛和输入延迟。[采集与清理回执](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v44-acquisition.json) · [三处相机复算](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-transit-selection/corridor-discovery/v44-missing-browser-selections/round-10.json)
