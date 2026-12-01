@@ -6,6 +6,10 @@
 
 ## 当前判断
 
+- **12 月 1 日 08:49，北京滚轮同一候选的地形、天地图影像均已各通过一次独立硬件回放。** 影像首次近景在 167 ms 出细节、664 ms 满收敛，输入至提交 P95 为 15.3 ms；退回全球、再次近景分别在 370、389 ms 满收敛。三段均无下一帧漏提交。结合地形首次近景的 6.6 ms 响应和 882 ms 满收敛，已对 `ce0ee51d` 与 `41128d37` 启动这两个 Worker 冷缓存组合的交替验证，每包各两次预热、十次正式回放。[地形回放](../viewer_verify_output/performance-W1X-T-igru62fb/measurements.json) · [影像回放](../viewer_verify_output/performance-W1X-I-qnvbq58k/measurements.json) · [重复性验证配置](../viewer_verify_output/web-perf-baseline.5zOtpV/matrix-selection-projection-beijing/matrix.json)
+- 斜视地形的一批 8 个缓冲上传在错误检查处占用主线程约 7.0 ms。绘制 643 的栅栏已收到完成回执，绘制 644 的栅栏仅等待 11.1 ms，随总等待期限到达而丢弃，当时没有更新的绘制。另一批等到最新绘制回执，查询用时 0.4 ms。修订 `78ec93f` 在非渐变场景允许已确认过上一绘制的最新栅栏最多再等一帧；有新绘制、上下文丢失、主动清理或期限到达时仍会结束等待，上传发布前保留错误检查。回归覆盖完成、停滞和被新绘制取代三种情况，候选 `131cef12` 已构建，硬件计时待测。同轮还有一次数值核心任务单步耗时 2.8 ms，也超过 2.5 ms。[逐批栅栏](../viewer_verify_output/orbit-upload-validation-s4f8gbnd/validation.json) · [主线程归因](../viewer_verify_output/orbit-upload-validation-s4f8gbnd/report.json)
+- V42 已收录两个后来报告的真实请求，并按其实际选择相机补录共 120 条地形响应。选择版本 61 已可在冻结数据上独立收敛，版本 87 尚缺后续细分依赖。采集完成，服务仍运行，上游连接为零。[V42 补录和清理回执](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-corridor-v42-acquisition.json)
+
 - 关闭颜色抖动并改用独立 RGBA8 颜色和 24 位深度缓冲后，四幅斜视画面仍出现重复绘制差异。保持 float32 的相邻绘制各变化 37、15、14、11 个像素，保持原格式各变化 25、14、8、17 个，第一次跨格式比较各变化 25、17、11、18 个。该结果排除了默认画布或抖动作为唯一原因。后续对照同时读取每个像素实际可见的地形象限，用于区分几何覆盖和着色变化。[独立缓冲实测](../viewer_verify_output/relative-origin-controlled-zuk694yj/report.json)
 - V41 封存后，另两次使用旧 V40 输入的沿途画面回放分别报告一条新的实际地形请求，均未包含在 V41 中。原始记录给出了相应的选择版本 87、61 和实际相机；在 V41 以这两个相机和各自阈值独立复算，两处均未完成，当前数值请求队列还缺四条路径。交叉检索 43 个具有同一地球清单的既有冻结输入包，对这两条实际路径及此前 37 条数值依赖均无命中。[两次实际选择相机](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-transit-selection/corridor-discovery/v41-missing-browser-selections/poses.json) · [既有输入交叉查询](../viewer_verify_output/web-perf-baseline.5zOtpV/flight-transit-selection/corridor-discovery/v41-actual-selection/other-frozen-sources.json)
 
