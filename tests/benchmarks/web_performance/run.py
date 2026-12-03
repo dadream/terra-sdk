@@ -39,6 +39,42 @@ def harness_digest():
 LOADED_HARNESS = harness_digest()
 
 
+def new_browser_profile():
+    root = Path('/dev/shm')
+    filesystem = subprocess.check_output(['findmnt', '-n', '-o', 'FSTYPE', '-T', root],
+                                         text=True, timeout=5).strip()
+    if filesystem != 'tmpfs':
+        raise OSError('Chromium requires a tmpfs for its disposable benchmark profile')
+    return Path(tempfile.mkdtemp(prefix='terra-web-profile-', dir=root))
+
+
+def uses_workstation_container(browser):
+    with Path(shutil.which(browser) or browser).open('rb') as launcher:
+        return b'test_container="terra-sdk-chromium-hardware155-' in launcher.read(4096)
+
+
+def close_workstation_browser(profile):
+    selectors = ['docker', 'ps', '-aq', '--filter', 'name=terra-sdk-chromium-hardware155-',
+                 '--filter', f'volume={profile}']
+    for container in subprocess.check_output(selectors, text=True, timeout=10).split():
+        inspection = subprocess.run(['docker', 'inspect', '--format', '{{json .Mounts}}', container],
+                                    capture_output=True, text=True, timeout=10)
+        if inspection.returncode and 'no such' in inspection.stderr.lower():
+            continue
+        inspection.check_returncode()
+        if not any(mount['Type'] == 'bind' and mount['Source'] == mount['Destination'] == str(profile)
+                   for mount in json.loads(inspection.stdout)):
+            raise RuntimeError(f'Cannot verify ownership of Chromium container {container}')
+        removal = subprocess.run(['docker', 'rm', '-f', container], capture_output=True, text=True, timeout=20)
+        if removal.returncode and 'no such' not in removal.stderr.lower():
+            raise RuntimeError(f'Chromium container {container} did not stop: {removal.stderr.strip()}')
+    remaining = subprocess.check_output(selectors, text=True, timeout=10).split()
+    if remaining:
+        raise RuntimeError(f'Chromium containers still own {profile}: {", ".join(remaining)}')
+    if profile.exists():
+        shutil.rmtree(profile)
+
+
 def frozen_root_proof(release_dir, geometry_dir, binding):
     run = subprocess.run(['node', HERE/'root_metric_proof.js', release_dir, geometry_dir,
                           binding['package']['execution']], capture_output=True, check=False, timeout=15)
@@ -111,6 +147,7 @@ def run(parser, args):
     if args.variant in ('cold-flight','reverse-flight') and args.route not in FLIGHT_ROUTES: parser.error('Select a flight route')
     if args.variant=='cold-flight' and args.cache!='cold': parser.error('Cold flight requires a new cache')
     if args.record_colors and (args.group!='I' or args.acquire): parser.error('Freeze colors from an offline imagery-only run')
+    workstation_browser = uses_workstation_container(args.browser)
     geometry = args.geometry_dir.resolve() if args.geometry_dir else None
     if geometry or args.group == 'I' or args.record_geometry:
         if not geometry or not geometry.resolve().is_relative_to(OUTPUT.resolve()):
@@ -249,12 +286,14 @@ def run(parser, args):
         bootstrap=out/'bootstrap.js'
         bootstrap.write_text('void 0')
         runner=None
+        profile=None
         trace_frames = args.group != 'C' and not (args.acquire or args.record_geometry or args.profile_actions)
         driver = 'renderer_trace.js' if trace_frames else 'driver.js'
         try:
+            profile=new_browser_profile()
             runner=subprocess.Popen(['node','scripts/run_chromium_evidence.js','--browser',args.browser,
                     '--url',f'http://127.0.0.1:{server.server_port}/','--headed','1' if args.headed else '0','--local-fixture','1','--width','1280','--height','900',
-                    '--profile',out/'profile','--driver-file',bootstrap,'--input-driver',HERE/driver,
+                    '--profile',profile,'--driver-file',bootstrap,'--input-driver',HERE/driver,
                     *(['--gpu-info-output',out/'gpu-features.json'] if trace_frames else []),
                     '--dom-output',out/'result.html','--log-output',out/'browser.log','--timeout','420'],
                     env={**os.environ,'TERRA_PERFORMANCE_OUTPUT':str(out)},cwd=ROOT)
@@ -262,9 +301,17 @@ def run(parser, args):
         finally:
             if runner and runner.poll() is None:
                 runner.terminate()
-                try: runner.wait(timeout=15)
+                try: runner.wait(timeout=45)
                 except subprocess.TimeoutExpired: runner.kill();runner.wait()
             server.shutdown(); thread.join();server.server_close()
+            if profile is not None:
+                try:
+                    if workstation_browser:
+                        close_workstation_browser(profile)
+                    elif runner is None:
+                        profile.rmdir()
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                    failures.append(f'Browser cleanup could not be verified: {error}')
             if harness_digest()!=LOADED_HARNESS:
                 failures.append('Benchmark source changed during timing')
             inventory=store.inventory()
@@ -272,7 +319,9 @@ def run(parser, args):
             meta={**config,'commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
                   'cpu':next(s.split(':',1)[1].strip() for s in Path('/proc/cpuinfo').read_text().splitlines() if s.startswith('model name')),
                   'inputsSha256':inventory['sha256'],'replayRamBytes':store.replay_bytes,'fetched':store.requests,'fetchedBytes':store.bytes,
-                  'errors':failures,'runnerExit':runner.returncode if runner else None,'profileRemoved':not (out/'profile').exists()}
+                  'errors':failures,'runnerExit':runner.returncode if runner else None,
+                  'profilePath':str(profile) if profile is not None else None,
+                  'profileRemoved':profile is None or not profile.exists()}
             if args.acquire:
                 try:
                     meta.update(upstream_state())

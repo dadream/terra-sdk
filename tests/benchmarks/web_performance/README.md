@@ -2,6 +2,8 @@
 
 Run from the lightweight worktree on the workstation. Set `WEB_SDK_BROWSER_BIN` to the hardware Chromium launcher. The harness verifies the test-output mount, release asset hashes and the SHA-256 of stored input bytes. The benchmark opens a loopback WebGL2 viewer at 1280 × 757, DPR 1. Each process owns a fresh browser profile. Warm runs first exercise the whole route in the same viewer and return to the initial camera.
 
+The runner creates the disposable Chromium profile on `/dev/shm` tmpfs. The evidence, sealed inputs and ledgers stay on the mounted data volume. On exit the workstation runner verifies container ownership by the profile bind mount, closes any remaining test container and verifies that the profile is gone. `run.json` records the profile path and cleanup result, including a failure or interruption. Use the same runner and browser launcher for both arms of a matrix.
+
 When running the harness from an isolated worktree, set `TERRA_WEB_PERFORMANCE_OUTPUT_ROOT` to the existing mounted `terra-sdk-lightweight/viewer_verify_output`. The benchmark and its matrix child processes use that same mount and hardware lock. Run `freeze.py` from the mounted lightweight worktree.
 
 ## Acquire and freeze
