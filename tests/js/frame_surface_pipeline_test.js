@@ -55,8 +55,10 @@ function setup({maximumGpuBytes = 220, maximumInputBytes = 160, maximumCompletio
       assert(['destroy', 'pressure'].includes(reason))
       while (jobs.length) { jobs[0].ready = true; hal.poll() }
     },
+    needsBlockingCompletion: () => fallback && jobs.length > 0,
+    hasPollableCompletion: () => !fallback && jobs.length > 0,
     stats: () => ({completions: jobs.length, fallbackCompletions: fallback ? jobs.length : 0,
-      resources: handles.size, retirementMode: 'fence', lost, epoch}),
+      resources: handles.size, retirementMode: fallback ? 'blocking-pressure-fallback' : 'fence', lost, epoch}),
     drawBatch(frame) {
       assert(!lost)
       for (const draw of frame.draws) {
