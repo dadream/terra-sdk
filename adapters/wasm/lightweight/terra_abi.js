@@ -3,9 +3,11 @@
 // Migration client for the isolated batch target. Production staging still
 // selects one ABI atomically; this module is not a fallback to the old runtime.
 const {createTerraImports} = require('../terra_imports')
-const VERSION = 52
+const {REQUEST_BYTES, readRequestRow} = require('./request_pages')
+const {DRAW_BYTES, DRAW_PAGE_ROWS, readDrawRow} = require('./draw_pages')
+const VERSION = 54
 const MINIMUM_MEMORY_BYTES = 16 * 1024 * 1024, MAXIMUM_MEMORY_BYTES = 256 * 1024 * 1024
-const SIZES = [88, 72, 176, 72, 64, 32, 36, 16, 24, 104, 24, 8, 24, 40, 24, 48]
+const SIZES = [88, 72, 176, 72, 64, REQUEST_BYTES, 36, 16, 24, DRAW_BYTES, 24, 8, 24, 40, 24, 128, 80]
 const STATUS = Object.freeze({ok: 0, waiting: 1, capacity: 2, invalid: 3, badRecord: 4})
 
 function requireValue(condition, message) { if (!condition) throw new Error(message) }
@@ -73,7 +75,10 @@ class TerrainBatchCore {
       throw this.failure
     }
   }
-  refresh() { this.view = new DataView(this.memory.buffer) }
+  refresh() {
+    const buffer = this.memory.buffer
+    if (!this.view || this.view.buffer !== buffer) this.view = new DataView(buffer)
+  }
   workspace() { this.available(); this.refresh(); return this.scratch }
   u32(pointer, values) {
     requireValue(values.every(value => Number.isInteger(value) && value >= -2147483648 && value <= 4294967295), 'Invalid integer batch input')
@@ -130,17 +135,15 @@ class TerrainBatchCore {
     return {written: this.get32(pointer), workCount: this.get32(pointer + 4), valid: !!(flags & 1),
       finished: !!(flags & 2), consistent: !!(flags & 4), converged: !!(flags & 8)}
   }
-  readRequests(revision, begin, capacity = 64, maximumWork = 128) {
+  readRequests(revision, begin, capacity = 64, maximumWork = 128, packed = false) {
     const p = this.workspace(), rows = p + 64
     this.ok('terra_get_pending_requests', ...revisionWords(revision), begin ? 1 : 0, rows, capacity, maximumWork, p)
-    const batch = this.batch(p), requests = []
-    for (let i = 0; i < batch.written; ++i) {
-      const at = rows + i * SIZES[5], flags = this.get32(at + 24)
-      requests.push({kind: this.get32(at), level: this.get32(at + 4),
-        id: [8, 12, 16].map(offset => this.view.getInt32(at + offset, true)),
-        priority: this.view.getFloat32(at + 20, true), inputPresent: !!(flags & 1), ready: !!(flags & 2),
-        failed: !!(flags & 4), status: this.get32(at + 28)})
-    }
+    const batch = this.batch(p)
+    // The workspace is overwritten by the next ABI call. Copy the populated
+    // bytes into a page whose backing store can be transferred to the viewer.
+    const requests = packed ? new Uint8Array(this.memory.buffer, rows, batch.written * REQUEST_BYTES).slice() : []
+    if (!packed) for (let i = 0; i < batch.written; ++i)
+      requests.push(readRequestRow(this.view, rows + i * REQUEST_BYTES))
     return {...batch, requests}
   }
   submitRecords(records) {
@@ -159,7 +162,7 @@ class TerrainBatchCore {
     return Array.from(new Uint32Array(this.memory.buffer, p + 128, records.length))
   }
   heightWork(query, records) {
-    const p = this.workspace(), out = p + 64, rows = p + 128
+    const p = this.workspace(), out = p + 64, rows = p + 192
     if (query.action === 'end') { this.ok('terra_height_end', query.id); return null }
     if (query.action === 'begin') this.ok('terra_height_begin', query.id, query.u, query.v,
       query.sampleSpacingMeters, query.maximumLevel, query.maximumBytes)
@@ -183,7 +186,10 @@ class TerrainBatchCore {
     return {state: this.get32(out), reasons: this.get32(out + 4), available,
       level: available ? this.get32(out + 12) : null, dataLevel: available ? this.get32(out + 16) : null,
       peakBytes: this.get32(out + 20), heightMeters: available ? this.view.getFloat64(out + 32, true) : null,
-      sampleSpacingMeters: available ? this.view.getFloat64(out + 40, true) : null, requests}
+      sampleSpacingMeters: available ? this.view.getFloat64(out + 40, true) : null,
+      terminalRegion: this.get32(out + 28) ? {maximumMeters: this.view.getFloat64(out + 48, true),
+        corners: [0, 1, 2].map(i => [0, 1, 2].map(j => this.view.getFloat64(out + 56 + 24*i + 8*j, true)))} : null,
+      requests}
   }
   cutProgress(pointer, status) {
     return {status, revision: this.get64(pointer), handle: this.get32(pointer + 8),
@@ -198,19 +204,17 @@ class TerrainBatchCore {
     requireValue(status === STATUS.ok || status === STATUS.waiting, 'Cut capture failed with status ' + status)
     return this.cutProgress(this.scratch, status)
   }
-  readDraws(handle, first = 0, capacity = 64) {
+  readDraws(handle, first = 0, capacity = DRAW_PAGE_ROWS, packed = false) {
     const p = this.workspace(), rows = p + 64
     this.ok('terra_read_draws', handle, first, rows, capacity, p)
-    const batch = this.batch(p), draws = []
+    const batch = this.batch(p)
+    // Worker replies own a copy of this page because native reuses its workspace.
+    if (packed) return {...batch, draws: new Uint8Array(this.memory.buffer, rows, batch.written * DRAW_BYTES).slice()}
+    const draws = []
+    let previous
     for (let i = 0; i < batch.written; ++i) {
-      const at = rows + i * SIZES[9], flags = this.get32(at + 24)
-      draws.push({slot: this.get32(at), level: this.get32(at + 4),
-        id: [8, 12, 16].map(offset => this.view.getInt32(at + offset, true)), fragment: this.get32(at + 20),
-        valid: !!(flags & 1), visible: !!(flags & 2), uvPattern: this.get32(at + 28),
-        anchor: [32, 36, 40].map(offset => this.view.getInt32(at + offset, true)), dataLevel: this.get32(at + 44),
-        heightRevision: this.get64(at + 48), origin: [56, 64, 72].map(offset => this.view.getFloat64(at + offset, true)),
-        minimum: this.view.getFloat64(at + 80, true), maximum: this.view.getFloat64(at + 88, true),
-        sampleSpacingMeters: this.view.getFloat64(at + 96, true)})
+      previous = readDrawRow(this.view, rows + i * DRAW_BYTES, previous)
+      draws.push(previous)
     }
     return {...batch, draws}
   }

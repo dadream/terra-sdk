@@ -1,5 +1,6 @@
 #include <terra/codec/cbdam_hierarchy.hpp>
 
+#include <algorithm>
 #include <limits>
 #include <new>
 
@@ -15,7 +16,7 @@ std::size_t triangle_vertex_count(std::uint32_t dimension) {
 bool valid_fragment(const height_fragment& fragment,
                     std::uint32_t dimension) {
   return fragment.dimension == dimension &&
-         fragment.values.size() == triangle_vertex_count(dimension);
+         fragment.sample_count() == triangle_vertex_count(dimension);
 }
 
 bool checked_value(std::int64_t value, std::int32_t& output) {
@@ -100,8 +101,27 @@ std::size_t matrix_index(std::uint32_t dimension, std::size_t width,
 
 }  // namespace
 
+void height_fragment::compact() {
+  if (values.empty()) return;
+  const auto range = std::minmax_element(values.begin(), values.end());
+  if (std::int64_t(*range.second) - *range.first > std::numeric_limits<std::uint16_t>::max()) return;
+  minimum_ = *range.first;
+  offsets_.resize(values.size());
+  for (std::size_t i = 0; i < values.size(); ++i)
+    offsets_[i] = static_cast<std::uint16_t>(values[i] - minimum_);
+  std::vector<std::int32_t>().swap(values);
+}
+
+bool height_fragment::same_samples(const height_fragment& other) const {
+  if (offsets_.empty() && other.offsets_.empty()) return values == other.values;
+  if (!offsets_.empty() && !other.offsets_.empty()) return minimum_ == other.minimum_ && offsets_ == other.offsets_;
+  if (sample_count() != other.sample_count()) return false;
+  for (std::size_t i = 0; i < sample_count(); ++i) if (sample(i) != other.sample(i)) return false;
+  return true;
+}
+
 bool height_fragment::empty() const {
-  return dimension == 0U || values.empty();
+  return dimension == 0U || sample_count() == 0U;
 }
 
 std::size_t height_fragment::vertex_count() const {
@@ -216,7 +236,7 @@ hierarchy_status refine_cbdam_height(const height_diamond& parent,
       for (std::uint32_t y = 0U; y <= dimension; ++y) {
         for (std::uint32_t x = 0U; x <= dimension - y; ++x) {
           low[static_cast<std::size_t>(y) * low_width + x] =
-              parent.fragments[0].values[count++];
+              parent.fragments[0].sample(count++);
         }
       }
     }
@@ -225,7 +245,7 @@ hierarchy_status refine_cbdam_height(const height_diamond& parent,
       for (std::uint32_t y = 0U; y <= dimension; ++y) {
         for (std::uint32_t x = dimension - y; x <= dimension; ++x) {
           low[static_cast<std::size_t>(y) * low_width + x] =
-              parent.fragments[1].values[count--];
+              parent.fragments[1].sample(count--);
         }
       }
     }
@@ -307,33 +327,33 @@ hierarchy_status refine_cbdam_height(const height_diamond& parent,
         2U * static_cast<std::size_t>(dimension) * matrix_width +
         2U * dimension;
     if (parent.has_fragment(0U)) {
-      const std::vector<std::int32_t>& values = parent.fragments[0].values;
+      const auto& fragment = parent.fragments[0];
       std::size_t count = 0U;
       for (std::uint32_t i = 0U; i <= dimension; ++i) {
         matrix[2U * static_cast<std::size_t>(i) * matrix_width] =
-            values[count];
-        matrix[2U * i] = values[i];
+            fragment.sample(count);
+        matrix[2U * i] = fragment.sample(i);
         if (!parent.has_fragment(1U)) {
           matrix[2U * static_cast<std::size_t>(dimension - i) *
                      matrix_width +
-                 2U * dimension] = values[i];
-          matrix[bottom - 2U * i] = values[count];
+                 2U * dimension] = fragment.sample(i);
+          matrix[bottom - 2U * i] = fragment.sample(count);
         }
         count += static_cast<std::size_t>(dimension) + 1U - i;
       }
     }
     if (parent.has_fragment(1U)) {
-      const std::vector<std::int32_t>& values = parent.fragments[1].values;
+      const auto& fragment = parent.fragments[1];
       std::size_t count = 0U;
       for (std::uint32_t i = 0U; i <= dimension; ++i) {
         matrix[2U * static_cast<std::size_t>(dimension - i) *
                    matrix_width +
-               2U * dimension] = values[count];
-        matrix[bottom - 2U * i] = values[i];
+               2U * dimension] = fragment.sample(count);
+        matrix[bottom - 2U * i] = fragment.sample(i);
         if (!parent.has_fragment(0U)) {
           matrix[2U * static_cast<std::size_t>(i) * matrix_width] =
-              values[i];
-          matrix[2U * i] = values[count];
+              fragment.sample(i);
+          matrix[2U * i] = fragment.sample(count);
         }
         count += static_cast<std::size_t>(dimension) + 1U - i;
       }

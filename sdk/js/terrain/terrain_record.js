@@ -1,4 +1,5 @@
 const {binaryResponseBytes} = require('../transport/response_limits')
+const MAXIMUM_HEIGHT_RECORD_BATCH = 4
 
 // The same conservative encoded envelope used by native CBDAM height queries.
 // It bounds ingress/copies, separately from decoded arrays and reconstruction.
@@ -22,4 +23,4 @@ function isMissingTerrainRecord(data) {
   } catch (_) { return false }
 }
 
-module.exports = {maximumEncodedRecordBytes, terrainRecordBytes, isMissingTerrainRecord}
+module.exports = {maximumEncodedRecordBytes, terrainRecordBytes, isMissingTerrainRecord, MAXIMUM_HEIGHT_RECORD_BATCH}

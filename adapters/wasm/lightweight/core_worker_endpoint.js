@@ -1,6 +1,6 @@
 'use strict'
 
-const {WORKER_PROTOCOL, MAXIMUM_BATCH, wireError} = require('./core_contract')
+const {WORKER_PROTOCOL, MAXIMUM_BATCH, wireError, regularLayoutBudget, standardLayoutBytes} = require('./core_contract')
 const {abortError} = require('../../../sdk/js/transport/hal_response')
 
 // The worker owns one numeric executor. A result is a physical completion
@@ -12,6 +12,7 @@ class TerrainCoreWorkerEndpoint {
         typeof port.subscribe !== 'function') throw Error('Invalid numeric worker endpoint')
     this.facade = facade; this.port = port; this.tasks = tasks
     this.jobs = new Map(); this.captures = new Map(); this.output = []; this.outputTask = null
+    this.regularLayouts = []; this.regularLayoutBytes = 0
     this.lastId = 0; this.stopping = false; this.stopped = null; this.failure = null
     this.unsubscribeCapture = facade.onCaptureRelease && facade.onCaptureRelease(() => {
       if (!this.stopping) this.post({type: 'captureReleased'})
@@ -48,21 +49,38 @@ class TerrainCoreWorkerEndpoint {
       if (!operation || !Number.isSafeInteger(operation.id) || operation.id <= this.lastId)
         throw Error('Invalid numeric worker operation identity')
       this.lastId = operation.id
+      const layout = operation.method === 'geometry' ? this.resolveLayout(operation) : null
       const entry = {id: operation.id, method: operation.method, job: null, cancelled: false, value: null, error: null}
       this.jobs.set(entry.id, entry)
       try {
-        if (operation.method === 'exchange') entry.job = this.facade.exchange(operation.request)
+        if (operation.method === 'exchange') entry.job = this.facade.exchange(operation.request, true)
         else if (operation.method === 'shared') entry.job = this.facade.sharedBuffers(operation.patterns, operation.maximumBytes)
-        else if (operation.method === 'sample' || operation.method === 'uv' || operation.method === 'ground') {
+        else if (operation.method === 'geometry' || operation.method === 'uv' || operation.method === 'ground') {
           const capture = this.captures.get(operation.capture)
           if (!capture) throw Error('Released worker capture')
           if (operation.method === 'ground') entry.job = this.facade.queryHeight(capture, operation.longitude, operation.latitude)
           else entry.job = operation.method === 'uv' ? this.facade.sampleUV(capture, operation.slot) :
-            this.facade.samplePositions(capture, operation.slot)
+            this.facade.prepareGeometry(capture,operation.slot,layout,operation.shading)
         } else throw Error('Unknown numeric worker operation')
         entry.job.promise.then(value => this.complete(entry, null, value), error => this.complete(entry, error))
       } catch (error) { this.complete(entry, error) }
     }
+  }
+  resolveLayout({layout, layoutPattern}) {
+    if (layoutPattern === undefined) return layout
+    if (this.facade.dimension !== 64 || !Number.isInteger(layoutPattern) || layoutPattern < 0 || layoutPattern > 7)
+      throw Error('Invalid regular worker layout pattern')
+    const existing = this.regularLayouts[layoutPattern]
+    if (!layout) {
+      if (!existing) throw Error('Missing regular worker layout registration')
+      return existing
+    }
+    const bytes = standardLayoutBytes(this.facade.dimension, layoutPattern, layout)
+    if (existing || !bytes || this.regularLayoutBytes + bytes > regularLayoutBudget)
+      throw Error('Invalid regular worker layout registration')
+    this.regularLayoutBytes += bytes
+    this.regularLayouts[layoutPattern] = layout
+    return layout
   }
   discardResult(entry) {
     if (entry.value && entry.value.capture) {
@@ -76,7 +94,8 @@ class TerrainCoreWorkerEndpoint {
     if (error && error.code === 'core_fatal') { this.fail(error); return }
     if (value && value.capture) {
       const lease = value.capture; this.captures.set(lease.id, lease)
-      entry.value = {...value, capture: {id: lease.id, revision: lease.revision, draws: lease.draws}}
+      const {capturePages, ...metadata} = value
+      entry.value = {...metadata, capture: {id: lease.id, revision: lease.revision, pages: capturePages}}
     }
     if (entry.cancelled || this.stopping) this.discardResult(entry)
     if (!this.stopping) { this.output.push(entry); this.flush() }
@@ -88,8 +107,15 @@ class TerrainCoreWorkerEndpoint {
       while (endpoint.output.length) {
         const entries = endpoint.output.splice(0, MAXIMUM_BATCH), transfers = []
         const results = entries.map(entry => {
-          if (!entry.error && (entry.method === 'sample' || entry.method === 'uv')) transfers.push(entry.value.data.buffer)
+          if (!entry.error && (entry.method === 'geometry' || entry.method === 'uv')) {
+            transfers.push(entry.value.data.buffer)
+            if (entry.value.metric) transfers.push(entry.value.metric.buffer)
+          }
           if (!entry.error && entry.method === 'shared') for (const row of entry.value) transfers.push(row.data.buffer)
+          if (!entry.error && entry.method === 'exchange') {
+            if (entry.value.requests) for (const page of entry.value.requests) transfers.push(page.buffer)
+            if (entry.value.capture) for (const page of entry.value.capture.pages) transfers.push(page.buffer)
+          }
           return {id: entry.id, value: entry.value, error: entry.error && wireError(entry.error)}
         })
         endpoint.post({type: 'results', results}, transfers)
@@ -116,7 +142,8 @@ class TerrainCoreWorkerEndpoint {
       await this.facade.destroy()
       // All job continuations were queued before facade.destroy resolved.
       // Stop drops unsent results; the final receipt covers those operations.
-      const stats = this.facade.stats()
+      this.regularLayouts.length = 0; this.regularLayoutBytes = 0
+      const stats = {...this.facade.stats(), regularLayoutBytes: this.regularLayoutBytes}
       this.jobs.clear(); this.captures.clear(); this.output.length = 0; this.facade = null
       await this.tasks.destroy()
       if (this.unsubscribeCapture) this.unsubscribeCapture()

@@ -117,6 +117,10 @@ export interface TerrainQueryResult {
   peakBytes: number
   /** Reused an admitted reconstructed region; no query reconstruction or GET. */
   cacheHit: boolean
+  /** Completed reconstructed source triangle at the declared terminal data level.
+   * Grid coordinates are internal CBDAM coordinates, not geographic degrees.
+   * This is not a bound on unserved residuals or arbitrary terrain sources. */
+  terminalRegion?: { readonly maximumMeters: number; readonly corners: ReadonlyArray<ReadonlyArray<number>> } | null
 }
 
 export interface SurfaceSample {
@@ -196,7 +200,7 @@ export interface TerrainNavigationOptions {
   sampleSpacingMeters?: number
   /** Projected viewing direction on the globe; default 50 m. */
   lookAheadMeters?: number
-  /** Query only below this absolute eye altitude; default 20,000 m. */
+  /** Use resident ground estimates below this eye altitude; default 20,000 m. */
   activationHeightMeters?: number
 }
 
@@ -211,12 +215,28 @@ export interface GroundDemandPoint {
 }
 
 export interface CameraTerrainState {
-  active: boolean
-  /** Includes an aborted producer until its cleanup receipt. */
+  /** Actual radial eye altitude and the last input's requested altitude (globe). */
+  eyeHeightMeters?: number
+  requestedEyeHeightMeters?: number
+  requestedRangeMeters?: number
+  acceptedRangeMeters?: number
+  requestedTiltDegrees?: number
+  acceptedTiltDegrees?: number
+  constraintKind?: 'absolute' | 'orbit' | 'pan' | 'zoom'
+  minimumClearanceMeters?: number
+  /** Approximate current-representation height, null for the reference sphere. */
+  terrainHeightMeters?: number | null
+  requestedTerrainHeightMeters?: number | null
+  minimumEyeHeightMeters?: number
+  constraintSource?: 'rendered-surface' | 'resident-region' | 'reference-sphere'
+  requestedConstraintSource?: 'rendered-surface' | 'resident-region' | 'reference-sphere'
+  constrained?: boolean
+  phase?: string
+  /** Ordinary browsing never waits for an independent terrain proof. */
   pending: boolean
+  /** Optional asynchronous sample of already resident terrain. */
+  sampling: boolean
   revision: number
-  eye: GroundDemandPoint | null
-  front: GroundDemandPoint | null
 }
 
 export interface TerrainRequestOptions {
@@ -473,6 +493,12 @@ export interface CameraMotionState {
   reason: string
   path?: string
   phase?: string
+  /** Set while a new desktop Web viewer waits for its first supporting root submission. */
+  waitingForSurface?: boolean
+  /** Monotonic timestamp of that first root submission, in milliseconds. */
+  rootPresentedAtMs?: number
+  /** Time from accepting a cold fly-to request to the first root submission. */
+  requestToRootMs?: number
 }
 export interface SceneState {
   schema: 'terra.scene-state.v1'
@@ -482,7 +508,10 @@ export interface SceneState {
   camera: {mode: string; paused: boolean; progress: number; arrived: boolean; reason: string}
   coverage: {available: boolean; current: boolean}
   terrain: {targetMet: boolean; error?: number; target?: number}
-  imagery: {targetMet: boolean; errorPixels?: number; targetPixels?: number}
+  imagery: {targetMet: boolean; errorPixels?: number; targetPixels?: number;
+    /** Independent geographic cut consistency, available on Web. */
+    coherence?: {coherent: boolean; measured?: boolean; uniformLevel?: number | null;
+      minimumLevel?: number | null; maximumLevel?: number | null; overlaps?: number}}
   revisions: {desired?: number; prepared?: number; presented?: number; model?: number}
   waitingReasons: string[]
   limitationReasons: string[]
@@ -520,6 +549,8 @@ declare global {
       createTmsImagerySource: typeof createTmsImagerySource
       createWmtsImagerySource: typeof createWmtsImagerySource
       bindInteraction(viewer: TerraViewer, canvas: ViewerCreateOptions['canvas'], options?: {
+        /** Allow native scroll and modified-wheel browser zoom on a host-owned viewport. Default prevent. */
+        wheelDefault?: 'prevent' | 'allow'
         now?: () => number
         onStart?: () => void
       }): { destroy(): void }

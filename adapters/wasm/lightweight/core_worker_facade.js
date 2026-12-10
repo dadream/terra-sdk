@@ -1,17 +1,18 @@
 'use strict'
 
 const {abortError} = require('../../../sdk/js/transport/hal_response')
-const {geometryMetric} = require('../../../sdk/js/terrain/imagery_error')
-const {shadedVertices} = require('../../../sdk/js/terrain/surface_normals')
-const {remapPositionSteps} = require('../../../sdk/js/terrain/quadrant_mesh')
-const {WORKER_PROTOCOL, MAXIMUM_BATCH, limit, capacity, exchangeRequest, geometryQuote,
-  sharedSelection, uvQuote, fromWireError} = require('./core_contract')
+const {metricBytes} = require('../../../sdk/js/terrain/imagery_error')
+const {WORKER_PROTOCOL, MAXIMUM_BATCH, limit, capacity, exchangeRequest, geometryQuote, ownedGeometryPayload,
+  sharedSelection, uvQuote, fromWireError, regularLayoutBudget, standardLayoutBytes, positionFields, shadedFields} = require('./core_contract')
+const {unpackRequestPages} = require('./request_pages')
+const {DRAW_BYTES, DRAW_PAGE_ROWS, drawSlot, readDrawRow} = require('./draw_pages')
+const {PackedCaptureDraws} = require('./packed_capture_draws')
 
 // Worker counterpart of TerrainCoreFacade. FramePipeline funds all copies
 // before invoking a job. No promise settles merely because cancel was sent.
 class TerrainCoreWorkerFacade {
   constructor({worker, tasks, maximumControlJobs = 32, maximumGeometryJobs = 8192, maximumDraws = 8192,
-    stopTimeoutMs = 30000, onFailure = null}) {
+    stopTimeoutMs = 30000, onFailure = null, regularLayouts = false, packedCaptures = false}) {
     if (!worker || typeof worker.postMessage !== 'function' || typeof worker.terminate !== 'function' ||
         !tasks || typeof tasks.runBackground !== 'function') throw Error('Invalid numeric worker platform')
     this.worker = worker; this.tasks = tasks; this.onFailure = onFailure
@@ -22,11 +23,16 @@ class TerrainCoreWorkerFacade {
     this.captureListeners = new Set()
     this.jobs = new Map(); this.queue = []; this.captures = new Map(); this.leases = new WeakMap()
     this.serial = 0; this.controlJobs = 0; this.geometryJobs = 0; this.pump = null
+    this.regularLayouts = regularLayouts ? new WeakMap() : null
+    this.registeredPatterns = 0
+    this.packedCaptures = packedCaptures
     this.initialized = false; this.destroyed = false; this.closed = false; this.failure = null
     this.remoteStopped = false; this.stopReceipt = null; this.termination = null; this.terminationStarted = false; this.terminated = false
     this.terminationReturned = false; this.terminationObservable = false
     this.stopTimer = null; this.lastCoreStats = null; this.remoteStats = null
-    this.metrics = {sentBatches: 0, receivedBatches: 0, peakBatch: 0, peakJobs: 0, geometryPrepared: 0}
+    this.metrics = {sentBatches: 0, receivedBatches: 0, peakBatch: 0, peakJobs: 0, geometryPrepared: 0,
+      layoutCloneBytes: 0, layoutPacketCopyBytes: 0, layoutRegistrationBytes: 0, layoutReferences: 0,
+      packedCaptureRows: 0, decodedCaptureRows: 0, packedCaptureBytes: 0, peakPackedCaptureBytes: 0}
     this.ready = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject })
     this.drained = new Promise((resolve, reject) => { this.resolveDrained = resolve; this.rejectDrained = reject })
     this.ready.catch(() => {}); this.drained.catch(() => {})
@@ -56,13 +62,13 @@ class TerrainCoreWorkerFacade {
     try { this.worker.postMessage(message, transfers); return true }
     catch (error) { this.fail(error); return false }
   }
-  job(method, packet, {held = null, layout = null, shading = null} = {}) {
+  job(method, packet, {held = null, layout = null, shading = null, pattern = undefined} = {}) {
     this.available()
     const control = method === 'exchange' || method === 'shared'
     if (control ? this.controlJobs >= this.maximumControlJobs : this.geometryJobs >= this.maximumGeometryJobs)
       throw capacity('Numeric worker job capacity is full')
     if (this.serial === Number.MAX_SAFE_INTEGER) throw Error('Numeric worker identity exhausted')
-    const entry = {id: ++this.serial, method, packet, held, layout, shading, control, state: 'queued', task: null,
+    const entry = {id: ++this.serial, method, packet, held, layout, shading, pattern, control, state: 'queued', task: null,
       cancelled: false, wireCapture: null}
     const promise = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject })
     this.jobs.set(entry.id, entry); this.queue.push(entry)
@@ -99,10 +105,15 @@ class TerrainCoreWorkerFacade {
               })}
             yield
           }
-          const operations = [], transfers = []
+          const operations = [], transfers = [], layouts = new Map()
           for (const row of preparing) {
             if (row.entry.cancelled || facade.destroyed) facade.finish(row.entry, abortError())
             else {
+              const {entry,operation} = row
+              if (entry.method === 'geometry') {
+                facade.writeLayout(entry, operation, layouts, transfers)
+                operation.shading = entry.shading
+              }
               row.entry.state = 'remote'; row.entry.packet = null
               operations.push(row.operation); transfers.push(...row.transfers)
             }
@@ -122,6 +133,51 @@ class TerrainCoreWorkerFacade {
       this.pump = null; this.fail(error); this.finishDestroy()
     })
   }
+  writeLayout(entry, operation, layouts, transfers) {
+    const {layout, shading, pattern} = entry
+    if (this.regularLayouts && Number.isInteger(pattern) && pattern >= 0 && pattern <= 7) {
+      if (this.regularLayouts.get(layout) === pattern) {
+        operation.layoutPattern = pattern
+        ++this.metrics.layoutReferences
+        return
+      }
+      // The first shaded job already reserves all fields of this packet.
+      const bytes = shading && !(this.registeredPatterns & (1 << pattern)) &&
+        standardLayoutBytes(this.dimension, pattern, layout)
+      if (bytes) {
+        const registered = {}
+        for (const field of shadedFields) {
+          const source = layout[field], copy = new source.constructor(source)
+          registered[field] = copy; transfers.push(copy.buffer)
+        }
+        operation.layoutPattern = pattern; operation.layout = registered
+        this.regularLayouts.set(layout, pattern)
+        this.registeredPatterns |= 1 << pattern
+        this.metrics.layoutRegistrationBytes += bytes
+        return
+      }
+    }
+    let packet = layouts.get(layout)
+    if (!packet) {
+      packet = {}
+      layouts.set(layout, packet)
+    }
+    for (const field of shading ? shadedFields : positionFields) {
+      if (packet[field]) continue
+      // Let postMessage clone an exact buffer directly. A subview must
+      // never send its unrelated backing bytes.
+      const view = layout[field]
+      if (view.buffer instanceof ArrayBuffer && view.byteOffset === 0 && view.byteLength === view.buffer.byteLength) {
+        packet[field] = view
+        this.metrics.layoutCloneBytes += view.byteLength
+      } else {
+        packet[field] = new view.constructor(view)
+        transfers.push(packet[field].buffer)
+        this.metrics.layoutPacketCopyBytes += view.byteLength
+      }
+    }
+    operation.layout = packet
+  }
   exchangeQuote(request) {
     this.available()
     const frozen = exchangeRequest(request, this.dimension)
@@ -131,7 +187,13 @@ class TerrainCoreWorkerFacade {
     limit(maximumBytes, Math.floor(Number.MAX_SAFE_INTEGER / 2), 'record credit'); return maximumBytes * 2
   }
   exchange(request) { this.available(); return this.job('exchange', {request: exchangeRequest(request, this.dimension)}) }
-  geometryQuote(layout, shading = null) { this.available(); return geometryQuote(this.dimension, layout, true, shading) }
+  geometryQuote(layout, shading = null) {
+    this.available()
+    const quote = geometryQuote(this.dimension,layout,true,shading)
+    // Fund a complete packet copy even when sibling jobs share a layout.
+    for (const field of shading ? shadedFields : positionFields) quote.workspaceBytes += layout[field].byteLength
+    return quote
+  }
   uvQuote() { this.available(); return uvQuote(this.dimension, true) }
   queryHeight(lease, longitude, latitude) {
     const state = this.leaseState(lease), held = lease.retain()
@@ -145,11 +207,11 @@ class TerrainCoreWorkerFacade {
     try { return this.job('uv', {capture: state.id, slot}, {held}) }
     catch (error) { held.release(); throw error }
   }
-  prepareGeometry(lease, slot, layout, shading = null) {
+  prepareGeometry(lease, slot, layout, shading = null, pattern = undefined) {
     const state = this.leaseState(lease); this.geometryQuote(layout, shading)
     if (!state.slots.has(slot)) throw Error('Capture does not contain the requested surface')
     const held = lease.retain()
-    try { return this.job('sample', {capture: state.id, slot}, {held, layout, shading}) }
+    try { return this.job('geometry', {capture: state.id, slot}, {held, layout, shading, pattern}) }
     catch (error) { held.release(); throw error }
   }
   sharedQuote(patterns) {
@@ -194,19 +256,20 @@ class TerrainCoreWorkerFacade {
       if (!entry || entry.state !== 'remote') throw Error('Unowned numeric worker result')
       if (entry.method === 'exchange' && row.value && row.value.capture) entry.wireCapture = row.value.capture.id
       if (row.error || entry.cancelled) { this.finish(entry, row.error ? fromWireError(row.error) : abortError()); continue }
-      if (entry.method === 'sample' || entry.method === 'uv') {
-        const components = entry.method === 'uv' ? 2 : 3
-        if (!row.value || !(row.value.data instanceof Float32Array) ||
-            row.value.data.length !== (this.dimension + 1) * (this.dimension + 2) / 2 * components)
-          throw Error('Invalid sampled terrain transfer')
-        if (entry.method === 'uv') { this.finish(entry, null, row.value); continue }
-        const facade = this
-        this.local(entry, (function* () {
-          const data = entry.shading ? yield* shadedVertices(entry.layout, row.value.data, facade.dimension,
-            entry.shading.origin, entry.shading.globe) : yield* remapPositionSteps(entry.layout, row.value.data)
-          const metric = entry.shading ? yield* geometryMetric(entry.layout, data) : null
-          ++facade.metrics.geometryPrepared; return {data, metric}
-        })())
+      if (entry.method === 'exchange' && row.value.requests) row.value.requests = unpackRequestPages(row.value.requests)
+      if (entry.method === 'uv') {
+        if (!row.value || !(row.value.data instanceof Float32Array) || row.value.data.length !== (this.dimension+1)*(this.dimension+2))
+          throw Error('Invalid sampled UV transfer')
+        this.finish(entry,null,row.value)
+      } else if (entry.method === 'geometry') {
+        const Type = entry.shading ? Uint8Array : Float32Array
+        const bytes = entry.layout.uv.length / 2 * (entry.shading ? 16 : 12)
+        const output = row.value
+        if (!output || !(output.data instanceof Type) || output.data.byteLength!==bytes ||
+            (entry.shading ? !(output.metric instanceof Float64Array) || output.metric.byteLength!==metricBytes : output.metric!==null))
+          throw Error('Invalid prepared geometry transfer')
+        ++this.metrics.geometryPrepared
+        this.finish(entry,null,ownedGeometryPayload(output))
       } else if (entry.method === 'exchange' && row.value.capture) this.local(entry, this.captureResult(entry, row.value))
       else this.finish(entry, null, row.value)
     }
@@ -218,15 +281,44 @@ class TerrainCoreWorkerFacade {
   *captureResult(entry, value) {
     const captured = value.capture
     if (!captured || !Number.isSafeInteger(captured.id) || captured.id <= 0 || this.captures.has(captured.id) ||
-        !Array.isArray(captured.draws) || captured.draws.length > this.maximumDraws || this.captures.size >= 3)
+        !Array.isArray(captured.pages) || captured.pages.length > Math.ceil(this.maximumDraws / DRAW_PAGE_ROWS) ||
+        this.captures.size >= 3)
       throw Error('Invalid worker capture metadata')
+    // Validate every slot cooperatively before admitting a lease. The
+    // desktop renderer can read visibility and counts without decoding rows
+    // it will never ask to prepare.
     const draws = [], slots = new Set()
-    for (const draw of captured.draws) {
-      draws.push(Object.freeze({...draw, id: Object.freeze(draw.id), origin: Object.freeze(draw.origin), anchor: Object.freeze(draw.anchor)}))
-      slots.add(draw.slot)
-      if (draws.length % 64 === 0) yield
+    const drawTable = this.packedCaptures ? new PackedCaptureDraws(captured.pages.length, this.maximumDraws, this.metrics) : null
+    let previous, count = 0
+    for (let i = 0; i < captured.pages.length; ++i) {
+      const page = captured.pages[i]
+      if (!(page instanceof Uint8Array) || !(page.buffer instanceof ArrayBuffer) || page.buffer.resizable ||
+          page.byteOffset || page.byteLength !== page.buffer.byteLength || !page.length || page.length % DRAW_BYTES ||
+          page.length > DRAW_BYTES * DRAW_PAGE_ROWS || count + page.length / DRAW_BYTES > this.maximumDraws)
+        throw Error('Invalid worker draw page')
+      const view = new DataView(page.buffer)
+      if (drawTable) drawTable.addPage(i, view)
+      for (let at = 0; at < page.length; at += DRAW_BYTES) {
+        const slot = drawSlot(view, at)
+        if (slot !== count++) throw Error('Invalid worker capture slot sequence')
+        const flags = view.getUint32(at + 24, true)
+        if (flags & 1) {
+          slots.add(slot)
+          if (drawTable) drawTable.addRow(i, at, Boolean(flags & 2))
+          else {
+            const draw = readDrawRow(view, at, previous)
+            draws.push(draw)
+            previous = draw
+          }
+        }
+        if (count % 32 === 0) yield
+      }
+      captured.pages[i] = null
     }
-    const state = {id: captured.id, revision: captured.revision, draws: Object.freeze(draws), slots, references: 0, closed: false}
+    if (entry.cancelled || this.destroyed || this.remoteStopped) throw abortError()
+    const state = {id: captured.id, revision: captured.revision, draws: Object.freeze(draws), drawTable,
+      slots, references: 0, closed: false}
+    if (drawTable) drawTable.retain()
     this.captures.set(state.id, state); entry.wireCapture = null
     return {...value, capture: this.makeLease(state)}
   }
@@ -238,13 +330,15 @@ class TerrainCoreWorkerFacade {
     if (this.destroyed || state.closed) throw Error('Captured terrain is unavailable')
     ++state.references
     const owned = {state, active: true}, facade = this
-    const lease = Object.freeze({id: state.id, revision: state.revision, draws: state.draws,
+    const lease = Object.freeze({id: state.id, revision: state.revision, drawTable: state.drawTable,
+      get draws() { return state.drawTable ? state.drawTable.materialize() : state.draws },
       retain() { return facade.makeLease(facade.leaseState(lease)) },
       release() {
         if (!owned.active) return
         owned.active = false
         if (!state.closed && --state.references === 0) {
           state.closed = true; facade.captures.delete(state.id)
+          if (state.drawTable) state.drawTable.release()
           if (!facade.remoteStopped) facade.send({type: 'release', capture: state.id})
         }
       }})
@@ -296,7 +390,10 @@ class TerrainCoreWorkerFacade {
     this.remoteStopped = true; this.stopReceipt = kind
     if (this.terminationReturned && !this.terminationObservable) this.terminated = true
     if (this.stopTimer !== null) { this.tasks.platform.clearTimer(this.stopTimer); this.stopTimer = null }
-    for (const state of this.captures.values()) { state.closed = true; state.references = 0 }
+    for (const state of this.captures.values()) {
+      state.closed = true; state.references = 0
+      if (state.drawTable) state.drawTable.release()
+    }
     this.captures.clear()
     for (const entry of [...this.jobs.values()]) if (entry.state === 'remote') this.finish(entry, this.failure || abortError())
     this.finishDestroy()
@@ -334,7 +431,12 @@ class TerrainCoreWorkerFacade {
   }
   memoryBudget() {
     if (!this.initialized) throw Error('Numeric worker is not ready')
-    return {maximumBytes: this.lastCoreStats.wasmMaximumBytes, highWaterBytes: this.lastCoreStats.wasmMemoryBytes,
+    const layoutReserve = this.regularLayouts && this.dimension === 64 ? regularLayoutBudget : 0
+    // The numeric core permits at most three captures. Reserve each packed
+    // copy and its dense address table even while a result is in transit.
+    const captureReserve = this.packedCaptures ? 3 * this.maximumDraws * (DRAW_BYTES + Uint32Array.BYTES_PER_ELEMENT) : 0
+    return {maximumBytes: this.lastCoreStats.wasmMaximumBytes + layoutReserve + captureReserve,
+      highWaterBytes: this.lastCoreStats.wasmMemoryBytes + this.metrics.layoutRegistrationBytes + this.metrics.peakPackedCaptureBytes,
       released: this.remoteStopped}
   }
   stats() {

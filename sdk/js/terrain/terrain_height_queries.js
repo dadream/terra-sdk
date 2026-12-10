@@ -1,6 +1,7 @@
 'use strict'
 
 const {queryOptions} = require('./height_query_options')
+const {MAXIMUM_HEIGHT_RECORD_BATCH} = require('./terrain_record')
 const {TerrainWork} = require('./terrain_navigation')
 const {abortError} = require('../transport/hal_response')
 
@@ -37,12 +38,29 @@ class TerrainHeightQueries {
         begun = true
         let reply = await work.wait(exchange({action: 'begin', id, ...config}))
         while (reply.height.state < 4) {
-          const row = reply.height.requests[0], records = []
-          if (row) records.push({...row, source: scene.source,
-            key: [row.kind, row.level, ...row.id].join('/'), url: this.recordUrl(row)})
-          if (!row && reply.height.state === 3) throw Error('Height query stalled with an empty request frontier')
+          // Finish the bounded planning turn before pulling its ready
+          // frontier. The pipeline reserves all response/copy credit and
+          // shares the ordinary transport concurrency with display work.
           work.check()
-          reply = await work.wait(exchange({action: 'step', id}, records))
+          const rows = reply.height.state === 3 || reply.height.requests.length >= MAXIMUM_HEIGHT_RECORD_BATCH ?
+            reply.height.requests : []
+          if (!rows.length && reply.height.state === 3) throw Error('Height query stalled with an empty request frontier')
+          let count = Math.min(rows.length, MAXIMUM_HEIGHT_RECORD_BATCH,
+            Math.max(1, scene.pipeline.maximumConcurrentRequests - scene.pipeline.physicalInFlight))
+          let job
+          for (;;) {
+            try {
+              job = exchange({action: 'step', id}, rows.slice(0, count).map(row => ({...row, source: scene.source,
+                key: [row.kind, row.level, ...row.id].join('/'), url: this.recordUrl(row)})))
+              break
+            } catch (error) {
+              // A large patch/profile can fund fewer receipts. Negotiate
+              // only synchronous admission; never replay a partial decode.
+              if (count <= 1 || error.code !== 'core_capacity' && error.code !== 'input_capacity') throw error
+              count = Math.floor(count / 2)
+            }
+          }
+          reply = await work.wait(job)
         }
         work.check()
         const s = reply.height
@@ -51,7 +69,9 @@ class TerrainHeightQueries {
           available: s.available, heightMeters: s.heightMeters, sampleSpacingMeters: s.sampleSpacingMeters,
           requestedSampleSpacingMeters: config.sampleSpacingMeters, verticalAccuracyMeters: null, level: s.level,
           dataLevel: s.dataLevel, reasons: reasons.filter((_, bit) => s.reasons & (1 << bit)),
-          peakBytes: s.peakBytes, cacheHit: false, revision: id}
+          peakBytes: s.peakBytes, cacheHit: false, revision: id,
+          terminalRegion: s.terminalRegion ? Object.freeze({maximumMeters: s.terminalRegion.maximumMeters,
+            corners: Object.freeze(s.terminalRegion.corners.map(row => Object.freeze(row.slice())))}) : null}
         if (s.available && !(s.reasons & (2 | 8 | 16))) {
           if (this.cache.size >= 32) this.cache.delete(this.cache.keys().next().value)
           this.cache.set(key, {...result, reasons: result.reasons.slice()})

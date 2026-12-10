@@ -54,34 +54,23 @@ function sanitizeDiagnosticDetail(detail) {
   return result
 }
 
-function multiply32(left, right) {
-  const leftLow = left & 0xffff
-  const leftHigh = left >>> 16
-  const rightLow = right & 0xffff
-  const rightHigh = right >>> 16
-  const productLow = leftLow * rightLow
-  const productMiddle = (productLow >>> 16) +
-    leftLow * rightHigh + leftHigh * rightLow
-  return {
-    low: ((productLow & 0xffff) | ((productMiddle & 0xffff) << 16)) >>> 0,
-    high: (leftHigh * rightHigh + (productMiddle >>> 16)) >>> 0
-  }
-}
-
 function fnv1a64(bytes) {
   invariant(bytes && typeof bytes.length === 'number',
     'FNV input must be a byte array')
-  let high = FNV64_OFFSET_HIGH
-  let low = FNV64_OFFSET_LOW
+  let high = FNV64_OFFSET_HIGH | 0
+  let low = FNV64_OFFSET_LOW | 0
   for (let index = 0; index < bytes.length; ++index) {
-    low = (low ^ bytes[index]) >>> 0
-    const product = multiply32(low, FNV64_PRIME_LOW)
-    high = (product.high + Math.imul(high, FNV64_PRIME_LOW) +
-      Math.imul(low, FNV64_PRIME_HIGH)) >>> 0
-    low = product.low
+    low ^= bytes[index]
+    // The prime's low word fits in 16 bits. Keep both partial products in
+    // scalar integer lanes and propagate the carry into the high word.
+    const lowerProduct = (low & 0xffff) * FNV64_PRIME_LOW
+    const upperProduct = (low >>> 16) * FNV64_PRIME_LOW + (lowerProduct >>> 16)
+    high = (Math.imul(high, FNV64_PRIME_LOW) + Math.imul(low, FNV64_PRIME_HIGH) +
+      (upperProduct >>> 16)) | 0
+    low = (upperProduct << 16) | (lowerProduct & 0xffff)
   }
-  return high.toString(16).padStart(8, '0') +
-    low.toString(16).padStart(8, '0')
+  return (high >>> 0).toString(16).padStart(8, '0') +
+    (low >>> 0).toString(16).padStart(8, '0')
 }
 
 function validateRecordPayload(data, headers) {

@@ -11,8 +11,10 @@ class TaskRunner {
     this.maximumSteps = options.maximumSteps === undefined ? 128 : options.maximumSteps
     if (!(this.maximumSliceMs > 0) || !Number.isFinite(this.maximumSliceMs) ||
         !Number.isInteger(this.maximumSteps) || this.maximumSteps < 1) throw Error('Invalid background work budget')
-    this.queue = []; this.tasks = new Set(); this.frames = new Map()
+    this.queueHead = null; this.queueTail = null
+    this.tasks = new Set(); this.frames = new Map()
     this.timer = null; this.running = false; this.destroyed = false; this.lastTime = 0; this.serial = 0
+    this.resumeWork = () => {this.timer=null;this.turn()}
     this.metrics = {turns:0,steps:0,maximumAtomicMs:0,overruns:0}
     this.drained = new Promise(resolve => {this.resolveDrained=resolve})
   }
@@ -40,16 +42,25 @@ class TaskRunner {
     if (this.destroyed) throw Error('TaskRunner is destroyed')
     if (!iterator || typeof iterator.next !== 'function' || typeof iterator[Symbol.iterator] !== 'function' ||
         iterator[Symbol.iterator]()!==iterator) throw Error('Background work requires a synchronous iterator')
-    const task = {iterator,cancelled:false,closing:false,finished:false}
+    const task = {iterator,cancelled:false,closing:false,finished:false,next:null}
     task.promise = new Promise((resolve,reject) => {task.resolve=resolve;task.reject=reject})
-    this.tasks.add(task);this.queue.push(task);this.wake()
+    this.tasks.add(task);this.enqueue(task);this.wake()
     return {promise:task.promise,cancel:() => {
       if (!task.finished) {task.cancelled=true;this.wake()}
     }}
   }
+  enqueue(task) {
+    if (this.queueTail) this.queueTail.next = task
+    else this.queueHead = task
+    this.queueTail = task
+  }
   wake() {
-    if (!this.running && this.queue.length && this.timer===null)
-      this.timer=this.platform.setTimer(() => {this.timer=null;this.turn()},0)
+    if (!this.running && this.queueHead && this.timer===null)
+      // Pending work always drains, including task cancellation and destroy.
+      this.timer=this.platform.setTimer(this.resumeWork,0,this.workPriority,false)
+  }
+  setInteractionActive(active) {
+    this.workPriority = active ? 'background' : undefined
   }
   finish(task,error,value) {
     task.finished=true;this.tasks.delete(task)
@@ -58,15 +69,24 @@ class TaskRunner {
       const cancelled=Error('Background task cancelled');cancelled.name='AbortError';task.reject(cancelled)
     } else task.resolve(value)
   }
-  turn() {
+  recordAtomic(elapsed) {
+    this.metrics.maximumAtomicMs=Math.max(this.metrics.maximumAtomicMs,elapsed)
+    if(elapsed>this.maximumSliceMs)++this.metrics.overruns
+    ++this.metrics.steps
+  }
+  turn(sliceMs = this.maximumSliceMs) {
     this.running=true;++this.metrics.turns
     const start=this.nowMs()
+    let ended=start
     let steps=0
     try {
       do {
-        const task=this.queue.shift()
+        const task=this.queueHead
         if (!task) break
-        const began=this.nowMs()
+        this.queueHead = task.next
+        if (!this.queueHead) this.queueTail = null
+        task.next = null
+        const began=ended
         try {
           let next
           if(task.cancelled&&!task.closing){
@@ -76,13 +96,14 @@ class TaskRunner {
           if(!next||typeof next.then==='function'||typeof next.done!=='boolean')
             throw Error('Background steps must return synchronous iterator results')
           if(next.done)this.finish(task,null,next.value)
-          else this.queue.push(task)
+          else this.enqueue(task)
         } catch(error) {this.finish(task,error)}
-        const elapsed=this.nowMs()-began
-        this.metrics.maximumAtomicMs=Math.max(this.metrics.maximumAtomicMs,elapsed)
-        if(elapsed>this.maximumSliceMs)++this.metrics.overruns
-        ++steps;++this.metrics.steps
-      } while(this.queue.length&&steps<this.maximumSteps&&this.nowMs()-start<this.maximumSliceMs)
+        // A shared boundary charges the intervening queue bookkeeping to
+        // the next step and supplies the deadline check for this turn.
+        ended=this.nowMs()
+        this.recordAtomic(ended-began)
+        ++steps
+      } while(this.queueHead&&steps<this.maximumSteps&&ended-start<sliceMs)
     } finally {
       this.running=false;this.wake()
       if(this.destroyed&&!this.tasks.size)this.resolveDrained()

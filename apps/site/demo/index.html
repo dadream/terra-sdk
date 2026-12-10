@@ -142,7 +142,14 @@
       <button id="scenario-report" type="button" data-i18n="demo.scenario.report" disabled>下载报告</button>
       <span id="scenario-status" role="status" aria-live="polite"></span>
     </div>
-    <pre id="debug-panel" class="debug-panel" hidden></pre>
+    <section id="debug-panel" class="debug-panel" data-i18n-aria-label="demo.debug.diagnostics" aria-label="诊断信息" hidden>
+      <div class="debug-toolbar">
+        <button id="debug-copy" type="button" data-i18n="demo.debug.copy" disabled>复制诊断</button>
+        <button id="debug-pause" type="button" aria-pressed="false">暂停刷新</button>
+        <span id="debug-copy-status" role="status" aria-live="polite"></span>
+      </div>
+      <pre id="debug-text" class="debug-text" tabindex="0" data-i18n-aria-label="demo.debug.diagnostics" aria-label="诊断信息"></pre>
+    </section>
     <div id="error-banner" class="error-banner" role="alert" hidden></div>
     <footer class="status-bar" data-i18n-aria-label="demo.statusBar" aria-label="地图状态">
       <div id="attribution" class="attribution"></div>

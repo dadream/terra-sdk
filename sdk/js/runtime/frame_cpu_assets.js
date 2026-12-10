@@ -43,11 +43,12 @@ const cpuAssetMethods = {
     if (!Number.isInteger(maximumCpuAssets) || maximumCpuAssets < 1 || maximumCpuAssets > 1024)
       throw Error('Invalid CPU asset capacity')
     this.maximumCpuAssets = maximumCpuAssets; this.cpuAssets = new Set(); this.cpuQueue = new RequestQueue()
+    this.idleCpuAssets = new Set()
     this.cpuLeases = new WeakMap(); this.cpuResidentBytes = 0; this.cpuWorkBytes = 0; this.cpuPhysicalJobs = 0
     this.cpuLogicalDemand = 0; this.internalCpuDemand = 0
     this.metrics.peakCpuResidentBytes = 0; this.metrics.peakCpuWorkBytes = 0; this.metrics.cpuCancelFailures = 0
   },
-  requestCpuAsset({source, key, footprint, prepare, dependencies = [], priority = 0}) {
+  requestCpuAsset({source, key, footprint, prepare, dependencies = [], priority = 0, cacheWhileIdle = false}) {
     if (this.destroyed) throw Error('Pipeline is destroyed')
     const owner = this.sources.get(source), cost = quote(footprint)
     if (!owner || typeof key !== 'string' || !key || key.length > 1024 || typeof prepare !== 'function' ||
@@ -73,14 +74,17 @@ const cpuAssetMethods = {
     if (entry && entry.signature !== signature) throw Error('CPU content identity changed without a new key')
     this.requireDemand()
     if (!entry) {
+      while (this.cpuAssets.size >= this.maximumCpuAssets && this.idleCpuAssets.size)
+        this.dropCpuAsset(this.idleCpuAssets.values().next().value)
       if (this.cpuAssets.size >= this.maximumCpuAssets) throw capacity('CPU asset metadata capacity is full')
-      entry = {owner, key, footprint: cost, prepare, signature, priority, serial: this.nextSerial(), queueIndex: -1,
+      entry = {owner, key, footprint: cost, prepare, signature, priority, cacheWhileIdle, serial: this.nextSerial(), queueIndex: -1,
         state: 'queued', consumers: new Set(), dependencies: borrowed.map(value => this.retainCpuAsset(value, true)),
         job: null, abortAttempted: false, value: null, bytes: 0}
       owner.assets.set(key, entry); this.cpuAssets.add(entry); this.cpuQueue.add(entry)
     }
     const consumer = {active: true, delivered: false, internal: false, priority}
     const promise = new Promise((resolve, reject) => { consumer.resolve = resolve; consumer.reject = reject })
+    this.idleCpuAssets.delete(entry)
     entry.consumers.add(consumer); ++this.cpuLogicalDemand
     if (entry.state === 'ready') this.deliverCpuAsset(entry, consumer)
     this.prioritizeCpuAsset(entry); this.wake()
@@ -131,12 +135,18 @@ const cpuAssetMethods = {
         entry.abortAttempted = true
         try { entry.job.cancel() } catch (_) { ++this.metrics.cpuCancelFailures }
       }
+    } else if (entry.state === 'ready' && entry.cacheWhileIdle && entry.owner.active && !this.destroyed) {
+      // At most eight canonical UV layouts. Idle entries keep their existing
+      // byte charges and can be reclaimed before byte or metadata admission.
+      if (this.idleCpuAssets.size >= 8) this.dropCpuAsset(this.idleCpuAssets.values().next().value)
+      this.idleCpuAssets.add(entry)
     } else this.dropCpuAsset(entry)
     this.wake(); this.finishDestroy()
   },
   dropCpuAsset(entry) {
     if (entry.state === 'physical' || entry.consumers.size) throw Error('Cannot release owned CPU asset')
     if (entry.state === 'released') return
+    this.idleCpuAssets.delete(entry)
     this.cpuQueue.remove(entry); this.cpuAssets.delete(entry); entry.owner.assets.delete(entry.key)
     this.cpuResidentBytes -= entry.bytes; entry.bytes = 0; entry.value = null; entry.prepare = null; entry.state = 'released'
     const dependencies = entry.dependencies; entry.dependencies = []
@@ -145,6 +155,11 @@ const cpuAssetMethods = {
   cpuCandidate() {
     const entry = this.cpuQueue.peek()
     return entry ? {kind: 'cpu-prepare', entry, bytes: entry.footprint.workspaceBytes} : null
+  },
+  idleCpuEviction() {
+    if (this.idleCpuAssets.size && this.inputCapacity() < this.maximumInputBytes)
+      return {kind: 'cpu-evict', entry: this.idleCpuAssets.values().next().value}
+    return null
   },
   prepareCpuAsset(entry) {
     this.cpuQueue.remove(entry); entry.state = 'physical'; entry.abortAttempted = false
@@ -188,11 +203,13 @@ const cpuAssetMethods = {
     this.wake(); this.finishDestroy()
   },
   releaseCpuSource(source) {
-    for (const entry of source.assets.values())
+    for (const entry of source.assets.values()) {
+      if (this.idleCpuAssets.has(entry)) this.dropCpuAsset(entry)
       for (const consumer of entry.consumers) if (!consumer.internal) this.releaseCpuAsset(entry, consumer)
+    }
   },
   cpuAssetStats() {
-    return {cpuAssets: this.cpuAssets.size, cpuQueued: this.cpuQueue.length, cpuPhysicalJobs: this.cpuPhysicalJobs,
+    return {cpuAssets: this.cpuAssets.size, idleCpuAssets: this.idleCpuAssets.size, cpuQueued: this.cpuQueue.length, cpuPhysicalJobs: this.cpuPhysicalJobs,
       cpuLogicalDemand: this.cpuLogicalDemand, internalCpuDemand: this.internalCpuDemand,
       cpuResidentBytes: this.cpuResidentBytes, cpuWorkBytes: this.cpuWorkBytes}
   }

@@ -387,7 +387,7 @@ surface_mesh_status sample_patch_positions(
   const auto total = (dimension + 1U) * (dimension + 2U) / 2U;
   if (first_vertex > total || vertex_count > total - first_vertex)
     return surface_mesh_status::invalid_argument;
-  if (heights.values.size() != total || !std::isfinite(height_scale) || height_scale <= 0.0)
+  if (heights.sample_count() != total || !std::isfinite(height_scale) || height_scale <= 0.0)
     return surface_mesh_status::invalid_height;
   patch_surface_mesh description;
   const auto status = describe_patch_surface(patch, fragment, dimension,
@@ -396,7 +396,7 @@ surface_mesh_status sample_patch_positions(
   // Checking all requested heights first makes rejection atomic, without a
   // temporary vertex array. Other slices are validated when they are read.
   for (std::uint32_t i = 0U; i < vertex_count; ++i) {
-    const auto height = height_scale * heights.values[first_vertex + i];
+    const auto height = height_scale * heights.sample(first_vertex + i);
     if (!std::isfinite(height) || (cylindrical && radius + height <= 0.0))
       return surface_mesh_status::invalid_height;
   }
@@ -405,12 +405,28 @@ surface_mesh_status sample_patch_positions(
   const auto& gp1 = patch.corners[(2U + 2U * fragment) % 4U];
   const auto& gp2 = patch.corners[(2U * fragment) % 4U];
   const auto transform = core::coordinate_transform::cylindrical(radius);
+  const bool binary_dimension = (dimension & (dimension - 1U)) == 0U;
+  core::vector3d step_x{}, step_y{};
+  if (binary_dimension) {
+    // Grid coordinates and UV subdivisions fit exactly in double. Moving a
+    // power-of-two division before the multiply preserves every grid point.
+    for (std::size_t axis = 0U; axis < 3U; ++axis) {
+      step_x[axis] = (static_cast<double>(gp1[axis]) - gp0[axis]) / dimension;
+      step_y[axis] = (static_cast<double>(gp2[axis]) - gp0[axis]) / dimension;
+    }
+  }
   std::uint32_t y = 0U, x = first_vertex;
   while (x > dimension - y) { x -= dimension - y + 1U; ++y; }
   for (std::uint32_t i = 0U; i < vertex_count; ++i) {
-    const auto grid = interpolated_grid_point(gp0, gp1, gp2, x, y, dimension);
+    core::grid_point grid;
+    if (binary_dimension) {
+      for (std::size_t axis = 0U; axis < 3U; ++axis)
+        grid[axis] = static_cast<core::grid_value>(gp0[axis] + step_x[axis] * x + step_y[axis] * y);
+    } else {
+      grid = interpolated_grid_point(gp0, gp1, gp2, x, y, dimension);
+    }
     auto uvh = cylindrical ? uvh_from_grid(grid) : planar_uvh_from_grid(grid, bounds);
-    uvh[2] = height_scale * heights.values[first_vertex + i];
+    uvh[2] = height_scale * heights.sample(first_vertex + i);
     const auto xyz = cylindrical ? transform.xyz_from_uvh(uvh) : uvh;
     for (std::size_t axis = 0U; axis < 3U; ++axis)
       output[3U * i + axis] = static_cast<float>(xyz[axis] - description.origin[axis]);

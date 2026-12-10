@@ -188,6 +188,9 @@ class cylindrical_lod_controller {
                                         std::size_t maximum_work_count);
 
  private:
+  friend class terrain_model;
+  lod_progress advance(float threshold, const camera_snapshot& camera,
+                       const lod_update_budget& budget, const class step_clock& clock);
   struct implementation;
   std::unique_ptr<implementation> implementation_;
 };

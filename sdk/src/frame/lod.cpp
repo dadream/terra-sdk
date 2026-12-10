@@ -2,10 +2,10 @@
 
 #include <terra/core/coordinate_transform.hpp>
 #include <terra/frame/surface_mesh.hpp>
+#include "step_clock.hpp"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iterator>
@@ -14,10 +14,6 @@
 #include <new>
 #include <set>
 #include <utility>
-
-#if defined(__EMSCRIPTEN__)
-extern "C" double terra_monotonic_milliseconds();
-#endif
 
 namespace terra {
 namespace frame {
@@ -57,36 +53,23 @@ vector3 normalized(const vector3& value) {
                              : scale(value, 1.0 / value_length);
 }
 
-std::uint64_t morton_chunk(const core::grid_point& point, bool high) {
-  const std::uint32_t offset =
-      static_cast<std::uint32_t>(-core::grid_coordinate_min);
-  const std::uint32_t mask = (std::uint32_t(1) << 16U) - 1U;
-  const std::uint32_t values[] = {
-      offset + static_cast<std::uint32_t>(point[0]),
-      offset + static_cast<std::uint32_t>(point[1]),
-      offset + static_cast<std::uint32_t>(point[2])};
-  std::uint64_t result = 0U;
-  for (std::size_t axis = 0U; axis < 3U; ++axis) {
-    const std::uint32_t value = high ? values[axis] >> 16U
-                                     : values[axis] & mask;
-    for (std::uint32_t bit = 0U; bit < 21U; ++bit) {
-      const std::uint64_t encoded_bit =
-          ((value >> bit) & 1U) == 0U ? 1U : 0U;
-      result |= encoded_bit << (3U * bit + axis);
-    }
-  }
-  return result;
-}
-
 struct morton_less {
   bool operator()(const core::grid_point& left,
                   const core::grid_point& right) const {
-    const std::uint64_t left_high = morton_chunk(left, true);
-    const std::uint64_t right_high = morton_chunk(right, true);
-    if (left_high != right_high) {
-      return left_high < right_high;
+    const auto offset = static_cast<std::uint32_t>(-core::grid_coordinate_min);
+    std::uint32_t left_greater = 0U;
+    std::uint32_t right_greater = 0U;
+    // At each bit position the highest differing axis wins (z, then y, then x).
+    // Keep that axis's comparison in the masks. The most significant differing
+    // position then decides the order of the inverted Morton codes.
+    for (std::size_t axis = 0U; axis < left.size(); ++axis) {
+      const auto a = offset + static_cast<std::uint32_t>(left[axis]);
+      const auto b = offset + static_cast<std::uint32_t>(right[axis]);
+      const auto equal_bits = ~(a ^ b);
+      left_greater = (left_greater & equal_bits) | (a & ~b);
+      right_greater = (right_greater & equal_bits) | (b & ~a);
     }
-    return morton_chunk(left, false) < morton_chunk(right, false);
+    return left_greater > right_greater;
   }
 };
 
@@ -562,29 +545,6 @@ struct cylindrical_lod_controller::implementation {
         return left.error_order < right.error_order;
       }
       return morton_less()(left.id, right.id);
-    }
-  };
-
-  struct step_clock {
-    double started = 0.0;
-    double maximum_milliseconds = 0.0;
-
-    static double now() {
-#if defined(__EMSCRIPTEN__)
-      return terra_monotonic_milliseconds();
-#else
-      return std::chrono::duration<double, std::milli>(
-          std::chrono::steady_clock::now().time_since_epoch()).count();
-#endif
-    }
-
-    explicit step_clock(double maximum) : maximum_milliseconds(maximum) {
-      if (maximum_milliseconds > 0.0) started = now();
-    }
-
-    bool expired() const {
-      return maximum_milliseconds > 0.0 &&
-          now() - started >= maximum_milliseconds;
     }
   };
 
@@ -1217,18 +1177,17 @@ struct cylindrical_lod_controller::implementation {
     if (parent.leaf || level + 1U >= levels.size()) {
       return false;
     }
+    const auto& children = levels[level + 1U];
     for (std::size_t fragment = 0U; fragment < 2U; ++fragment) {
       if (!parent.has_fragment[fragment]) {
         continue;
       }
       for (std::size_t child_index = 0U; child_index < 2U;
            ++child_index) {
-        const core::grid_diamond child =
-            parent.diamond.cylindrical_child_diamond(fragment, child_index);
-        const level_map::const_iterator found =
-            levels[level + 1U].find(child.id());
-        if (found == levels[level + 1U].end() ||
-            !found->second.leaf) {
+        // Cylindrical wrapping changes the child's parent corners only.
+        const auto child_id = parent.diamond.child_id(fragment, child_index);
+        const auto found = children.find(child_id);
+        if (found == children.end() || !found->second.leaf) {
           return false;
         }
       }
@@ -1296,28 +1255,29 @@ struct cylindrical_lod_controller::implementation {
         const core::grid_diamond child =
             parent_diamond.cylindrical_child_diamond(
                 fragment, child_index);
+        const auto child_id = child.id();
         level_map::iterator found =
-            levels[level + 1U].find(child.id());
+            levels[level + 1U].find(child_id);
         if (found == levels[level + 1U].end()) {
           return false;
         }
         const std::size_t child_fragment =
-            fragment_from_parent(child, parent_diamond.id());
-        dirty_node_and_parents(level + 1U, child.id());
+            fragment_from_parent(child, id);
+        dirty_node_and_parents(level + 1U, child_id);
         found->second.has_fragment[child_fragment] = false;
         account_mutation(level + 1U, found->second);
         if (!found->second.has_fragment[0U] &&
             !found->second.has_fragment[1U]) {
-          const auto cached = evaluated_patches.find(
-              resource_key(level + 1U, child.id()));
+          const resource_key child_key(level + 1U, child_id);
+          const auto cached = evaluated_patches.find(child_key);
           if (cached != evaluated_patches.end()) {
             erase_candidates(cached->second);
             evaluated_patches.erase(cached);
           }
           levels[level + 1U].erase(found);
-          refinement_protected.erase({level + 1U, child.id()});
-          coarsening_requests.erase({level + 1U, child.id()});
-          release_refinement_request({level + 1U, child.id()});
+          refinement_protected.erase(child_key);
+          coarsening_requests.erase(child_key);
+          release_refinement_request(child_key);
           --node_count;
         }
       }
@@ -1780,7 +1740,7 @@ struct cylindrical_lod_controller::implementation {
 
   lod_progress advance(float threshold, const camera_snapshot& camera,
                         const lod_resource_state* resources,
-                        const lod_update_budget& budget) {
+                        const lod_update_budget& budget, const step_clock& clock) {
     const auto previous_progress = progress;
     invalidate_snapshot();
     if (!configured() || !std::isfinite(threshold) || threshold < 0.0F ||
@@ -1790,7 +1750,6 @@ struct cylindrical_lod_controller::implementation {
         (!resources && input_mode == resource_mode::vectors)) {
       return progress;
     }
-    const step_clock clock(budget.maximum_elapsed_milliseconds);
     const auto previous_capacity = admission_node_count;
     const auto previous_mesh_bytes = visible_mesh_capacity;
     const auto previous_splits = split_capacity;
@@ -1972,7 +1931,7 @@ struct cylindrical_lod_controller::implementation {
   lod_cut update_step(float threshold, const camera_snapshot& camera,
                       const lod_resource_state& resources,
                       const lod_update_budget& budget) {
-    const auto step = advance(threshold, camera, &resources, budget);
+    const auto step = advance(threshold, camera, &resources, budget, step_clock(budget.maximum_elapsed_milliseconds));
     if (!step.valid) return lod_cut();
     // The existing native API explicitly asks for a complete value. Streaming
     // users call advance/read_active_patches and avoid this publication cost.
@@ -2090,12 +2049,17 @@ lod_cut cylindrical_lod_controller::update_step(
 lod_progress cylindrical_lod_controller::advance(
     float threshold, const camera_snapshot& camera,
     const lod_resource_state& resources, const lod_update_budget& budget) {
-  return implementation_->advance(threshold, camera, &resources, budget);
+  return implementation_->advance(threshold, camera, &resources, budget, step_clock(budget.maximum_elapsed_milliseconds));
 }
 
 lod_progress cylindrical_lod_controller::advance(
     float threshold, const camera_snapshot& camera, const lod_update_budget& budget) {
-  return implementation_->advance(threshold, camera, nullptr, budget);
+  return advance(threshold, camera, budget, step_clock(budget.maximum_elapsed_milliseconds));
+}
+
+lod_progress cylindrical_lod_controller::advance(
+    float threshold, const camera_snapshot& camera, const lod_update_budget& budget, const step_clock& clock) {
+  return implementation_->advance(threshold, camera, nullptr, budget, clock);
 }
 
 bool cylindrical_lod_controller::set_record_state(

@@ -87,9 +87,10 @@ function projectWorld(world, frame, budget) {
   const x = clip[0] / clip[3]
   const y = clip[1] / clip[3]
   const z = clip[2] / clip[3]
-  const dpr = Math.max(1, budget.devicePixelRatio || 1)
-  const width = budget.physicalWidth / dpr
-  const height = budget.physicalHeight / dpr
+  // Pointer coordinates and projected features are in CSS pixels, even
+  // when framebuffer credit forces the render resolution below DPR 1.
+  const width = budget.cssWidth ?? budget.physicalWidth / (budget.devicePixelRatio || 1)
+  const height = budget.cssHeight ?? budget.physicalHeight / (budget.devicePixelRatio || 1)
   return {
     x: (x + 1) * 0.5 * width,
     y: (1 - y) * 0.5 * height,
@@ -220,6 +221,11 @@ class EventHub {
     return listeners ? listeners.delete(listener) : false
   }
 
+  has(type) {
+    const listeners = this.listeners.get(type)
+    return Boolean(listeners && listeners.size)
+  }
+
   emit(type, detail) {
     const listeners = this.listeners.get(type)
     if (listeners) listeners.forEach((listener) => listener(detail))
@@ -255,15 +261,23 @@ class TerraViewer {
     this.motionController = this.mode === 'globe'
       ? new TerraCameraMotionController({
         getView: () => this.runtime.getView(),
-        setView: (view) => this.runtime.setView(view)
+        setView: (view) => this.runtime.setView(view, undefined, this.qualityActivity.motion === 'flying')
       }, Object.assign({}, this.options.cameraMotion, {
         requestFrame: callback => this.runtime.frameClock.request('animation', callback),
         cancelFrame: handle => this.runtime.frameClock.cancel(handle),
         now: () => this.runtime.frameClock.now(),
         radius: this.runtime.manifest.radius,
         verticalFovRadians: this.runtime.fovRadians,
-        onState: (state) => {
-          this.setQualityActivity('motion', state.mode !== 'idle' && !state.paused)
+        waitForFlightSurface: (typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB) &&
+          this.runtime.waitForInitialFlightSurface && (ready => this.runtime.waitForInitialFlightSurface(ready)),
+        onState: (state, landing) => {
+          // The rejected wait never acquired interaction quality. Keep
+          // terrain retry ownership with the current navigation state.
+          if (!state.waitingForSurface && state.reason !== 'surface_failed') {
+            this.setQualityActivity('motion', !state.paused && state.mode !== 'idle' && state.mode)
+            if ((typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB) && this.runtime.updateFlightLanding)
+              this.runtime.updateFlightLanding(state, landing)
+          }
           this.events.emit('cameramotion', state)
         }
       }))
@@ -282,16 +296,20 @@ class TerraViewer {
         this.options.interaction.tiltEnabled !== false,
       inertiaEnabled: !this.options.interaction ||
         this.options.interaction.inertiaEnabled !== false,
+      onOrbitBegin: gesture => this.runtime.beginOrbitGesture?.(gesture),
       onEvent: (type, detail) => {
         if (type === 'interactionstart') {
           this.setQualityActivity('interaction', true)
         } else if (type === 'camerasettle') {
           this.setQualityActivity('interaction', false)
+        } else if (type === 'interactionend' && detail.semantic === 'zoom' && this.runtime.finishWheelTerrainPreview) {
+          this.runtime.finishWheelTerrainPreview()
         }
         this.events.emit(type, Object.assign({
           view: this.camera.getView()
         }, detail))
       },
+      onWheelInput: () => this.runtime.noteWheelTerrainInput && this.runtime.noteWheelTerrainInput(),
       onInputApplied: time => this.runtime.frameClock.markInput(time),
       onTap: (point) => this.handleTap(point)
       }))
@@ -352,6 +370,10 @@ class TerraViewer {
           viewer.events.emit('statechange')
         }
       },
+      needsStateChange() {
+        return Boolean(viewer && (viewer.events.has('statechange') ||
+          viewer.surfaceRevision !== viewer.runtime.renderedSurfaceRevision))
+      },
       onState: typeof value.onState === 'function' ? state => {
         if (typeof value.onState === 'function') value.onState(state)
       } : undefined,
@@ -372,10 +394,11 @@ class TerraViewer {
   }
 
   setQualityActivity(source, active) {
-    this.qualityActivity[source] = Boolean(active)
+    this.qualityActivity[source] = active
     if (typeof this.runtime.setInteractionActive === 'function') {
       this.runtime.setInteractionActive(
-        this.qualityActivity.interaction || this.qualityActivity.motion)
+        Boolean(this.qualityActivity.interaction || this.qualityActivity.motion),
+        this.qualityActivity.motion === 'flying')
     }
   }
 
@@ -457,9 +480,9 @@ class TerraViewer {
         if (this.runtime.walkController) this.runtime.walkController.cancel()
         return this.runtime.cancelAnimation()
       },
-      applyInteraction: (change) => viewerCall('invalid_interaction', () => {
+      applyInteraction: (change, continuousWheel = false) => viewerCall('invalid_interaction', () => {
         cancelMotion()
-        return this.runtime.applyInteraction(change)
+        return this.runtime.applyInteraction(change, continuousWheel)
       }),
       flyTo: (coordinate, options) => viewerCall('invalid_camera_motion', () =>
         startMotion(() => this.motionController.flyTo(coordinate, options))),

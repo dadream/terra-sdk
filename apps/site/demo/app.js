@@ -38,6 +38,11 @@
     frame: document.getElementById('frame-status'),
     attribution: document.getElementById('attribution'),
     debug: document.getElementById('debug-panel'),
+    debugText: document.getElementById('debug-text'),
+    debugCopy: document.getElementById('debug-copy'),
+    debugPause: document.getElementById('debug-pause'),
+    debugCopyStatus: document.getElementById('debug-copy-status'),
+    sceneReadiness: document.getElementById('scene-readiness'),
     scenarioControls: document.getElementById('scenario-controls'),
     scenarioName: document.getElementById('scenario-name'),
     scenarioRun: document.getElementById('scenario-run'),
@@ -72,6 +77,9 @@
     viewer: null,
     interactionMode: 'move',
     debugVisible: false,
+    debugPaused: false,
+    debugCopying: false,
+    debugCopyResult: null,
     flightTracking: false,
     flightPhase: 'ready',
     flightProgress: 0,
@@ -82,6 +90,12 @@
     resizeObserver: null,
     destroyed: false
   }
+  const debugReadout = viewerStatus.preserveText([elements.debugText])
+  const liveReadouts = viewerStatus.preserveText([
+    document.querySelector('.status-bar'), document.querySelector('.runtime-badge'),
+    elements.frame, elements.flightStatus.parentElement, elements.sceneReadiness,
+    elements.scenarioStatus, elements.error
+  ])
 
   const destinations = {
     paris: { coordinate: [2.2945, 48.8584, 0], label: 'paris' },
@@ -96,20 +110,21 @@
   }
 
   function updateStaticLabels() {
-    if (state.scenarioPhase) elements.scenarioStatus.textContent = text('demo.scenario.' + state.scenarioPhase)
+    if (state.scenarioPhase) liveReadouts.write(elements.scenarioStatus, text('demo.scenario.' + state.scenarioPhase))
     elements.workspaceTitle.textContent = text(isGlobe ? 'demo.workspace' : 'demo.workspace.planar')
     elements.mode.textContent = isGlobe
       ? text('demo.globe') : text('demo.planar')
-    elements.cameraHeightLabel.textContent = text(isGlobe ? 'demo.cameraHeight' : 'demo.cameraRange')
+    liveReadouts.write(elements.cameraHeightLabel, text(isGlobe ? 'demo.cameraHeight' : 'demo.cameraRange'))
     const resetLabel = text(isGlobe ? 'demo.globe' : 'demo.reset')
     elements.reset.textContent = resetLabel
     elements.reset.title = resetLabel
     elements.reset.setAttribute('aria-label', resetLabel)
     if (!state.viewer) {
-      elements.runtime.textContent = document.documentElement.dataset.terraStatus === 'failed'
-        ? text('demo.status.failed') : text('demo.status.initializing')
-      elements.frame.textContent = `${text('demo.frame')} -`
+      liveReadouts.write(elements.runtime, document.documentElement.dataset.terraStatus === 'failed'
+        ? text('demo.status.failed') : text('demo.status.initializing'))
+      liveReadouts.write(elements.frame, `${text('demo.frame')} -`)
     }
+    updateDebugControls()
   }
 
   document.body.dataset.embed = embedded ? 'true' : 'false'
@@ -117,7 +132,7 @@
   window.addEventListener('terra-language-change', () => {
     updateStaticLabels()
     if (state.statusObserver) state.statusObserver.refresh()
-    if (state.debugVisible && state.viewer) diagnostics(state.viewer.diagnostics.snapshot())
+    if (state.debugVisible && !state.debugPaused && state.viewer) diagnostics(state.viewer.diagnostics.snapshot())
   })
 
   function installCanvasAdapter() {
@@ -252,11 +267,7 @@
     elements.environmentToggle.setAttribute('aria-expanded',
       next ? 'true' : 'false')
     if (next && state.debugVisible) {
-      state.debugVisible = false
-      elements.debug.hidden = true
-      elements.scenarioControls.hidden = true
-      elements.debugToggle.setAttribute('aria-pressed', 'false')
-      if (state.statusObserver) state.statusObserver.setDebugVisible(false)
+      setDebugVisible(false)
       if (state.viewer) {
         state.viewer.debug.setRendering({ textureState: false })
       }
@@ -326,8 +337,8 @@
     if (state.flightPhase === 'arrived' && state.flightDestination) {
       label += ' · ' + text('demo.destination.' + state.flightDestination.label)
     }
-    elements.flightStatus.textContent = label
-    elements.flightPercent.textContent = state.flightPhase === 'ready' ? '' : state.flightProgress + '%'
+    liveReadouts.write(elements.flightStatus, label)
+    liveReadouts.write(elements.flightPercent, state.flightPhase === 'ready' ? '' : state.flightProgress + '%')
     elements.flightProgress.value = state.flightProgress
     elements.flightPhases.hidden = !state.flightStaged
     const eyeMode = state.viewer && state.viewer.camera.getView().schema === 'terra.eye-view.v1'
@@ -370,10 +381,6 @@
       : view.rangeMeters
     const ground = current.cameraGround && current.cameraGround.terrainSampleAvailable
       ? current.cameraGround.terrainHeightMeters : null
-    elements.cameraHeight.textContent = viewerStatus.distance(altitude, english)
-    elements.centerLabel.textContent = text(eyeMode ? 'demo.eyePosition' : 'demo.center')
-    elements.center.textContent = viewerStatus.center(view)
-    elements.groundHeight.textContent = viewerStatus.distance(ground, english)
     elements.compass.style.transform = `rotate(${-Number(view.headingDegrees || 0)}deg)`
     const topView = !eyeMode && Math.abs(view.tiltDegrees || 0) < 1
     const viewAction = text(topView ? 'demo.view.tilt' : 'demo.view.top')
@@ -386,11 +393,63 @@
       state.scale = viewerStatus.scale(view, current.radiusMeters, coordinate => state.viewer.project(coordinate))
     }
     const scale = state.scale
-    elements.scaleReadout.hidden = !scale
-    if (scale) {
-      elements.scaleReadout.title = text('demo.scale')
-      elements.scaleLabel.textContent = '≈ ' + viewerStatus.distance(scale.meters, english)
-      elements.scaleRule.style.width = Math.round(scale.pixels) + 'px'
+    // Keep the complete footer (including its layout) stable during a drag
+    // over coordinates or altitude, then apply only the latest values.
+    liveReadouts.render('map', () => {
+      viewerStatus.setText(elements.cameraHeight, viewerStatus.distance(altitude, english))
+      viewerStatus.setText(elements.centerLabel, text(eyeMode ? 'demo.eyePosition' : 'demo.center'))
+      viewerStatus.setText(elements.center, viewerStatus.center(view))
+      viewerStatus.setText(elements.groundHeight, viewerStatus.distance(ground, english))
+      elements.scaleReadout.hidden = !scale
+      if (scale) {
+        elements.scaleReadout.title = text('demo.scale')
+        viewerStatus.setText(elements.scaleLabel, '≈ ' + viewerStatus.distance(scale.meters, english))
+        elements.scaleRule.style.width = Math.round(scale.pixels) + 'px'
+      }
+    })
+  }
+
+  function updateDebugControls() {
+    viewerStatus.setText(elements.debugPause, text(state.debugPaused ? 'demo.debug.resume' : 'demo.debug.pause'))
+    elements.debugPause.setAttribute('aria-pressed', String(state.debugPaused))
+    elements.debugCopy.disabled = state.debugCopying || !elements.debugText.textContent
+    viewerStatus.setText(elements.debugCopyStatus, state.debugCopyResult ? text(state.debugCopyResult) : '')
+  }
+
+  function setDebugPaused(paused) {
+    state.debugPaused = Boolean(paused)
+    debugReadout.setPaused(state.debugPaused || state.debugCopying)
+    updateDebugControls()
+    if (state.statusObserver) state.statusObserver.setDebugVisible(state.debugVisible && !state.debugPaused)
+  }
+
+  function setDebugVisible(visible) {
+    state.debugVisible = Boolean(visible)
+    elements.debug.hidden = !state.debugVisible
+    elements.scenarioControls.hidden = !state.debugVisible || !isGlobe
+    elements.debugToggle.setAttribute('aria-pressed', String(state.debugVisible))
+    if (!state.debugVisible) {
+      state.debugCopyResult = null
+      debugReadout.release()
+      setDebugPaused(false)
+    } else if (state.statusObserver) state.statusObserver.setDebugVisible(!state.debugPaused)
+  }
+
+  async function copyDiagnostics() {
+    if (state.debugCopying || !elements.debugText.textContent) return
+    state.debugCopying = true
+    debugReadout.setPaused(true)
+    updateDebugControls()
+    try {
+      const result = await viewerStatus.copyText(elements.debugText)
+      state.debugCopyResult = result === 'copied' ? 'demo.debug.copied' :
+        result === 'selected' ? 'demo.debug.copyManual' : 'demo.debug.copyUnavailable'
+    } finally {
+      state.debugCopying = false
+      if (!state.destroyed) {
+        debugReadout.setPaused(state.debugPaused)
+        updateDebugControls()
+      }
     }
   }
 
@@ -452,22 +511,19 @@
       if (!state.viewer) return
       const next = !state.debugVisible
       if (next) setEnvironmentPanelVisible(false)
-      state.debugVisible = next
-      elements.debug.hidden = !state.debugVisible
-      elements.scenarioControls.hidden = !state.debugVisible || !isGlobe
-      elements.debugToggle.setAttribute('aria-pressed',
-        state.debugVisible ? 'true' : 'false')
-      state.statusObserver.setDebugVisible(state.debugVisible)
+      setDebugVisible(next)
     })
+    elements.debugPause.addEventListener('click', () => setDebugPaused(!state.debugPaused))
+    elements.debugCopy.addEventListener('click', copyDiagnostics)
     elements.imagery.addEventListener('change', () => {
       if (!state.viewer || !isGlobe) return
       try {
         const name = elements.imagery.value
         const imagery = imageryProfile(name)
         elements.error.hidden = true
-        elements.runtime.textContent = text('demo.status.loading')
+        liveReadouts.write(elements.runtime, text('demo.status.loading'))
         state.viewer.imagery.setSource(imagery)
-        elements.attribution.textContent = imagery.attribution
+        // Attribution follows the source actually published by the SDK.
         const url = new URL(window.location.href)
         url.searchParams.set('imagery', name)
         window.history.replaceState(null, '', url)
@@ -478,9 +534,16 @@
   }
 
   function wirePointerInteraction() {
+    canvas.addEventListener('pointerdown', releaseReadoutSelection)
     state.inputBinding = sdk.viewer.bindInteraction(state.viewer, canvas, {
+      wheelDefault: isGlobe && !embedded && window.top === window ? 'allow' : 'prevent',
       mode: () => state.interactionMode, onStart: stopManualFlight
     })
+  }
+
+  function releaseReadoutSelection() {
+    debugReadout.release()
+    liveReadouts.release()
   }
 
   function number(value, digits) {
@@ -488,6 +551,10 @@
   }
 
   function renderStatus(current) {
+    if (isGlobe && current.imageryId && state.attributedImagery !== current.imageryId) {
+      state.attributedImagery = current.imageryId
+      liveReadouts.write(elements.attribution, imageryProfile(current.imageryId).attribution)
+    }
     const view = current.view || {}, eyeMode = view.schema === 'terra.eye-view.v1'
     document.getElementById('walk-enter').disabled = eyeMode
     document.getElementById('walk-forward').disabled = !eyeMode || Boolean(current.walk && current.walk.pending)
@@ -498,35 +565,54 @@
     updateMapStatus(current, view)
     renderFlight(current.cameraMotion)
     const frame = current.frame, renderer = current.renderer
-    elements.frame.textContent = [
+    liveReadouts.write(elements.frame, [
       text('demo.patches') + ' ' + (frame.patchCount ?? '—'),
       text('demo.draws') + ' ' + renderer.draws.submitted,
       current.imageryId
-    ].join(' · ')
+    ].join(' · '))
     const scene = current.scene
     const label = scene.status === 'failed' ? 'failed' : scene.ready ? 'ready'
       : ['capacity-limited', 'source-limited', 'degraded'].includes(scene.status) ? 'limited'
       : scene.status === 'refining' ? 'refining' : 'loading'
-    elements.runtime.textContent = text('demo.status.' + label)
-    document.getElementById('scene-readiness').textContent = text('demo.scene.label') + ': ' +
-      text('demo.status.' + label)
+    liveReadouts.write(elements.runtime, text('demo.status.' + label))
+    liveReadouts.write(elements.sceneReadiness, text('demo.scene.label') + ': ' +
+      text('demo.status.' + label))
     document.documentElement.dataset.terraStatus = scene.status
   }
 
   function diagnostics(snapshot) {
     const timing = snapshot.frameCoordinator, resources = snapshot.resources
-    const status = state.viewer.getStatus()
-    elements.debug.textContent = [
+    const status = state.viewer.getStatus(), limits = status.resources.limits || {}, core = resources.core?.lastCoreStats || {}
+    const mib = bytes => number(bytes / 1048576, 1)
+    const ground = status.cameraGround || {}
+    const value = [
       text('demo.debug.modeLabel') + ' ' + status.profile + ' · ' + status.scene.status,
+      text(status.view.schema === 'terra.eye-view.v1' ? 'demo.eyePosition' : 'demo.center') + ' ' + viewerStatus.center(status.view),
       text('demo.debug.range') + ' ' + number(status.view.rangeMeters, 1) + ' m',
       text('demo.draws') + ' ' + status.renderer.draws.submitted,
       text('demo.debug.handoff') + ' ' + status.renderer.transition.handoff.phase,
-      text('demo.debug.inputSubmit') + ' P95 ' + number(timing.inputToSubmit.p95Ms, 1) + ' ms',
-      'CPU ' + number(resources.cpuBytes / 1048576, 1) + ' MiB · GPU ' +
-        number(resources.gpuBytes / 1048576, 1) + ' MiB',
-      text('demo.debug.wasmMemory') + ' ' + number(resources.coreArenaBytes / 1048576, 1) + ' MiB',
-      ...status.scene.waitingReasons, ...status.scene.limitationReasons
+      text('demo.debug.inputSubmit') + ' ' + number(timing.inputToSubmit.p95Ms, 1) + ' ms',
+      'CPU ' + mib(resources.cpuBytes) + '/' + mib(limits.cpu) + ' MiB · GPU ' +
+        mib(resources.gpuBytes) + '/' + mib(limits.gpu) + ' MiB',
+      text('demo.debug.geometry') + ' ' + mib(resources.gpuGeometryBytes) + '/' + mib(limits.geometry) + ' MiB · ' +
+        text('demo.textures') + ' ' + mib(resources.gpuTextureBytes) + '/' + mib(limits.textures) + ' MiB',
+      ...(resources.gpuFeedbackBytes ? ['GPU feedback ' + mib(resources.gpuFeedbackBytes) + ' MiB'] : []),
+      'Terrain ' + (status.terrain.active || 0) + '/' + (status.terrain.queued || 0) + ' · Imagery ' +
+        (status.renderer.textures.active || 0) + '/' + (status.renderer.textures.queued || 0) +
+        ' · pending ' + (status.renderer.textures.pendingResources || 0),
+      text('demo.debug.wasmMemory') + ' ' + mib(core.wasmMemoryBytes) + '/' + mib(core.wasmMaximumBytes) + ' MiB',
+      ...(ground.constrained ? [text('demo.debug.constraint') + ' ' + number(ground.requestedTiltDegrees, 1) + '° → ' +
+        number(ground.acceptedTiltDegrees, 1) + '° · ' + number(ground.requestedRangeMeters, 1) + ' → ' +
+        number(ground.acceptedRangeMeters, 1) + ' m · ' + (ground.requestedConstraintSource || 'unknown') +
+        ' → ' + (ground.constraintSource || 'unknown')] : []),
+      ...(ground.sampling ? ['Ground sample · resident / non-blocking'] : []),
+      ...status.scene.waitingReasons, ...status.scene.limitationReasons,
+      ...(status.resources.reason ? [status.resources.reason] : [])
     ].join('\n')
+    debugReadout.render('diagnostics', () => {
+      viewerStatus.setText(elements.debugText, value)
+      updateDebugControls()
+    })
   }
 
   function showError(error) {
@@ -534,8 +620,8 @@
       ? sdk.common.redactSensitiveText(error.message || String(error))
       : String(error)
     elements.error.hidden = false
-    elements.error.textContent = message
-    elements.runtime.textContent = text('demo.status.failed')
+    liveReadouts.write(elements.error, message)
+    liveReadouts.write(elements.runtime, text('demo.status.failed'))
     document.documentElement.dataset.terraStatus = 'failed'
   }
 
@@ -587,7 +673,7 @@
         signal: controller.signal, configuration,
         onPhase(phase) {
           state.scenarioPhase = phase
-          elements.scenarioStatus.textContent = text('demo.scenario.' + phase)
+          liveReadouts.write(elements.scenarioStatus, text('demo.scenario.' + phase))
         }
       })
       state.scenarioResult = report
@@ -629,6 +715,9 @@
     state.destroyed = true
     if (state.scenarioController) state.scenarioController.abort()
     if (state.statusObserver) state.statusObserver.destroy()
+    debugReadout.destroy()
+    liveReadouts.destroy()
+    canvas.removeEventListener('pointerdown', releaseReadoutSelection)
     if (state.environmentFrame !== null) {
       window.cancelAnimationFrame(state.environmentFrame)
       state.environmentFrame = null
@@ -680,7 +769,7 @@
     }
     state.viewer = await sdk.viewer.TerraViewer.create(options)
     wirePointerInteraction()
-    elements.attribution.textContent = imagery.attribution
+    liveReadouts.write(elements.attribution, imagery.attribution)
     state.resizeObserver = new ResizeObserver(() => {
       if (state.viewer) state.viewer.resize(viewport())
     })

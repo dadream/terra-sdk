@@ -68,6 +68,60 @@ global.TerraWebSdk = {\n${exports}\n};
 })(typeof self !== 'undefined' ? self : window);\n`
 }
 
+function stripGeneratedComments(source) {
+  const comments = [], parts = []
+  require('acorn').parse(source, {ecmaVersion: 2020, onComment: comments})
+  let cursor = 0
+  for (const {value, start, end} of comments) {
+    if (/^!|@preserve|@license|@cc_on/.test(value)) continue
+    parts.push(source.slice(cursor, start))
+    // A comment can separate tokens or contain an ASI-significant newline.
+    const newlines = value.match(/[\r\n\u2028\u2029]/g)
+    parts.push(newlines ? newlines.join('') : ' ')
+    cursor = end
+  }
+  parts.push(source.slice(cursor))
+  return parts.join('')
+}
+
+// Keep line numbers, all lexemes and retained comments. The lightweight
+// package also removes same-line spaces at unambiguous delimiters; unlike
+// a source rewrite it preserves every token and diagnostic source line.
+function stripGeneratedIndentation(source) {
+  const protectedRanges = []
+  require('acorn').parse(source, {
+    ecmaVersion: 2020, onToken: protectedRanges, onComment: protectedRanges
+  })
+  protectedRanges.sort((a, b) => a.start - b.start)
+  const parts = [], delimiter = /^[,;:=(){}\[\]]$/
+  const operator=/^[+\-*/%<>=!~&|^?]+$/,edge=/[+\-*/%<>=!~&|^?.]/
+  const joinsOperator=(left,right)=>{
+    const a=source.slice(left.start,left.end),b=source.slice(right.start,right.end)
+    // Do not merge adjacent operators, regex delimiters or a numeric dot.
+    // The complete token/line-preserving receipt below is still mandatory.
+    return (operator.test(a)||operator.test(b))&&!(edge.test(a.at(-1))&&edge.test(b[0]))
+  }
+  let cursor = 0, previous
+  for (const range of protectedRanges) {
+    let gap = source.slice(cursor,range.start)
+    if (/[\r\n\u2028\u2029]/.test(gap))
+      gap = gap.replace(/[ \t]+(?=[\r\n\u2028\u2029])|(?<=[\r\n\u2028\u2029])[ \t]+/g,'')
+    else if (!previous || previous.type?.label && range.type?.label &&
+      (delimiter.test(previous.type.label) || delimiter.test(range.type.label)||joinsOperator(previous,range))) gap = ''
+    parts.push(gap,source.slice(range.start,range.end))
+    previous = range; cursor = range.end
+  }
+  parts.push(source.slice(cursor))
+  const result = parts.join(''), tokens = []
+  require('acorn').parse(result,{ecmaVersion:2020,onToken:tokens})
+  const original = protectedRanges.filter(row=>row.type?.label)
+  if (tokens.length !== original.length || tokens.some((row,i)=>
+    row.type.label !== original[i].type.label ||
+    result.slice(row.start,row.end) !== source.slice(original[i].start,original[i].end)))
+    throw Error('Generated spacing changed the SDK lexical contract')
+  return result
+}
+
 function workerBundle(root) {
   return browserBundle(root, workerExports) + 'self.TerraWebSdk.worker.install(self);\n'
 }
@@ -114,4 +168,5 @@ function stageModules(root, output, platform = 'all') {
   return files
 }
 
-module.exports = {requirePattern, browserExports, workerExports, miniprogramEntries, moduleGraph, browserBundle, workerBundle, stageModules }
+module.exports = {requirePattern, browserExports, workerExports, miniprogramEntries, moduleGraph,
+  browserBundle, stripGeneratedComments, stripGeneratedIndentation, workerBundle, stageModules}

@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define TERRA_BATCH_ABI_VERSION 52U
+#define TERRA_BATCH_ABI_VERSION 54U
 typedef struct terra_context terra_context;
 enum { TERRA_OK = 0U, TERRA_WAITING = 1U, TERRA_CAPACITY = 2U, TERRA_INVALID = 3U, TERRA_BAD_RECORD = 4U };
 enum { TERRA_RECORD_OK = 0U, TERRA_RECORD_NO_DATA = 1U, TERRA_RECORD_FAILED = 2U, TERRA_RECORD_RETRY = 3U };
@@ -84,8 +84,9 @@ typedef struct terra_ground_sample {
 } terra_ground_sample;
 
 typedef struct terra_height_state {
-  uint32_t state, reasons, available, level, data_level, peak_bytes, count, reserved;
-  double height_metres, spacing_metres;
+  uint32_t state, reasons, available, level, data_level, peak_bytes, count, terminal;
+  double height_metres, spacing_metres, terminal_maximum_metres;
+  double terminal_corners[3][3];
 } terra_height_state;
 
 uint32_t terra_height_begin(terra_context*, uint32_t id, double u, double v, double spacing,
@@ -99,6 +100,24 @@ typedef struct terra_buffers {
   const void* uv;
   uint32_t position_bytes, uv_bytes, first_vertex, vertex_count;
 } terra_buffers;
+typedef struct terra_shaded_vertex {
+  float position[3];
+  int8_t normal[4];
+} terra_shaded_vertex;
+enum { TERRA_GEOMETRY_NORMALS = 1U, TERRA_GEOMETRY_PACK = 2U, TERRA_GEOMETRY_METRIC = 3U };
+typedef struct terra_geometry {
+  const float* positions; /* (dimension + 1) * (dimension + 2) / 2 xyz triples */
+  const uint16_t* sources;
+  const double* weights;
+  const float* uv;
+  const uint8_t* cells;
+  const uint16_t* indices;
+  int8_t* normals;
+  terra_shaded_vertex* vertices;
+  double* metric;
+  uint32_t dimension, vertex_count, index_count, globe, reserved;
+  double origin[3];
+} terra_geometry;
 typedef struct terra_shared_buffer { const void* data; uint32_t bytes; } terra_shared_buffer;
 typedef struct terra_eviction { uint32_t level; int32_t i, j, k; uint32_t kind, node; } terra_eviction;
 typedef struct terra_stats {
@@ -108,7 +127,8 @@ typedef struct terra_stats {
 
 uint32_t terra_abi_version(void);
 /* Constant uint32 sizes in declaration order: config/camera/snapshot/budget/
-   progress/request/record/batch/cut/draw/buffers/shared/eviction/stats. */
+   progress/request/record/batch/cut/draw/buffers/shared/eviction/stats/
+   ground/height/geometry. */
 const uint32_t* terra_layout(void);
 terra_context* terra_create(const terra_config* config);
 void terra_destroy(terra_context* context);
@@ -128,6 +148,10 @@ uint32_t terra_read_draws(const terra_context* context, uint32_t handle, uint32_
    Each operation samples <=1024 vertices into a single reusable workspace. */
 uint32_t terra_sample_surface(terra_context* context, uint32_t handle, uint32_t slot,
     uint32_t first_vertex, uint32_t vertex_count, terra_buffers* output);
+/* Caller-owned scratch. Run the normal, vertex and metric passes in order.
+   Each metric step indexes triangles. Both other passes index vertices. */
+uint32_t terra_prepare_geometry(const terra_geometry* geometry, uint32_t pass,
+    uint32_t first, uint32_t count);
 /* Scan a bounded portion of one immutable cut in geometric slot order. */
 uint32_t terra_query_height(const terra_context* context, uint32_t handle, uint32_t first_slot,
     uint32_t maximum_slots, double longitude, double latitude, terra_ground_sample* output);

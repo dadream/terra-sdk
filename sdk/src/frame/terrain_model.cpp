@@ -1,4 +1,5 @@
 #include <terra/frame/terrain_model.hpp>
+#include "step_clock.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -51,10 +52,12 @@ struct terrain_model::implementation {
         (kind != lod_record_kind::root || !key.level) && observed.count({key.level, key.id});
   }
 
+  void enqueue_pending(lod_record_kind kind, const lod_detail_key& key) {
+    const auto item = work(kind, key); waiting.erase(item); pending.insert(item);
+  }
+
   void enqueue(lod_record_kind kind, const lod_detail_key& key) {
-    if (storage.has_input(kind, key) && !storage.ready(kind, key)) {
-      const auto item = work(kind, key); waiting.erase(item); pending.insert(item);
-    }
+    if (storage.input_state(kind, key) == terrain_input_state::present) enqueue_pending(kind, key);
   }
 
   void update_record(lod_record_kind kind, const lod_detail_key& key) {
@@ -90,7 +93,15 @@ terrain_progress terrain_model::advance(float threshold, const camera_snapshot& 
   // Complete each bounded input edit before advancing topology. Otherwise a
   // half-applied four-child refinement could appear as a coherent new cut.
   if (!state.config.radius && state.pending_changes()) state.planar_cut = nullptr;
+  // Reconstruction and its input edits share the deadline with topology.
+  // Complete one indivisible edit before checking the clock to ensure progress.
+  const step_clock clock(budget.lod.maximum_elapsed_milliseconds);
+  bool exhausted = false;
   while (state.valid) {
+    if ((progress.input_changes || progress.height_operations) && clock.expired()) {
+      exhausted = true;
+      break;
+    }
     if (state.pending_changes()) {
       if (progress.input_changes == budget.maximum_input_changes) break;
       if (state.storage.pending_change_count()) {
@@ -128,7 +139,8 @@ terrain_progress terrain_model::advance(float threshold, const camera_snapshot& 
     progress.lod.patch_count = state.planar_cut->patches.size(); progress.lod.node_count = state.storage.stats().nodes;
     progress.lod.requested_threshold = progress.lod.feasible_threshold = threshold; state.planar_request = 0U;
   }
-  else if (state.valid && !progress.pending_input_changes) progress.lod = state.lod.advance(threshold, camera, budget.lod);
+  else if (state.valid && !progress.pending_input_changes && !exhausted)
+    progress.lod = state.lod.advance(threshold, camera, budget.lod, clock);
   else { progress.lod.valid = state.valid; progress.lod.budget_exhausted = state.valid; }
   return progress;
 }
@@ -172,14 +184,16 @@ lod_record_batch terrain_model::read_requests(std::uint64_t revision, terrain_re
       const lod_detail_key key{request.patch.level, request.patch.id};
       if (row.observation == terrain_storage_status::ok) {
         state.observed.emplace(key.level, key.id);
+        auto input = state.storage.input_state(request.kind, key);
         if (request.kind == lod_record_kind::detail && key.level >= state.config.maximum_data_level &&
-            !state.storage.has_input(request.kind, key)) {
+            input == terrain_input_state::missing) {
           row.observation = state.storage.confirm_no_data(key, true);
+          input = state.storage.input_state(request.kind, key);
         }
-        row.input_present = state.storage.has_input(request.kind, key);
-        row.ready = state.storage.ready(request.kind, key);
+        row.ready = input == terrain_input_state::ready;
+        row.input_present = input != terrain_input_state::missing;
         row.failed = state.failed.count(work(request.kind, key)) != 0U;
-        state.enqueue(request.kind, key);
+        if (input == terrain_input_state::present) state.enqueue_pending(request.kind, key);
       }
     }
   } while (!result.finished && result.written < capacity && result.work_count < maximum_work_count);

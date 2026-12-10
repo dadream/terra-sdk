@@ -1,17 +1,21 @@
 'use strict'
 
 const {abortError} = require('../../../sdk/js/transport/hal_response')
-const {geometryMetric} = require('../../../sdk/js/terrain/imagery_error')
-const {shadedVertices} = require('../../../sdk/js/terrain/surface_normals')
 const {remapPositionSteps} = require('../../../sdk/js/terrain/quadrant_mesh')
-const {limit, capacity, exchangeRequest, geometryQuote, sharedSelection, uvQuote} = require('./core_contract')
+const {MAXIMUM_HEIGHT_RECORD_BATCH} = require('../../../sdk/js/terrain/terrain_record')
+const {shadedSurface} = require('./shaded_surface')
+const {limit, capacity, exchangeRequest, geometryQuote, ownedGeometryPayload, sharedSelection, uvQuote} = require('./core_contract')
+const {REQUEST_PAGE_ROWS, unpackRequestPages} = require('./request_pages')
+const {DRAW_BYTES, DRAW_PAGE_ROWS, drawSlot, validDraw} = require('./draw_pages')
 
 // Exclusive numeric-core executor shared by the Direct and Worker adapters.
 // FramePipeline supplies input/geometry workspace before dispatch. This layer
 // owns physical jobs and capture references, not another byte-budget ledger.
 class TerrainCoreFacade {
-  constructor({core, tasks, maximumControlJobs = 32, maximumGeometryJobs = 8192, maximumDraws = 8192}) {
+  constructor({core, tasks, maximumLodStepMs = 0, maximumControlJobs = 32, maximumGeometryJobs = 8192, maximumDraws = 8192}) {
     if (!core || !tasks || typeof tasks.runBackground !== 'function') throw Error('Invalid numeric core platform')
+    if (!Number.isFinite(maximumLodStepMs) || maximumLodStepMs < 0) throw Error('Invalid terrain step duration')
+    this.maximumLodStepMs = maximumLodStepMs
     this.core = core; this.tasks = tasks; this.dimension = core.dimension
     this.maximumControlJobs = limit(maximumControlJobs, 256, 'control queue capacity')
     this.maximumGeometryJobs = limit(maximumGeometryJobs, 65536, 'geometry job capacity')
@@ -82,10 +86,16 @@ class TerrainCoreFacade {
     else this.startControl()
     this.finishDestroy()
   }
-  exchange(request) {
+  exchange(request, transferPages = false) {
     const frozen = exchangeRequest(request, this.dimension)
+    // Numeric planning cooperatively checks its clock between topology edits.
+    // The browser main thread shares each scheduler slice with input and draws.
+    const requestedMs = frozen.budget.maximumMilliseconds
+    if (this.maximumLodStepMs && (requestedMs === undefined || requestedMs === 0 ||
+        Number.isFinite(requestedMs) && requestedMs > this.maximumLodStepMs))
+      frozen.budget.maximumMilliseconds = this.maximumLodStepMs
     const produced = {capture: null}
-    return this.job(() => this.exchangeSteps(frozen, produced), {control: true, cleanup: error => {
+    return this.job(() => this.exchangeSteps(frozen, produced, transferPages), {control: true, cleanup: error => {
       if (error && produced.capture) produced.capture.release()
       produced.capture = null
     }})
@@ -97,45 +107,90 @@ class TerrainCoreFacade {
     exchangeRequest(request, this.dimension); return {workspaceBytes: 0}
   }
   recordWorkspaceBytes(maximumBytes) { limit(maximumBytes, Number.MAX_SAFE_INTEGER, 'record credit'); return 0 }
-  *exchangeSteps(request, produced) {
+  advanceSelection(request) {
+    const state = this.core.step(request.threshold, request.budget)
+    this.latest = state
+    this.requestRevision = state.revision; this.requestStarted = false; this.requestFinished = false
+    return state
+  }
+  *exchangeSteps(request, produced, transferPages) {
     if (request.height) {
       const query = {...request.height}
-      let state = this.core.heightWork(query, request.records)
-      // Planning steps traverse a single CBDAM node. Each reconstruction or
-      // decode still yields to the scheduler; I/O only resumes on a real input.
-      for (let count = 1; state && state.state < 3 && count < 64; ++count) {
+      // Fetch the independent frontier concurrently, but submit each receipt
+      // to the single native height session in its deterministic order.
+      let state = this.core.heightWork(query, request.records.slice(0, 1))
+      for (let i = 1; i < request.records.length; ++i) {
+        yield
+        state = this.core.heightWork(query, [request.records[i]])
+      }
+      // Retain one cooperative continuation until a funded frontier or
+      // waiting/completion state. Avoid thousands of empty core round trips;
+      // each native step still yields to the display/task scheduler.
+      for (let count = 1; state && state.state < 3 &&
+          state.requests.length < MAXIMUM_HEIGHT_RECORD_BATCH && count < 512; ++count) {
         yield
         query.action = 'step'
         state = this.core.heightWork(query, [])
       }
-      return {height: state, statuses: []}
+      // Independent height work also advances the Wasm arena watermark.
+      // A Worker exchange must never erase the layout/credit statistics
+      // used by concurrent terrain and imagery publications.
+      this.lastCoreStats = this.core.stats()
+      return {height: state, statuses: [], stats: {...this.lastCoreStats}}
     }
     const evicted = request.evictions.length ? this.core.evict(request.evictions) : []
     const statuses = request.records.length ? this.core.submitRecords(request.records) : []
     if (request.camera) this.core.setCamera(request.camera)
     if (request.advance !== false) {
-      this.latest = this.core.step(request.threshold, request.budget)
-      this.requestRevision = this.latest.revision; this.requestStarted = false; this.requestFinished = false
+      if (this.maximumLodStepMs && request.records.length) {
+        let resumed = false
+        try { yield; resumed = true }
+        finally {
+          // A submitted record already changed the core. Refresh its
+          // checkpoint before handing control to a different exchange.
+          if (!resumed && !this.destroyed && !this.core.failure) this.advanceSelection(request)
+        }
+      }
+      // A priority scan without a snapshot cannot expose a request cursor.
+      // Yield after each native budget slice so cancellation and frames can run.
+      const slices = request.advanceToSnapshot && request.discover && !request.capture &&
+        !request.records.length && !request.evictions.length ? 8 : 1
+      for (let i = 0; i < slices; ++i) {
+        const state = this.advanceSelection(request)
+        if (!state.valid || !state.workPending || state.capacityPending) break
+        // On a return to resident terrain, a coherent checkpoint may still
+        // have local topology work. Drain at most this exchange's slice limit
+        // before enumerating its dependencies. Always expose data pressure.
+        if (state.snapshotReady && (!request.combineResidentCheckpoints || state.pendingHeights ||
+            state.pendingInputs || !(state.topologyChanges || state.priorityUpdates))) break
+        yield
+      }
     }
     if (!this.latest) throw Error('The core has not produced a state')
     ++this.metrics.exchanges; yield
-    const requests = []; let batch = null
+    const pages = []; let batch = null
     if (request.discover && this.latest.snapshotReady && !this.requestFinished) for (let i = 0; i < request.requestBatches; ++i) {
-      batch = this.core.readRequests(this.requestRevision, !this.requestStarted, 128, 256)
+      const {requests: rows, ...metadata} = this.core.readRequests(this.requestRevision, !this.requestStarted,
+        REQUEST_PAGE_ROWS, 256, true)
+      batch = metadata
       this.requestStarted = true; this.requestFinished = batch.finished
-      requests.push(...batch.requests); yield
+      if (rows.length) pages.push(rows)
+      yield
       if (batch.finished) break
     }
     let capture = null, captureLimited = false
     if (request.capture && this.latest.snapshotReady) {
       if (this.captures.size >= 3 || this.latest.patchCount * 2 > this.maximumDraws) captureLimited = true
-      else capture = yield* this.captureSteps(this.latest.revision, produced)
+      else capture = yield* this.captureSteps(this.latest.revision, produced, transferPages)
     }
     this.lastCoreStats = this.core.stats()
-    return {state: {...this.latest}, camera: this.core.cameraSnapshot(), statuses, evicted, requests,
+    const requests = transferPages ? pages : unpackRequestPages(pages)
+    const result = {state: {...this.latest}, camera: this.core.cameraSnapshot(), statuses, evicted, requests,
       requestBatch: batch, requestsFinished: this.requestFinished, capture, captureLimited, stats: {...this.lastCoreStats}}
+    if (produced.capturePages) result.capturePages = produced.capturePages
+    return result
   }
-  *captureSteps(revision, produced) {
+  *captureSteps(revision, produced, transferPages) {
     let progress = this.core.beginCut(revision), transferred = false
     const handle = progress.handle
     try {
@@ -146,17 +201,26 @@ class TerrainCoreFacade {
       }
       const draws = [], slots = new Set(); let first = 0, batch
       do {
-        batch = this.core.readDraws(handle, first, 64); first += batch.written
-        for (const draw of batch.draws) if (draw.valid) {
+        batch = this.core.readDraws(handle, first, DRAW_PAGE_ROWS, transferPages); first += batch.written
+        if (transferPages) {
+          if (first > this.maximumDraws) throw capacity('Complete capture metadata exceeds its capacity')
+          const page = batch.draws
+          if (page.length) draws.push(page)
+          const view = new DataView(page.buffer, page.byteOffset, page.byteLength)
+          for (let at = 0; at < page.length; at += DRAW_BYTES)
+            if (validDraw(view, at)) slots.add(drawSlot(view, at))
+        } else for (const draw of batch.draws) if (draw.valid) {
           if (draws.length >= this.maximumDraws) throw capacity('Complete capture metadata exceeds its capacity')
-          draws.push(Object.freeze({...draw, id: Object.freeze(draw.id), origin: Object.freeze(draw.origin), anchor: Object.freeze(draw.anchor)}))
+          draws.push(draw)
           slots.add(draw.slot)
         }
         yield
       } while (!batch.finished)
-      const state = {handle, id: this.nextSerial(), revision, draws: Object.freeze(draws), slots, references: 0, closed: false}
+      const state = {handle, id: this.nextSerial(), revision, draws: transferPages ? null : Object.freeze(draws),
+        slots, references: 0, closed: false}
       this.captures.set(handle, state); ++this.metrics.capturesCreated
       this.metrics.peakCaptures = Math.max(this.metrics.peakCaptures, this.captures.size)
+      if (transferPages) produced.capturePages = draws
       produced.capture = this.makeLease(state); transferred = true
       return produced.capture
     } finally {
@@ -239,11 +303,13 @@ class TerrainCoreFacade {
     const held = lease.retain(), facade = this
     try {
       return this.job(function* () {
-        const positions = yield* facade.sampleSteps(state, slot, 'positions')
-        const data = shading ? yield* shadedVertices(layout, positions, facade.dimension, shading.origin, shading.globe) :
-          yield* remapPositionSteps(layout, positions)
-        const metric = shading ? yield* geometryMetric(layout, data) : null
-        ++facade.metrics.geometryPrepared; return {data, metric}
+        let payload
+        if (shading) payload = yield* shadedSurface(facade.core, state.handle, slot, layout, shading)
+        else {
+          const positions = yield* facade.sampleSteps(state, slot, 'positions')
+          payload = {data: yield* remapPositionSteps(layout, positions), metric: null}
+        }
+        ++facade.metrics.geometryPrepared; return ownedGeometryPayload(payload)
       }, {cleanup: () => held.release()})
     } catch (error) { held.release(); throw error }
   }

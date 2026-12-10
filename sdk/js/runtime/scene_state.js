@@ -16,6 +16,8 @@ function sceneState(state) {
     meets(resources.achievedLodError, resources.requestedLodThreshold)
   const imageryMet = current && quality.targetMet === true &&
     meets(quality.resolvedMaxPixelError, quality.targetPixelError)
+  const coherence = quality.imageryCoherence
+  const coherent = !coherence || current && coherence.coherent === true
   const waiting = []
   if (!current) waiting.push('view')
   if (!covered) waiting.push('coverage')
@@ -23,10 +25,12 @@ function sceneState(state) {
   if (motion.mode !== 'idle' && !motion.paused) waiting.push('motion')
   if ((state.terrain || {}).active || (state.terrain || {}).queued) waiting.push('terrain-requests')
   if (textures.active || textures.queued) waiting.push('imagery-requests')
-  if (resources.pendingMeshGroups || resources.pendingPriorityUpdateCount || resources.budgetExhausted) waiting.push('terrain-work')
-  if (!quality.quiescent || quality.planningComplete === false || quality.measurementPending ||
-      quality.visibilityProofsPending || quality.interactionActive) waiting.push('imagery-work')
+  if (quality.terrainWorkPending || resources.pendingMeshGroups || resources.pendingPriorityUpdateCount || resources.budgetExhausted) waiting.push('terrain-work')
+  if (quality.imageryWorkPending ?? (!quality.quiescent || quality.planningComplete === false ||
+      quality.measurementPending || quality.visibilityProofsPending)) waiting.push('imagery-work')
+  if (quality.interactionActive) waiting.push('interaction')
   const ground = state.cameraGround || {}, demand = ground.demand
+  if (ground.pending && ground.constrained) waiting.push('ground')
   if (demand && demand.active && (demand.pending || ground.appliedDemandRevision !== demand.revision ||
       ['eye', 'front'].some(role => demand[role] && demand[role].status === 'pending'))) waiting.push('ground')
   if (!transition.gpuSubmission || transition.gpuSubmission.pending) waiting.push('gpu-completion')
@@ -35,11 +39,14 @@ function sceneState(state) {
   if (partitions.queuedCells || partitions.uploading || partitions.activeMs) waiting.push('partitions')
   if (work.pendingAnimations || work.pendingInputs || work.pendingWork || work.pendingRender) waiting.push('frame-work')
   const limitations = [...(quality.limitationReasons || [])]
+  if (ground.clearanceUnavailable) limitations.push('ground-envelope')
   if (resources.limitedByCapacity && !limitations.includes('terrain-budget')) limitations.push('terrain-budget')
   if (textures.blockedByFailure) limitations.push('image-failure')
+  if (!coherent && current && !waiting.length && !limitations.includes('imagery-coherence'))
+    limitations.push('imagery-coherence')
   const capacityLimited = limitations.some(reason => /budget|memory|capacity/.test(reason))
   const sourceLimited = limitations.length > 0 && limitations.every(reason => reason === 'source-level')
-  const ready = !state.error && !waiting.length && terrainMet && imageryMet &&
+  const ready = !state.error && !waiting.length && terrainMet && imageryMet && coherent &&
     quality.settled === true && limitations.length === 0
   if (!ready && !waiting.length && !limitations.length && !state.error) waiting.push('precision')
   return {schema: 'terra.scene-state.v1', status: state.error ? 'failed' : state.paused || state.contextLost ? 'inactive' :
@@ -50,7 +57,8 @@ function sceneState(state) {
     arrived: motion.reason === 'flying_complete', reason: motion.reason || ''},
   coverage: {available: covered, current},
   terrain: {targetMet: terrainMet, error: resources.achievedLodError, target: resources.requestedLodThreshold},
-  imagery: {targetMet: imageryMet, errorPixels: quality.resolvedMaxPixelError, targetPixels: quality.targetPixelError},
+  imagery: {targetMet: imageryMet, errorPixels: quality.resolvedMaxPixelError, targetPixels: quality.targetPixelError,
+    coherence:coherence && {...coherence,coherent}},
   revisions: {desired: selection.desiredViewRevision, prepared: selection.preparedViewRevision,
     presented: selection.presentedViewRevision, model: selection.presentedModelRevision},
   waitingReasons: waiting, limitationReasons: limitations, error: state.error || null}

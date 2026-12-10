@@ -56,6 +56,7 @@ function buildLayout(pipeline, source, planned, pattern) {
     throw Error('Terrain layout pattern differs from its plan')
   return pipeline.requestCpuAsset({source, key: 'terrain/layout/' + planned.key.slice('terrain/plan/'.length),
     footprint: planned.value.metadata, dependencies: [planned],
+    cacheWhileIdle: pattern !== 0xffffffff && pipeline.retainGeometry,
     *prepare([lease]) {
       const {triangles, splitTriangles, ...buffers} = yield* buildQuadrantLayoutSteps(lease.value.metadata)
       return {buffers, metadata: {triangles, splitTriangles}}

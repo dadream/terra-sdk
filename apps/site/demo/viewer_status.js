@@ -75,6 +75,123 @@
     } catch (_) { return null }
   }
 
+  function setText(element, value) {
+    if (element.textContent !== value) element.textContent = value
+  }
+
+  // Selection belongs to the user, not the 250 ms HUD refresh. Hold the
+  // displayed text from pointerdown through native selection/copy, retaining
+  // only the newest pending update for each readout.
+  function preserveText(regions) {
+    const doc = regions[0].ownerDocument, win = doc.defaultView
+    const pending = new Map(), pointers = new Map()
+    let paused = false, destroyed = false
+    const selected = () => {
+      const selection = win.getSelection()
+      if (!selection || selection.isCollapsed) return false
+      for (let i = 0; i < selection.rangeCount; ++i) {
+        const range = selection.getRangeAt(i)
+        if (regions.some(region => region.isConnected && range.intersectsNode(region))) return true
+      }
+      return false
+    }
+    const flush = () => {
+      if (destroyed || paused || pointers.size || !pending.size || selected()) return
+      const updates = [...pending.values()]
+      pending.clear()
+      for (const update of updates) update()
+    }
+    const render = (key, update) => {
+      if (destroyed) return
+      pending.set(key, update)
+      flush()
+    }
+    const down = event => {
+      if (event.button !== 0 || !regions.some(region => region.contains(event.target))) return
+      const timer = pointers.get(event.pointerId)
+      if (timer != null) win.clearTimeout(timer)
+      pointers.set(event.pointerId, null)
+    }
+    const up = event => {
+      if (!pointers.has(event.pointerId)) return
+      const previous = pointers.get(event.pointerId)
+      if (previous != null) win.clearTimeout(previous)
+      // Let the browser finish its default pointerup selection first.
+      const timer = win.setTimeout(() => {
+        if (pointers.get(event.pointerId) === timer) {
+          pointers.delete(event.pointerId)
+          flush()
+        }
+      }, 0)
+      pointers.set(event.pointerId, timer)
+    }
+    const releasePointers = () => {
+      for (const timer of pointers.values()) if (timer != null) win.clearTimeout(timer)
+      pointers.clear()
+    }
+    const blur = () => { releasePointers(); flush() }
+    doc.addEventListener('pointerdown', down, true)
+    win.addEventListener('pointerup', up, true)
+    win.addEventListener('pointercancel', up, true)
+    doc.addEventListener('selectionchange', flush)
+    win.addEventListener('blur', blur)
+    return {
+      render,
+      write(element, value) { render(element, () => setText(element, value)) },
+      setPaused(value) { paused = Boolean(value); flush() },
+      // Canvas gestures prevent the browser's default selection clearing.
+      // Clear only selections touching these readouts when returning to it.
+      release() {
+        releasePointers()
+        if (selected()) win.getSelection().removeAllRanges()
+        flush()
+      },
+      destroy() {
+        destroyed = true
+        releasePointers()
+        pending.clear()
+        doc.removeEventListener('pointerdown', down, true)
+        win.removeEventListener('pointerup', up, true)
+        win.removeEventListener('pointercancel', up, true)
+        doc.removeEventListener('selectionchange', flush)
+        win.removeEventListener('blur', blur)
+      }
+    }
+  }
+
+  // Called by a user gesture while the displayed snapshot is held. The
+  // selection fallback works on HTTP and when Clipboard API is denied.
+  // If both paths fail, leave the complete snapshot selected for Ctrl+C.
+  async function copyText(element) {
+    const doc = element.ownerDocument, win = doc.defaultView
+    const value = element.textContent
+    if (!value) return 'unavailable'
+    try {
+      if (win.navigator.clipboard?.writeText) {
+        await win.navigator.clipboard.writeText(value)
+        return 'copied'
+      }
+    } catch (_) { /* Clipboard permission may be unavailable. */ }
+    const selection = win.getSelection()
+    if (!selection) return 'unavailable'
+    try {
+      const previous = []
+      for (let i = 0; i < selection.rangeCount; ++i) previous.push(selection.getRangeAt(i).cloneRange())
+      const range = doc.createRange()
+      range.selectNodeContents(element)
+      selection.removeAllRanges()
+      selection.addRange(range)
+      let copied = false
+      try { copied = doc.execCommand('copy') === true } catch (_) {}
+      if (copied) {
+        selection.removeAllRanges()
+        for (const old of previous) selection.addRange(old)
+        return 'copied'
+      }
+      return selection.toString() === value ? 'selected' : 'unavailable'
+    } catch (_) { return 'unavailable' }
+  }
+
   // Coalesce notifications without an idle poll. Diagnostics have their own
   // lifetime and are never collected while the HUD or document is hidden.
   function observe(viewer, options) {
@@ -124,5 +241,5 @@
     }
   }
 
-  return { distance, center, scale, observe }
+  return { distance, center, scale, observe, setText, preserveText, copyText }
 })

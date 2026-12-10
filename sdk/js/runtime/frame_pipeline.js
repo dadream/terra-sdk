@@ -51,6 +51,7 @@ class FramePipeline {
     this.continuationBytes = 0; this.imageWorkBytes = 0; this.imageResidentBytes = 0
     this.sources = new Map(); this.entries = new Set(); this.queue = new RequestQueue()
     this.serial = 0; this.pump = null; this.lruHead = null; this.lruTail = null
+    this.recentPrepared = null
     this.logicalDemand = 0; this.physicalInFlight = 0; this.nonAbortableInFlight = 0
     this.physicalBytes = 0; this.residentBytes = 0; this.destroyed = false; this.tasksDrained = false
     this.admissionLimited = false; this.failure = null; this.drainSettled = false; this.decoderDestroyed = !imageDecoder
@@ -73,7 +74,7 @@ class FramePipeline {
     if (!transport || typeof transport.fetch !== 'function') throw Error('Invalid source transport')
     if (this.sources.size === this.maximumSources) throw capacityError('Source count is full')
     const token = Object.freeze({id: this.nextSerial(), identity})
-    this.sources.set(token, {active: true, transport, entries: new Map(), images: new Map(), assets: new Map()})
+    this.sources.set(token, {active: true, transport, entries: new Map(), images: new Map(), assets: new Map(), physical:0, queued:0})
     return token
   }
   prepareInput({source, key, url, maxBytes, timeoutMs, headers, priority = 0}) {
@@ -87,7 +88,7 @@ class FramePipeline {
     // before dispatch. Native browser/WX socket and allocator overhead is not
     // represented as a JS-managed payload or a measured device memory total.
     const workspaceBytes = options.maxBytes * 2
-    if (!Number.isSafeInteger(workspaceBytes) || workspaceBytes > this.inputCapacity() - this.decoderBaseBytes)
+    if (!Number.isSafeInteger(workspaceBytes) || !this.canReserveInputWorkspace(workspaceBytes))
       throw capacityError('One response workspace exceeds the input budget')
     options.headers = headerObject(options.headers)
     const headerKeys = Object.keys(options.headers).sort()
@@ -95,11 +96,16 @@ class FramePipeline {
       throw Error('Request headers exceed the metadata limit')
     Object.freeze(options.headers)
     const signature = JSON.stringify([url, maxBytes, options.timeoutMs, headerKeys.map(name => [name, options.headers[name]])])
+    const prepared = {owner, key, url, options, signature, workspaceBytes, priority}
+    this.checkInputIdentity(prepared)
+    return prepared
+  }
+  checkInputIdentity({owner, key, signature}) {
+    if (!owner.active) throw Error('Unknown or released source')
     const entry = owner.entries.get(key)
     if (entry && entry.signature !== signature) throw Error('Content identity has inconsistent request parameters')
     const image = owner.images.get(key)
     if (image && image.prepared.signature !== signature) throw Error('Content identity has inconsistent request parameters')
-    return {owner, key, url, options, signature, workspaceBytes, priority}
   }
   requireDemand() {
     if (this.logicalDemand - this.internalInputDemand + this.imageLogicalDemand - this.internalImageDemand +
@@ -107,6 +113,32 @@ class FramePipeline {
       throw capacityError('Logical demand count is full')
   }
   request(spec) { return this.requestInput(this.prepareInput(spec)).handle }
+  // Derived buffers use private symbol keys, share the byte-cache LRU and
+  // release their credit through the same leases as a completed input.
+  cachePreparedBytes(source, key, data) {
+    const owner = this.sources.get(source)
+    if (typeof key !== 'symbol' || !(data instanceof ArrayBuffer) || !data.byteLength)
+      throw Error('Invalid prepared buffer')
+    if (this.destroyed || !owner) return false
+    const previous = owner.entries.get(key)
+    if (previous && previous.consumers.size) return false
+    // A failed replacement leaves the earlier measurement available.
+    if (!previous && this.entries.size >= this.maximumEntries) return false
+    if (this.inputBytes() - (previous ? previous.response.byteLength : 0) + data.byteLength > this.inputCapacity()) return false
+    if (previous) this.forget(previous)
+    const entry = {owner, key, signature: key, state: 'ready', queueIndex: -1, consumers: new Set(),
+      response: {data, byteLength: data.byteLength}, done: Promise.resolve(), finish() {}, cacheable: true}
+    owner.entries.set(key, entry); this.entries.add(entry); this.residentBytes += data.byteLength
+    this.recentPrepared = entry
+    this.metrics.peakEntries = Math.max(this.metrics.peakEntries, this.entries.size)
+    this.addLru(entry); this.observeBytes()
+    return true
+  }
+  borrowPreparedBytes(source, key) {
+    const owner = this.sources.get(source)
+    if (typeof key !== 'symbol' || this.destroyed || !owner || !owner.entries.has(key)) return null
+    return this.requestInput({owner, key, signature: key, priority: 0}, true).handle
+  }
   requestInput(prepared, internal = false) {
     const {owner, key, url, options, signature, workspaceBytes, priority} = prepared
     let entry = owner.entries.get(key)
@@ -114,14 +146,14 @@ class FramePipeline {
     if (!internal) this.requireDemand()
     if (!entry) {
       if (this.entries.size === this.maximumEntries) {
-        if (this.lruHead) this.forget(this.lruHead)
+        if (this.lruHead) this.forget(this.evictionCandidate())
         else throw capacityError('Input entry count is full')
       }
       entry = {owner, key, url, options, signature, workspaceBytes, serial: this.nextSerial(), priority,
         state: 'queued', queueIndex: -1, consumers: new Set(), task: null, response: null, cacheable: false,
         abandoned: false, abortAttempted: false, lru: false, previous: null, next: null}
       entry.done = new Promise(resolve => { entry.finish = resolve })
-      owner.entries.set(key, entry); this.entries.add(entry); this.queue.add(entry)
+      owner.entries.set(key, entry); this.entries.add(entry); this.queue.add(entry); ++owner.queued
       this.metrics.peakEntries = Math.max(this.metrics.peakEntries, this.entries.size)
     }
     const consumer = {active: true, delivered: false, priority, internal}
@@ -185,9 +217,17 @@ class FramePipeline {
     if (entry.next) entry.next.previous = entry.previous; else this.lruTail = entry.previous
     entry.lru = false; entry.previous = null; entry.next = null
   }
+  evictionCandidate() {
+    // Reconstructing the most recent geometry measurement costs a GPU pass.
+    // Prefer another idle input when available. A lone measurement is evictable.
+    const first = this.lruHead
+    return first && first === this.recentPrepared && first.next ? first.next : first
+  }
   forget(entry) {
     if (entry.state === 'physical' || entry.consumers.size) throw Error('Cannot release owned input')
+    if (entry.state === 'queued') --entry.owner.queued
     this.queue.remove(entry); this.removeLru(entry)
+    if (this.recentPrepared === entry) this.recentPrepared = null
     if (entry.response) { this.residentBytes -= entry.response.byteLength; ++this.metrics.evicted }
     entry.response = null; entry.state = 'released'
     entry.owner.entries.delete(entry.key); this.entries.delete(entry); entry.finish()
@@ -197,6 +237,13 @@ class FramePipeline {
       this.continuationBytes + this.imageWorkBytes + this.imageResidentBytes + this.surfaceWorkBytes + this.coreContinuationBytes + this.cpuWorkBytes
   }
   inputCapacity() { return Math.min(this.maximumInputBytes, this.maximumCpuBytes - this.coreArenaBytes - this.cpuResidentBytes - this.surfaceMetricBytes) }
+  canReserveInputWorkspace(bytes) {
+    const needed = bytes + this.decoderBaseBytes
+    if (needed > this.maximumInputBytes) return false
+    while (needed > this.inputCapacity() && this.idleCpuAssets.size)
+      this.dropCpuAsset(this.idleCpuAssets.values().next().value)
+    return needed <= this.inputCapacity()
+  }
   cpuBytes() { return this.coreArenaBytes + this.cpuResidentBytes + this.surfaceMetricBytes + this.inputBytes() }
   observeBytes() {
     this.metrics.peakInputBytes = Math.max(this.metrics.peakInputBytes, this.inputBytes())
@@ -226,7 +273,8 @@ class FramePipeline {
     candidates.sort((a, b) => b.entry.priority - a.entry.priority || a.entry.serial - b.entry.serial)
     for (const candidate of candidates)
       if (this.inputBytes() + candidate.bytes <= this.inputCapacity() && !candidate.needsEntry) return candidate
-    return candidates.length && this.lruHead ? {kind: 'evict', entry: this.lruHead} : null
+    if (!candidates.length) return null
+    return this.lruHead ? {kind: 'evict', entry: this.evictionCandidate()} : this.idleCpuEviction()
   }
   wake() {
     const action = this.action()
@@ -240,6 +288,7 @@ class FramePipeline {
         if (next.kind.startsWith('surface-')) pipeline.advanceSurface(next)
         else if (next.kind.startsWith('core-')) pipeline.advanceCore(next)
         else if (next.kind === 'cpu-prepare') pipeline.prepareCpuAsset(next.entry)
+        else if (next.kind === 'cpu-evict') pipeline.dropCpuAsset(next.entry)
         else if (next.kind === 'evict') pipeline.forget(next.entry)
         else if (next.kind === 'decode') pipeline.startDecode(next.entry)
         else if (next.kind === 'image') pipeline.admitImage(next.entry)
@@ -255,6 +304,8 @@ class FramePipeline {
   }
   start(entry) {
     this.queue.remove(entry); entry.state = 'physical'; entry.abandoned = false; entry.abortAttempted = false
+    --entry.owner.queued; ++entry.owner.physical
+    entry.startedAt = this.tasks.nowMs?.()
     ++this.physicalInFlight; this.physicalBytes += entry.workspaceBytes; ++this.metrics.started
     this.metrics.peakPhysicalInFlight = Math.max(this.metrics.peakPhysicalInFlight, this.physicalInFlight)
     this.observeBytes()
@@ -279,13 +330,19 @@ class FramePipeline {
       } catch (failure) { error = failure }
     }
     --this.physicalInFlight; this.physicalBytes -= entry.workspaceBytes; ++this.metrics.completed
+    --entry.owner.physical
+    const elapsed = this.tasks.nowMs?.() - entry.startedAt
+    if (!error && !entry.abandoned && response?.status === 200 && Number.isFinite(elapsed) && elapsed >= 0) {
+      const old = entry.owner.responseMs
+      entry.owner.responseMs = old === undefined ? elapsed : .75 * old + .25 * elapsed
+    }
     if (entry.nonAbortable) --this.nonAbortableInFlight
     entry.nonAbortable = false; entry.task = null
     if (error && entry.abandoned && entry.consumers.size && entry.owner.active && !this.destroyed) {
       // Demand renewed while an old abort was draining. Retry only after that
       // physical request has settled; never expose its cancellation to the new
       // owner or create a second uncounted producer for the same content.
-      entry.state = 'queued'; ++this.metrics.renewedAfterAbort; this.queue.add(entry)
+      entry.state = 'queued'; ++this.metrics.renewedAfterAbort; this.queue.add(entry); ++entry.owner.queued
     } else if (!error && entry.owner.active && !this.destroyed) {
       entry.state = 'ready'; entry.response = response; this.residentBytes += response.byteLength
       entry.cacheable = response.status >= 200 && response.status < 300
@@ -315,7 +372,7 @@ class FramePipeline {
     const prepared = this.prepareInput(spec), limits = imageLimits(spec.limits)
     if (limits.maximumBytes !== prepared.options.maxBytes) throw Error('Image and transport byte limits differ')
     const maximumQuote = this.checkedQuote(this.imageDecoder.maximumQuote(limits))
-    if (maximumQuote.workBytes + prepared.workspaceBytes > this.inputCapacity() - this.decoderBaseBytes)
+    if (!this.canReserveInputWorkspace(maximumQuote.workBytes + prepared.workspaceBytes))
       throw capacityError('One image continuation and response workspace exceed the input budget')
     const signature = JSON.stringify([prepared.signature, limits]), owner = prepared.owner
     let entry = owner.images.get(prepared.key)
@@ -497,8 +554,10 @@ class FramePipeline {
     this.releaseCoreSource(token)
     this.sources.delete(token); source.active = false
     this.releaseCpuSource(source)
+    // An upload keeps its delivered image until its own receipt. An old
+    // source cannot deliver a pending image, including a disposal-time renewal.
     for (const entry of source.images.values())
-      for (const consumer of entry.consumers) if (!consumer.internalGpu) this.releaseImage(entry, consumer)
+      for (const consumer of entry.consumers) if (!consumer.internalGpu || !consumer.delivered) this.releaseImage(entry, consumer)
     for (const entry of source.entries.values()) {
       for (const consumer of entry.consumers) if (!consumer.internal) this.release(entry, consumer)
       // Image inspection/decoding/disposal may still read these bytes after
@@ -544,6 +603,10 @@ class FramePipeline {
     }
     this.drainSettled = true
     if (this.failure) this.rejectDrained(this.failure); else this.resolveDrained()
+  }
+  inputCounts(source) {
+    const owner = this.sources.get(source)
+    return {active:owner?.physical || 0, queued:owner?.queued || 0}
   }
   stats() {
     return {...this.metrics, ...this.surfaceStats(), ...this.coreStats(), ...this.cpuAssetStats(), logicalDemand: this.logicalDemand, physicalInFlight: this.physicalInFlight,

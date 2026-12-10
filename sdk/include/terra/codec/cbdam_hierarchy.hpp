@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace terra {
@@ -25,8 +26,23 @@ struct height_fragment {
   std::uint32_t dimension = 0U;
   std::vector<std::int32_t> values;
 
+  height_fragment() = default;
+  height_fragment(std::uint32_t size, std::vector<std::int32_t> samples = {})
+      : dimension(size), values(std::move(samples)) {}
+  // The codec produces full-width values. Immutable terrain caches may
+  // compact their copy after construction. Both forms return exact samples.
+  std::size_t sample_count() const { return offsets_.empty() ? values.size() : offsets_.size(); }
+  std::int32_t sample(std::size_t i) const { return offsets_.empty() ? values[i] : minimum_ + offsets_[i]; }
+  std::size_t payload_bytes() const {
+    return values.capacity() * sizeof(std::int32_t) + offsets_.capacity() * sizeof(std::uint16_t);
+  }
+  void compact();
+  bool same_samples(const height_fragment& other) const;
   bool empty() const;
   std::size_t vertex_count() const;
+ private:
+  std::int32_t minimum_ = 0;
+  std::vector<std::uint16_t> offsets_;
 };
 
 struct height_diamond {

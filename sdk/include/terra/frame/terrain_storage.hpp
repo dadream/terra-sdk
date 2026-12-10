@@ -17,9 +17,11 @@ struct terrain_storage_limits {
   std::size_t maximum_nodes = 4096U;
   std::size_t maximum_record_bytes = 4U * 1024U * 1024U;
   std::size_t maximum_height_bytes = 16U * 1024U * 1024U;
+  bool compact_heights = false;
 };
 
 enum class terrain_storage_status { ok, waiting, capacity, invalid_argument, invalid_record };
+enum class terrain_input_state { missing, present, ready };
 
 struct terrain_height_view {
   // An immutable lease. Cache eviction/reconstruction cannot change its data
@@ -66,6 +68,7 @@ class terrain_storage {
   // Local absence alone says nothing about finer residuals. Inheritance also
   // requires the source's explicit descendant-termination guarantee.
   terrain_storage_status confirm_no_data(const lod_detail_key& key, bool descendant_termination = false);
+  terrain_input_state input_state(lod_record_kind kind, const lod_detail_key& key) const;
   bool has_input(lod_record_kind kind, const lod_detail_key& key) const;
   bool ready(lod_record_kind kind, const lod_detail_key& key) const;
   // At most one root reconstruction or four-child wavelet refinement. A caller

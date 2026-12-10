@@ -2,10 +2,72 @@
 
 const {abortError, requestOptions, contentLength, headerObject, normalizeResponse} = require('../../sdk/js/transport/hal_response')
 const {responseSizeError} = require('../../sdk/js/transport/response_limits')
+const {appendBodyChunk} = require('./response_body')
 
-function createBrowserTransport(platform) {
+// Requests own separate abort signals and physical completions. Their absolute
+// deadlines can share one native alarm without holding a completed request.
+function createDeadlineQueue(platform) {
+  const clock = platform.performance
+  if (!clock || typeof clock.now !== 'function') return null
+  const pending = new Set()
+  let lastTime = -Infinity, alarm = null
+
+  function time() {
+    const sample = clock.now()
+    if (!Number.isFinite(sample) || sample < lastTime) return null
+    return lastTime = sample
+  }
+
+  function arm(at, now) {
+    if (alarm && alarm.at <= at) return
+    const delay = Math.min(2147483647, Math.ceil(at - now))
+    const next = {at, handle: platform.setTimeout(() => fire(next), delay)}
+    if (alarm) platform.clearTimeout(alarm.handle)
+    alarm = next
+  }
+
+  function fire(owned) {
+    if (alarm !== owned) return
+    alarm = null
+    // When the clock is temporarily invalid, the elapsed native alarm still
+    // gives a lower bound for its own deadline.
+    const now = time() ?? (lastTime = Math.max(lastTime, owned.at))
+    const expired = []
+    let earliest = Infinity
+    for (const row of pending) {
+      if (row.at <= now) {
+        pending.delete(row)
+        expired.push(row)
+      } else earliest = Math.min(earliest, row.at)
+    }
+    if (earliest !== Infinity) arm(earliest, now)
+    expired.sort((a, b) => a.at - b.at)
+    for (const row of expired) row.expire()
+  }
+
+  return {
+    schedule(expire, delay) {
+      const now = time()
+      if (now === null) return null
+      const row = {at: now + delay, expire}
+      arm(row.at, now)
+      pending.add(row)
+      return row
+    },
+    remove(row) {
+      pending.delete(row)
+      if (alarm && !pending.size) {
+        platform.clearTimeout(alarm.handle)
+        alarm = null
+      }
+    }
+  }
+}
+
+function createBrowserTransport(platform, {shareDeadlines = false} = {}) {
   for (const name of ['fetch', 'AbortController', 'setTimeout', 'clearTimeout'])
     if (!platform || typeof platform[name] !== 'function') throw Error('Browser transport needs ' + name)
+  const deadlines = shareDeadlines ? createDeadlineQueue(platform) : null
   return {
     fetch(url, options) {
       const {maxBytes, timeoutMs, headers} = requestOptions(options)
@@ -15,7 +77,9 @@ function createBrowserTransport(platform) {
         if (settled || reason) return false
         reason = error; controller.abort(); return true
       }
-      const timer = platform.setTimeout(() => abort(Object.assign(new Error('Request timed out'), {name: 'TimeoutError'})), timeoutMs)
+      const expire = () => abort(Object.assign(new Error('Request timed out'), {name: 'TimeoutError'}))
+      const deadline = deadlines && deadlines.schedule(expire, timeoutMs)
+      const timer = deadline ? null : platform.setTimeout(expire, timeoutMs)
       const promise = Promise.resolve().then(() => {
         if (reason) throw reason
         return platform.fetch(url, {method: 'GET', headers, signal: controller.signal, cache: 'no-store'})
@@ -29,7 +93,6 @@ function createBrowserTransport(platform) {
           if (response.body) {
             if (typeof response.body.getReader !== 'function') throw Error('Response requires a readable body')
             reader = response.body.getReader()
-            const buffer = new Uint8Array(maxBytes)
             let count = 0
             for (;;) {
               if (reason) throw reason
@@ -37,10 +100,10 @@ function createBrowserTransport(platform) {
               if (reason) throw reason
               if (next.done) { complete = true; break }
               if (!ArrayBuffer.isView(next.value) || next.value.BYTES_PER_ELEMENT !== 1) throw Error('Nonbinary response chunk')
-              if (next.value.byteLength > maxBytes - count) throw responseSizeError()
-              buffer.set(next.value, count); count += next.value.byteLength
+              bytes = appendBodyChunk(bytes, count, next.value, maxBytes, declared ?? 0)
+              count += next.value.byteLength
             }
-            bytes = buffer.slice(0, count)
+            if (count !== bytes.length) bytes = bytes.slice(0, count)
           }
           return normalizeResponse(response.status, bytes, headers, maxBytes)
         } finally {
@@ -52,7 +115,9 @@ function createBrowserTransport(platform) {
           } else if (response.body && !complete) await response.body.cancel().catch(() => {})
         }
       }).catch(error => { throw reason || error }).finally(() => {
-        settled = true; platform.clearTimeout(timer)
+        settled = true
+        if (deadline) deadlines.remove(deadline)
+        else platform.clearTimeout(timer)
       })
       // Abort requests cancellation; only this physical promise settles the
       // owner's network slot. The HAL never races it against a logical timeout.

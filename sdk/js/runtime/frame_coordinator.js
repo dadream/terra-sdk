@@ -1,4 +1,5 @@
 const { TimingSeries, monotonicNow } = require('../diagnostics/timing')
+const displayPhases = ['animation', 'input']
 
 // One display clock: animation -> input -> GPU submission -> notification.
 // Background continuations use a separate bounded task queue. Display delivery
@@ -22,6 +23,8 @@ class FrameCoordinator {
     this.pendingCameraAt = null
     this.pendingInputAt = null
     this.lastSubmittedAt = null
+    this.lastDisplayTime = null
+    this.lastSubmitMs = Infinity
     this.continuous = false
     this.metrics = {}
     for (const name of ['animation', 'input', 'queue', 'frameWait', 'submit', 'notify', 'frame', 'continuousInterval', 'cameraToSubmit', 'inputToSubmit', 'inputToApply', 'workQueue', 'workTask']) {
@@ -57,6 +60,36 @@ class FrameCoordinator {
     if (this.destroyed) return
     this.pendingRender = true
     this.schedule()
+  }
+
+  hasPendingPresentation() {
+    return this.pendingRender || this.actors.input.size > 0 || this.actors.animation.size > 0
+  }
+
+  submitCameraPreview(residentSurface = null) {
+    const frame = this.frameHandle
+    const ready = residentSurface ? 'residentQueued' : 'previewQueued'
+    if (!frame || this.running || frame[ready] || !this.options.displayTime ||
+        !(this.lastSubmitMs <= this.options.cameraPreviewBudgetMs)) return
+    // An external animation callback may set a camera just after our rAF.
+    // Coalesce synchronous setters and give that camera one early submission
+    // per outstanding host frame. Animation and input actors retain rAF order.
+    frame[ready] = true
+    Promise.resolve().then(() => {
+      if (this.frameHandle !== frame || !this.pendingRender ||
+          this.actors.animation.size || this.actors.input.size || residentSurface && !residentSurface()) return
+      // Camera changes retain normal display order. A ready cut on the
+      // same geometry can use the remainder of the current display budget.
+      const displayTime = this.options.displayTime()
+      const interval = displayTime - this.lastDisplayTime
+      const elapsed = this.now() - displayTime
+      const sameDisplay = residentSurface && interval === 0
+      const budget = sameDisplay ? this.options.cameraPreviewBudgetMs :
+        Math.min(this.options.cameraPreviewBudgetMs, interval)
+      if (Number.isFinite(displayTime) && (interval > 0 || sameDisplay) &&
+          elapsed >= 0 && elapsed + this.lastSubmitMs <= budget)
+        this.tick()
+    })
   }
 
   enqueueWork(key, callback, delay = 0) {
@@ -100,12 +133,14 @@ class FrameCoordinator {
     this.running = true
     const startedAt = this.now()
     try {
-      for (const phase of ['animation', 'input']) {
+      for (const phase of displayPhases) {
+        const pending = this.actors[phase]
+        if (!pending.size) continue
         const started = this.now()
-        const jobs = Array.from(this.actors[phase])
+        const jobs = Array.from(pending)
         for (const [id, job] of jobs) {
           if (this.destroyed || this.paused) return
-          if (!this.actors[phase].delete(id)) continue
+          if (!pending.delete(id)) continue
           this.metrics.queue.record(this.now() - job.queuedAt)
           this.invoke(job.callback, startedAt)
         }
@@ -117,12 +152,17 @@ class FrameCoordinator {
         const submittedAt = this.now()
         const cameraAt = this.pendingCameraAt
         const submitted = this.invoke(this.options.render, startedAt)
-        this.metrics.submit.record(this.now() - submittedAt)
+        const elapsed = this.now() - submittedAt
+        this.metrics.submit.record(elapsed)
         if (submitted === true) {
+          if (this.options.onFrameSubmitted) this.options.onFrameSubmitted(submittedAt + elapsed - startedAt)
+          // Price a camera preview with the most recent successful draw.
+          this.lastSubmitMs = elapsed
           if (this.continuous && this.lastSubmittedAt !== null) {
             this.metrics.continuousInterval.record(submittedAt - this.lastSubmittedAt)
           }
           this.lastSubmittedAt = submittedAt
+          if (this.options.displayTime) this.lastDisplayTime = this.options.displayTime()
           if (this.pendingInputAt !== null) {
             this.metrics.inputToSubmit.record(this.now() - this.pendingInputAt)
             this.pendingInputAt = null
@@ -141,7 +181,7 @@ class FrameCoordinator {
     } finally {
       this.metrics.frame.record(this.now() - startedAt)
       this.running = false
-      this.continuous = this.pendingRender || Object.values(this.actors).some(jobs => jobs.size)
+      this.continuous = this.hasPendingPresentation()
       if (this.continuous) this.schedule()
       this.scheduleWork()
     }
@@ -149,7 +189,8 @@ class FrameCoordinator {
 
   scheduleWork() {
     if (this.working || this.paused || this.destroyed) return
-    const dueAt = Math.min(...Array.from(this.work.values(), job => job.dueAt))
+    let dueAt = Infinity
+    for (const job of this.work.values()) dueAt = Math.min(dueAt, job.dueAt)
     if (this.taskHandle && this.taskHandle.dueAt === dueAt) return
     if (this.taskHandle) this.clearTask(this.taskHandle.handle)
     this.taskHandle = null
@@ -196,7 +237,7 @@ class FrameCoordinator {
       if (this.taskHandle) this.clearTask(this.taskHandle.handle)
       this.taskHandle = null
     } else {
-      if (this.pendingRender || Object.values(this.actors).some(jobs => jobs.size)) this.schedule()
+      if (this.hasPendingPresentation()) this.schedule()
       this.scheduleWork()
     }
   }

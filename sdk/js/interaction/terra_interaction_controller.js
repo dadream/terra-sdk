@@ -80,6 +80,7 @@ class TerraInteractionController {
     this.inertia = null
     this.wheelActivity = null
     this.destroyed = false
+    this.gesture = 0
     this.setOptions(options || {})
     this.requestFrame = this.options.requestFrame ||
       ((callback) => setTimeout(() => callback(this.now()), 16))
@@ -125,6 +126,10 @@ class TerraInteractionController {
       throw new Error('Interaction begin requires at least one pointer')
     }
     this.cancelMotion()
+    // A new pointer gesture ends the wheel burst, not its already accepted
+    // input. Preserve pending displacement when the user changes gestures
+    // before the next animation frame.
+    this.flush()
     this.finishWheel(false)
     this.pending = null
     this.cancelScheduledFrame()
@@ -132,6 +137,7 @@ class TerraInteractionController {
       this.camera.cancelAnimation()
     }
     this.active = {
+      gesture: ++this.gesture,
       ids: pointers.map((pointer) => pointer.id),
       semantic: pointers.length === 2 ? 'pinch' :
         (requestedMode || this.options.mode),
@@ -143,6 +149,8 @@ class TerraInteractionController {
       velocityX: 0,
       velocityY: 0
     }
+    if (this.active.semantic === 'look' && this.options.onOrbitBegin)
+      this.options.onOrbitBegin(this.active.gesture)
   }
 
   update(packet) {
@@ -186,10 +194,11 @@ class TerraInteractionController {
     if (this.active.semantic === 'look') {
       this.queue({
         headingDegrees: this.options.rotateEnabled ? dx * 0.25 : 0,
-        tiltDegrees: this.options.tiltEnabled ? -dy * 0.2 : 0
+        tiltDegrees: this.options.tiltEnabled ? -dy * 0.2 : 0,
+        orbitGesture: this.active.gesture
       })
     } else {
-      this.queue({ xPixels: dx, yPixels: dy })
+      this.queue({ xPixels: dx, yPixels: dy, panAnchor: {x: previous.x, y: previous.y, gesture:this.active.gesture} })
     }
   }
 
@@ -218,6 +227,7 @@ class TerraInteractionController {
     this.queue({
       xPixels: currentCenter.x - previousCenter.x,
       yPixels: currentCenter.y - previousCenter.y,
+      panAnchor: {...previousCenter, gesture:this.active.gesture},
       zoomScale,
       anchor: currentCenter,
       headingDegrees,
@@ -248,7 +258,12 @@ class TerraInteractionController {
       return
     }
     if (completed.semantic === 'move' && this.options.inertiaEnabled) {
-      this.startInertia(completed.velocityX, completed.velocityY)
+      // A stationary hold explicitly stops the drag. A release may arrive
+      // long after the last move packet; do not replay that stale velocity.
+      const quiet = Math.max(0, packet.timeMs - completed.lastTime)
+      const weight = Math.max(0, 1 - quiet / 120)
+      this.startInertia(completed.velocityX * weight, completed.velocityY * weight,
+        {...completed.lastPointers[0], gesture:completed.gesture})
     } else {
       this.settle()
     }
@@ -276,10 +291,11 @@ class TerraInteractionController {
     if (this.camera.cancelAnimation) this.camera.cancelAnimation()
     const previous = this.wheelActivity
     if (previous) this.clearTimer(previous.timer)
-    const activity = this.wheelActivity = {timer: null}
+    const activity = this.wheelActivity = {timer: null, repeated: previous !== null}
     if (!previous) this.emit('interactionstart', {semantic: 'zoom'})
     if (this.destroyed || this.wheelActivity !== activity) return
-    this.queue({zoomScale: Math.exp(clamp(delta * 0.001, -20, 20)), anchor}, timeMs)
+    if (activity.repeated && !this.active && this.options.onWheelInput) this.options.onWheelInput()
+    this.queue({zoomScale: Math.exp(clamp(delta * 0.001, -20, 20)), anchor, wheelStart: !previous}, timeMs)
     activity.timer = this.setTimer(() => {
       if (this.wheelActivity !== activity) return
       // Apply a final pending input before settlement, even if rendering was
@@ -314,10 +330,13 @@ class TerraInteractionController {
     }
     this.pending.xPixels += change.xPixels || 0
     this.pending.yPixels += change.yPixels || 0
+    if (!this.pending.panAnchor) this.pending.panAnchor = change.panAnchor
     this.pending.zoomScale *= change.zoomScale || 1
+    if (change.wheelStart) this.pending.wheelStart = true
     this.pending.anchor = change.anchor || this.pending.anchor
     this.pending.headingDegrees += change.headingDegrees || 0
     this.pending.tiltDegrees += change.tiltDegrees || 0
+    if (change.orbitGesture !== undefined) this.pending.orbitGesture = change.orbitGesture
     if (Number.isFinite(timeMs) && !Number.isFinite(this.pending.inputTimeMs)) this.pending.inputTimeMs = timeMs
     if (this.frameHandle === null) {
       this.frameHandle = this.requestFrame(() => {
@@ -337,7 +356,7 @@ class TerraInteractionController {
     // Merge input without dropping displacement. Camera bounds constrain the
     // resulting view; a display callback's frequency must not change intent.
     if (typeof this.camera.applyInteraction === 'function') {
-      this.camera.applyInteraction(change)
+      this.camera.applyInteraction(change, Boolean(!this.active && this.wheelActivity && this.wheelActivity.repeated))
     } else {
       if (change.xPixels || change.yPixels) {
         this.camera.panBy(change)
@@ -357,7 +376,7 @@ class TerraInteractionController {
     return true
   }
 
-  startInertia(velocityX, velocityY) {
+  startInertia(velocityX, velocityY, anchor) {
     const speed = Math.hypot(velocityX, velocityY)
     if (speed < this.options.inertiaMinimumPixelsPerMs ||
       this.options.inertiaMaximumDurationMs === 0) {
@@ -381,7 +400,8 @@ class TerraInteractionController {
       const age = clamp(now - startedAt, previousAge, duration)
       const integrated = (Math.exp(-rate * previousAge) - Math.exp(-rate * age)) / rate
       previousAge = age
-      this.queue({xPixels: velocityX * integrated, yPixels: velocityY * integrated}, null)
+      const dx = velocityX * integrated, dy = velocityY * integrated
+      this.queue({xPixels: dx, yPixels: dy, panAnchor: anchor}, null)
       // Apply the final integral before declaring settlement. No tail is lost
       // when a delayed frame crosses the inertia deadline.
       this.flush()

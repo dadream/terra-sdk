@@ -8,14 +8,14 @@ namespace terra {
 namespace frame {
 namespace {
 std::size_t bytes(const codec::height_fragment& value) {
-  return value.values.capacity() * sizeof(std::int32_t);
+  return value.payload_bytes();
 }
 std::size_t bytes(const codec::height_diamond& value) {
   return bytes(value.fragments[0]) + bytes(value.fragments[1]);
 }
 }  // namespace
 
-height_storage::height_storage(std::size_t maximum) : budget_(maximum) {}
+height_storage::height_storage(std::size_t maximum, bool compact) : budget_(maximum), compact_(compact) {}
 height_storage::handle height_storage::empty() const {
   auto result = std::make_shared<block>();
   result->allocation_ = budget_.resident_credit();
@@ -44,10 +44,14 @@ codec::hierarchy_status height_storage::root(const codec::height_patch& record, 
   if (record.rows < 2U || record.rows > codec::maximum_cbdam_patch_dimension + 1U ||
       record.rows != record.columns) return codec::hierarchy_status::invalid_shape;
   credit work;
-  if (!budget_.reserve(2U * fragment_bytes(record.rows - 1U), work)) return codec::hierarchy_status::resource_limit;
+  const auto fragment = fragment_bytes(record.rows - 1U);
+  if (!budget_.reserve(2U * fragment, work)) return codec::hierarchy_status::resource_limit;
   auto result = empty();
   const auto status = codec::make_cbdam_root_height(record, result->value_);
   if (status != codec::hierarchy_status::ok) return status;
+  credit scratch;
+  if (compact_ && budget_.reserve(fragment / 2U, scratch))
+    for (auto& side : result->value_.fragments) side.compact();
   budget_.adopt(work, result->allocation_, bytes(result->value_));
   output = std::move(result);
   return status;
@@ -62,6 +66,9 @@ codec::hierarchy_status height_storage::refine(const codec::height_diamond& pare
   if (status != codec::hierarchy_status::ok) {
     output.value_ = codec::height_refinement(); output.allocation_.clear(); return status;
   }
+  // The codec workspace has been released. Its still-reserved credit covers
+  // one temporary offsets array while its full-width source remains alive.
+  if (compact_) for (auto& child : output.value_.children) child.compact();
   std::size_t produced = 0U;
   for (const auto& child : output.value_.children) produced += bytes(child);
   // Codec scratch is gone. Keep destinations and admitted copies through

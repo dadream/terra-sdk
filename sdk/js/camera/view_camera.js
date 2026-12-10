@@ -180,15 +180,19 @@ class ViewCamera {
     }
   }
 
+  editCamera(kind) { return this.camera }
+  replaceCamera(camera) { this.camera = camera }
+
   assignView(view) {
-    if (view.schema === eyeView.SCHEMA) { Object.assign(this.camera, eyeView.toCamera(view)); return }
-    this.camera.model = 'orbit'
-    this.camera.longitudeDegrees = view.target.longitudeDegrees
-    this.camera.latitudeDegrees = view.target.latitudeDegrees
-    this.camera.distance = view.rangeMeters
-    this.camera.targetHeightMeters = view.target.heightMeters
-    this.camera.yawRadians = view.headingDegrees * DEGREES_TO_RADIANS
-    this.camera.tiltRadians = -view.tiltDegrees * DEGREES_TO_RADIANS
+    const camera = this.editCamera('absolute')
+    if (view.schema === eyeView.SCHEMA) { Object.assign(camera, eyeView.toCamera(view)); return }
+    camera.model = 'orbit'
+    camera.longitudeDegrees = view.target.longitudeDegrees
+    camera.latitudeDegrees = view.target.latitudeDegrees
+    camera.distance = view.rangeMeters
+    camera.targetHeightMeters = view.target.heightMeters
+    camera.yawRadians = view.headingDegrees * DEGREES_TO_RADIANS
+    camera.tiltRadians = -view.tiltDegrees * DEGREES_TO_RADIANS
   }
 
   interpolateView(start, target, t, headingDelta) {
@@ -213,7 +217,7 @@ class ViewCamera {
     }
   }
 
-  setView(view, options) {
+  setView(view, options, flightStep = false) {
     const normalized = this.normalizeView(view)
     const animation = options || {}
     invariant(!animation.animate || normalized.schema === this.getView().schema,
@@ -225,8 +229,16 @@ class ViewCamera {
     }
     this.cancelAnimation()
     this.assignView(normalized)
-    if (this.previewCamera()) this.scheduleRefresh()
-    else this.refresh()
+    const desktop = this.profile && this.profile.name === 'desktop'
+    if (this.previewCamera()) {
+      if (this.cameraPreviewChanged === false) return this.getView()
+      if (desktop) this.frameClock.submitCameraPreview()
+      // The visible camera advances on each eligible frame. Coalesce full
+      // selection during a flight or successive public camera previews.
+      const continuous = desktop && this.tasks && this.tasks.isPreviewActive && this.tasks.isPreviewActive()
+      if (desktop && (flightStep || continuous)) this.scheduleInteractionRefresh(false, !flightStep)
+      else this.scheduleRefresh()
+    } else this.refresh()
     return this.getView()
   }
 
@@ -258,7 +270,7 @@ class ViewCamera {
           ANIMATION_LOD_INTERVAL_MS
       if (lodRefreshDue) this.cameraAnimation.lastLodRefreshAt = now
       const previewed = this.previewCamera()
-      if (lodRefreshDue || !previewed) this.scheduleRefresh()
+      if (!previewed || lodRefreshDue && this.cameraPreviewChanged !== false) this.scheduleRefresh()
       if (linear >= 1) {
         this.cameraAnimation = null
         this.cameraEvent('camerasettle', { view: this.getView() })
@@ -288,24 +300,33 @@ class ViewCamera {
     }
   }
 
-  applyZoomScale(value, name) {
+  applyZoomScale(value, name, anchor) {
     invariant(this.camera.model !== 'eye', 'Zoom requires an orbit view')
     const scale = finiteNumber(value, name || 'Zoom scale')
     invariant(scale > 0, `${name || 'Zoom scale'} must be positive`)
     const limits = this.rangeLimits(), previous = this.camera.distance
     this.camera.distance = clamp(previous * scale, limits.minimum, limits.maximum)
-    return this.camera.distance / previous
+    const effectiveScale = this.camera.distance / previous
+    if (anchor) {
+      const dpr = Math.max(1, this.budget.devicePixelRatio || 1)
+      const anchorScale = 1 - 1 / effectiveScale
+      const dx = (finiteNumber(anchor.x, 'Zoom anchor X') - this.budget.physicalWidth / dpr / 2) * anchorScale
+      const dy = (finiteNumber(anchor.y, 'Zoom anchor Y') - this.budget.physicalHeight / dpr / 2) * anchorScale
+      if (dx || dy) this.applyPanPixels(dx, dy)
+    }
+    return effectiveScale
   }
 
-  applyInteraction(change) {
+  applyInteraction(change, continuousWheel = false) {
     const value = change || {}
     this.cancelAnimation()
     if (this.camera.model === 'eye') {
+      const camera = this.editCamera('orbit')
       const scale = this.fovRadians / this.budget.physicalHeight * (this.budget.devicePixelRatio || 1)
-      this.camera.yawRadians = wrapRadians(this.camera.yawRadians +
+      camera.yawRadians = wrapRadians(camera.yawRadians +
         finiteNumber(value.headingDegrees || 0, 'Look heading') * DEGREES_TO_RADIANS -
         finiteNumber(value.xPixels || 0, 'Look X') * scale)
-      this.camera.tiltRadians = clamp(this.camera.tiltRadians -
+      camera.tiltRadians = clamp(camera.tiltRadians -
         finiteNumber(value.tiltDegrees || 0, 'Look pitch') * DEGREES_TO_RADIANS -
         finiteNumber(value.yPixels || 0, 'Look Y') * scale, -179.5 * DEGREES_TO_RADIANS, -0.5 * DEGREES_TO_RADIANS)
       if (this.previewCamera()) this.scheduleInteractionRefresh()
@@ -321,33 +342,20 @@ class ViewCamera {
     const tiltDegrees = finiteNumber(
       value.tiltDegrees || 0, 'Tilt delta')
     const zoomChanged = value.zoomScale !== undefined && value.zoomScale !== 1
-    if (panX || panY) {
-      this.applyPanPixels(panX, panY)
-    }
-    if (zoomChanged) {
-      const effectiveScale = this.applyZoomScale(value.zoomScale,
-        'Interaction zoom scale')
-      if (value.anchor) {
-        const dpr = Math.max(1, this.budget.devicePixelRatio || 1)
-        const width = this.budget.physicalWidth / dpr
-        const height = this.budget.physicalHeight / dpr
-        const anchorScale = 1 - 1 / effectiveScale
-        this.applyPanPixels(
-          (finiteNumber(value.anchor.x, 'Zoom anchor X') - width / 2) *
-            anchorScale,
-          (finiteNumber(value.anchor.y, 'Zoom anchor Y') - height / 2) *
-            anchorScale)
-      }
-    }
-    this.camera.yawRadians = wrapRadians(this.camera.yawRadians +
-      headingDegrees * DEGREES_TO_RADIANS)
-    this.camera.tiltRadians = clamp(this.camera.tiltRadians -
-      tiltDegrees * DEGREES_TO_RADIANS, MIN_TILT_RADIANS, MAX_TILT_RADIANS)
-    const changed = panX || panY || zoomChanged ||
-      headingDegrees || tiltDegrees
+    const changed = panX || panY || zoomChanged || headingDegrees || tiltDegrees
     if (!changed) return
+    const camera = this.editCamera(zoomChanged ? 'zoom' : headingDegrees || tiltDegrees ? 'orbit' : 'pan',
+      value.orbitGesture, tiltDegrees)
+    if (panX || panY) {
+      this.applyPanPixels(panX, panY, value.panAnchor)
+    }
+    if (zoomChanged) this.applyZoomScale(value.zoomScale, 'Interaction zoom scale', value.anchor, !!value.wheelStart)
+    camera.yawRadians = wrapRadians(camera.yawRadians +
+      headingDegrees * DEGREES_TO_RADIANS)
+    camera.tiltRadians = clamp(camera.tiltRadians -
+      tiltDegrees * DEGREES_TO_RADIANS, MIN_TILT_RADIANS, MAX_TILT_RADIANS)
     if (this.interactionActive && this.previewCamera()) {
-      this.scheduleInteractionRefresh()
+      this.scheduleInteractionRefresh(continuousWheel && zoomChanged && !panX && !panY && !headingDegrees && !tiltDegrees)
       return
     }
     this.refresh()
@@ -357,27 +365,16 @@ class ViewCamera {
     if (this.camera.model === 'eye') { this.applyInteraction(change); return }
     const value = change || {}
     this.cancelAnimation()
+    this.editCamera('pan')
     this.applyPanPixels(finiteNumber(value.xPixels, 'Pan X'),
-      finiteNumber(value.yPixels, 'Pan Y'))
+      finiteNumber(value.yPixels, 'Pan Y'), value.panAnchor)
     this.scheduleCameraRefresh()
   }
 
   zoomBy(scale, options) {
     invariant(this.camera.model !== 'eye', 'Zoom requires an orbit view')
     this.cancelAnimation()
-    const effectiveScale = this.applyZoomScale(scale, 'Zoom scale')
-    const anchor = options && options.anchor
-    if (anchor) {
-      const dpr = Math.max(1, this.budget.devicePixelRatio || 1)
-      const width = this.budget.physicalWidth / dpr
-      const height = this.budget.physicalHeight / dpr
-      const anchorScale = 1 - 1 / effectiveScale
-      this.applyPanPixels(
-        (finiteNumber(anchor.x, 'Zoom anchor X') - width / 2) *
-          anchorScale,
-        (finiteNumber(anchor.y, 'Zoom anchor Y') - height / 2) *
-          anchorScale)
-    }
+    this.applyZoomScale(scale, 'Zoom scale', options && options.anchor)
     this.scheduleCameraRefresh()
   }
 
@@ -385,10 +382,11 @@ class ViewCamera {
     if (this.camera.model === 'eye') { this.applyInteraction(change); return }
     const value = change || {}
     this.cancelAnimation()
-    this.camera.yawRadians = wrapRadians(this.camera.yawRadians +
+    const camera = this.editCamera('orbit', null, value.tiltDegrees || 0)
+    camera.yawRadians = wrapRadians(camera.yawRadians +
       finiteNumber(value.headingDegrees || 0, 'Heading delta') *
         DEGREES_TO_RADIANS)
-    this.camera.tiltRadians = clamp(this.camera.tiltRadians -
+    camera.tiltRadians = clamp(camera.tiltRadians -
       finiteNumber(value.tiltDegrees || 0, 'Tilt delta') *
         DEGREES_TO_RADIANS, MIN_TILT_RADIANS, MAX_TILT_RADIANS)
     this.scheduleCameraRefresh()
@@ -400,26 +398,26 @@ class ViewCamera {
     invariant(value >= 0 && value <= 89.5,
       'Tilt is outside [0, 89.5]')
     this.cancelAnimation()
-    this.camera.tiltRadians = -value * DEGREES_TO_RADIANS
+    this.editCamera('orbit', null).tiltRadians = -value * DEGREES_TO_RADIANS
     this.scheduleCameraRefresh()
   }
 
   reset() {
     this.walkController.cancel()
     this.cancelAnimation()
-    this.camera = geographicCamera(this.manifest.radius,
+    this.replaceCamera(geographicCamera(this.manifest.radius,
       this.budget.physicalWidth, this.budget.physicalHeight, this.fovRadians,
-      this.options.initialTarget)
+      this.options.initialTarget))
     this.refresh()
   }
 
   topDown() {
-    this.camera.tiltRadians = 0
+    this.editCamera('orbit', null).tiltRadians = 0
     this.scheduleCameraRefresh()
   }
 
   northUp() {
-    this.camera.yawRadians = 0
+    this.editCamera('orbit', null).yawRadians = 0
     this.scheduleCameraRefresh()
   }
 }
@@ -513,8 +511,8 @@ class PlanarViewCamera extends ViewCamera {
     }
   }
 
-  applyPanPixels(deltaX, deltaY) {
-    if (this.panGround(deltaX, deltaY)) return
+  applyPanPixels(deltaX, deltaY, anchor) {
+    if (this.panGround(deltaX, deltaY, anchor)) return
     const dpr = Math.max(1, this.budget.devicePixelRatio || 1)
     const cssHeight = Math.max(1, this.budget.physicalHeight / dpr)
     const unitsPerPixel = 2 * this.camera.distance *

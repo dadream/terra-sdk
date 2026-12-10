@@ -44,7 +44,7 @@ class height_storage {
     std::size_t copy_remaining_ = 0U;
   };
 
-  explicit height_storage(std::size_t maximum_bytes);
+  explicit height_storage(std::size_t maximum_bytes, bool compact = false);
   handle empty() const;
   codec::hierarchy_status root(const codec::height_patch& record, handle& output);
   // copy_bytes covers unchanged fragments copied from shared destination
@@ -63,6 +63,7 @@ class height_storage {
   std::size_t maximum_bytes() const;
  private:
   core::payload_budget budget_;
+  bool compact_;
 };
 
 }  // namespace frame

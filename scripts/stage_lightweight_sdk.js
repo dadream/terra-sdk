@@ -1,9 +1,10 @@
 'use strict'
 
 const fs = require('fs'), path = require('path'), crypto = require('crypto')
-const {browserBundle} = require('./sdk_modules')
+const {browserBundle, stripGeneratedComments, stripGeneratedIndentation} = require('./sdk_modules')
 const {instantiate, VERSION} = require('../adapters/wasm/lightweight/terra_abi')
 const {WORKER_PROTOCOL} = require('../adapters/wasm/lightweight/core_contract')
+const {lightweightProfile} = require('../sdk/js/runtime/lightweight_profile')
 const root = path.resolve(__dirname, '..')
 const browser = {viewer: 'adapters/browser/lightweight_viewer.js', transport: 'adapters/browser/browser_request.js',
   imagery: 'sdk/js/imagery/terra_imagery_profiles.js', common: 'sdk/js/core/viewer_common.js'}
@@ -50,8 +51,13 @@ async function stage(wasmPath, destination) {
   }
   try {
     write('web/terra_sdk.wasm', wasm)
-    write('web/terra_browser_bundle.js', browserBundle(root, browser))
-    write('web/terra_worker.js', browserBundle(root, worker) + '\nself.TerraWebSdk.worker.install(self);\n')
+    // Keep source line numbers for desktop performance traces.
+    const browserCode = stripGeneratedComments(browserBundle(root, browser))
+    write('web/terra_browser_bundle.js', stripGeneratedIndentation(browserCode))
+    // Use the same comment/indentation stripping as the browser bundle;
+    // source line numbers and the private Worker ABI are preserved.
+    write('web/terra_worker.js', stripGeneratedIndentation(stripGeneratedComments(browserBundle(root, worker))) +
+      '\nself.TerraWebSdk.worker.install(self);\n')
     write('web/terra_viewer.d.ts', fs.readFileSync(path.join(root, 'sdk/js/api/terra_viewer.d.ts')))
     for (const name of ['LICENSE', 'NOTICE', 'spacelib/COPYING', 'ratman/LICENSE'])
       write('web/' + name, fs.readFileSync(path.join(root, name)))
@@ -63,8 +69,10 @@ async function stage(wasmPath, destination) {
     const exports = WebAssembly.Module.exports(new WebAssembly.Module(wasm)).filter(row => row.name.startsWith('terra_'))
     if (bytes > 800 * 1024 || wasm.length > 150 * 1024 || exports.length >= 25)
       throw Error('Web SDK exceeds its lightweight release limits')
+    const {pipeline, framebufferBytes} = lightweightProfile('desktop')
+    const desktopBudgetBytes = {cpu: pipeline.maximumCpuBytes, gpu: pipeline.maximumGpuBytes, framebuffer: framebufferBytes}
     write('web/manifest.json', JSON.stringify({schema: 'terra.web-release.v1', version, abi: VERSION,
-      protocol: WORKER_PROTOCOL, files: webHashes}, null, 2) + '\n')
+      protocol: WORKER_PROTOCOL, desktopBudgetBytes, files: webHashes}, null, 2) + '\n')
     write('miniprogram/wasm/terra_sdk.wasm', wasm)
     const bundle = await miniProgramBundle(root, mini)
     write('miniprogram/terra_modules.js', bundle.code)

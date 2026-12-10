@@ -67,7 +67,7 @@ bool sample_height_fragment(const core::grid_diamond& diamond,
                             const core::vector3d& point, double& height) {
   const auto n = heights.dimension;
   if (n == 0U || n > codec::maximum_cbdam_patch_dimension ||
-      heights.values.size() != (n + 1U) * (n + 2U) / 2U) return false;
+      heights.sample_count() != (n + 1U) * (n + 2U) / 2U) return false;
   core::vector2d uv;
   if (!height_fragment_coordinates(diamond, fragment, point, uv)) return false;
   const double u = uv[0], v = uv[1];
@@ -76,13 +76,13 @@ bool sample_height_fragment(const core::grid_diamond& diamond,
   auto y = static_cast<std::uint32_t>(std::floor(py));
   if (x + y >= n) { if (x) --x; else --y; }
   const double dx = px - x, dy = py - y;
-  const double b_height = heights.values[index(x + 1U, y, n)];
-  const double c_height = heights.values[index(x, y + 1U, n)];
+  const double b_height = heights.sample(index(x + 1U, y, n));
+  const double c_height = heights.sample(index(x, y + 1U, n));
   if (dx + dy <= 1.0 || x + y + 1U == n) {
-    height = (1.0 - dx - dy) * heights.values[index(x, y, n)] +
+    height = (1.0 - dx - dy) * heights.sample(index(x, y, n)) +
              dx * b_height + dy * c_height;
   } else {
-    height = (dx + dy - 1.0) * heights.values[index(x + 1U, y + 1U, n)] +
+    height = (dx + dy - 1.0) * heights.sample(index(x + 1U, y + 1U, n)) +
              (1.0 - dy) * b_height + (1.0 - dx) * c_height;
   }
   return true;

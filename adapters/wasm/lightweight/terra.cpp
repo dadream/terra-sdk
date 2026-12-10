@@ -30,6 +30,7 @@ terrain_model_config model_config(const terra_config& source) {
   if (!source.radius) value.bounds = {{{source.minimum_u, source.minimum_v}}, {{source.maximum_u, source.maximum_v}}};
   value.planar_level = source.planar_level;
   value.storage.maximum_nodes = source.maximum_nodes;
+  value.storage.compact_heights = true;
   value.storage.maximum_record_bytes = source.record_bytes; value.storage.maximum_height_bytes = source.height_bytes;
   return value;
 }
@@ -75,7 +76,8 @@ const uint32_t* terra_layout(void) {
   static const uint32_t sizes[] = {sizeof(terra_config), sizeof(terra_camera), sizeof(terra_camera_snapshot),
       sizeof(terra_budget), sizeof(terra_progress), sizeof(terra_request), sizeof(terra_record), sizeof(terra_batch),
       sizeof(terra_cut_progress), sizeof(terra_draw), sizeof(terra_buffers), sizeof(terra_shared_buffer),
-      sizeof(terra_eviction), sizeof(terra_stats), sizeof(terra_ground_sample), sizeof(terra_height_state)};
+      sizeof(terra_eviction), sizeof(terra_stats), sizeof(terra_ground_sample), sizeof(terra_height_state),
+      sizeof(terra_geometry)};
   return sizes;
 }
 terra_context* terra_create(const terra_config* config) {
@@ -228,7 +230,22 @@ uint32_t terra_height_step(terra_context* context, uint32_t id, const terra_reco
   if (pending.size() > capacity) return TERRA_INVALID;
   *output = {uint32_t(session.state()), sample.reasons, sample.available ? 1U : 0U, sample.level,
       sample.data_level, uint32_t(session.peak_bytes()), uint32_t(pending.size()), 0U,
-      sample.height_metres, sample.sample_spacing_metres};
+      sample.height_metres, sample.sample_spacing_metres, 0.0, {}};
+  // A coarse maximum cannot bound residuals not yet read. Publish the
+  // reconstructed source-surface envelope only for the completed terminal
+  // fragment, with every required input resolved (404 residuals are zero).
+  const auto& region = session.region();
+  if ((session.state() == height_session_state::ready || session.state() == height_session_state::limited) &&
+      sample.available && context->config.data_level_count &&
+      sample.level == context->config.data_level_count - 1U &&
+      !(sample.reasons & (height_request_failed | height_capacity | height_invalid)) &&
+      !region.heights.values.empty()) {
+    output->terminal = 1U;
+    output->terminal_maximum_metres = *std::max_element(region.heights.values.begin(), region.heights.values.end()) *
+        region.height_scale;
+    for (std::size_t i = 0; i < 3U; ++i)
+      std::copy(region.corners[i].begin(), region.corners[i].end(), output->terminal_corners[i]);
+  }
   for (std::size_t i = 0; i < pending.size(); ++i) {
     const auto& request = pending[i];
     requests[i] = {request.root ? 1U : 2U, request.level, request.id[0], request.id[1], request.id[2], 0.0f, 0U, 0U};

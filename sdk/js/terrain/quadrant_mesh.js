@@ -25,17 +25,36 @@ function clip(input, axis, greater) {
   return output
 }
 
+function containingHalf(a, b, c) {
+  if (a <= .5 && b <= .5 && c <= .5) return 0
+  if (a >= .5 && b >= .5 && c >= .5) return 1
+  return -1
+}
+
 // Clip only one triangle at a time. Persistent storage is typed and priced;
 // the small temporary polygon objects are bounded independently of cut size.
 function* walkQuadrants(uv, strip, firstIndex, indexCount, emit) {
   let triangles = 0, splitTriangles = 0
+  const ids = [0, 0, 0], polygon = [[0, 0, 1, 0, 0], [0, 0, 0, 1, 0], [0, 0, 0, 0, 1]]
+  const [p0, p1, p2] = polygon
   for (let offset = 2; offset < indexCount; ++offset) {
     if (offset % 64 === 0) yield // Includes degenerate input; it cannot bypass the work quantum.
-    const ids = [strip[firstIndex + offset - 2], strip[firstIndex + offset - 1], strip[firstIndex + offset]]
-    if (offset % 2) [ids[0], ids[1]] = [ids[1], ids[0]]
-    if (ids.some(id => id * 2 + 1 >= uv.length)) throw Error('Quadrant index outside vertex buffer')
+    const end = firstIndex + offset, odd = offset % 2
+    ids[0] = strip[end - 2 + odd]; ids[1] = strip[end - 1 - odd]; ids[2] = strip[end]
+    if (Math.max(ids[0], ids[1], ids[2]) >= uv.length / 2) throw Error('Quadrant index outside vertex buffer')
     if (ids[0] === ids[1] || ids[1] === ids[2] || ids[0] === ids[2]) continue
-    const polygon = ids.map((id, j) => [uv[id * 2], uv[id * 2 + 1], +(j === 0), +(j === 1), +(j === 2)])
+    ++triangles
+    for (let i = 0; i < 3; ++i) {
+      polygon[i][0] = uv[ids[i] * 2]
+      polygon[i][1] = uv[ids[i] * 2 + 1]
+    }
+    const x = containingHalf(p0[0], p1[0], p2[0]), y = containingHalf(p0[1], p1[1], p2[1])
+    if (x >= 0 && y >= 0) {
+      // Neighboring quadrants can share an edge or vertex, but no area.
+      const area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
+      if (area !== 0) emit(ids, p0, p1, p2, x + 2 * y, true)
+      continue
+    }
     let pieces = 0
     for (let cell = 0; cell < 4; ++cell) {
       const points = clip(clip(polygon, 0, Boolean(cell % 2)), 1, Boolean(cell >> 1))
@@ -47,7 +66,6 @@ function* walkQuadrants(uv, strip, firstIndex, indexCount, emit) {
       }
     }
     if (pieces > 1) ++splitTriangles
-    ++triangles
   }
   return {triangles, splitTriangles}
 }

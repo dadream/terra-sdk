@@ -2,9 +2,14 @@
 
 const {RequestQueue} = require('./request_queue')
 const {abortError} = require('../transport/hal_response')
-const {maximumEncodedRecordBytes, isMissingTerrainRecord} = require('../terrain/terrain_record')
+const {maximumEncodedRecordBytes, isMissingTerrainRecord, MAXIMUM_HEIGHT_RECORD_BATCH} = require('../terrain/terrain_record')
 
 function capacity(message) { return Object.assign(Error(message), {code: 'core_capacity', retryable: true}) }
+
+function ready(pipeline, entry) {
+  entry.state = 'ready'
+  if (!entry.deferAdvance) pipeline.coreQueue.add(entry)
+}
 
 // Numeric input continuation belongs to the same FramePipeline budget as
 // downloads, image decode and GPU preparation. The facade owns execution and
@@ -23,10 +28,10 @@ const coreMethods = {
       throw capacity('Numeric memory arena exceeds the supplied CPU budget')
     this.coreArenaBytes = memory.maximumBytes
   },
-  exchangeCore(request, records = [], priority = 0) {
+  exchangeCore(request, records = [], priority = 0, deferAdvance = false) {
     if (this.destroyed || !this.core) throw Error('Numeric pipeline is unavailable')
     if (!request || request.records && request.records.length || !Array.isArray(records) ||
-        records.length > 2 || !Number.isFinite(priority)) throw Error('Invalid funded numeric exchange')
+        records.length > (request.height ? MAXIMUM_HEIGHT_RECORD_BATCH : 2) || !Number.isFinite(priority)) throw Error('Invalid funded numeric exchange')
     if (records.length > this.maximumConcurrentRequests)
       throw capacity('Split this record batch to fit request concurrency')
     if (this.coreEntries.size >= this.maximumCoreJobs) throw capacity('Numeric input job capacity is full')
@@ -45,14 +50,18 @@ const coreMethods = {
     })
     const continuation = rows.reduce((sum, row) => sum + this.core.recordWorkspaceBytes(row.prepared.options.maxBytes), 0)
     if (!Number.isSafeInteger(continuation) || continuation < 0 ||
-        continuation + rows.reduce((sum, row) => sum + row.prepared.workspaceBytes, 0) > this.inputCapacity() - this.decoderBaseBytes)
+        !this.canReserveInputWorkspace(continuation + rows.reduce((sum, row) => sum + row.prepared.workspaceBytes, 0)))
       throw capacity('Terrain inputs and their continuation exceed the input budget')
     const entry = {request: {...request, camera: request.camera && {...request.camera}, budget: {...request.budget}}, rows,
       continuation, charge: 0, priority, serial: this.nextSerial(), queueIndex: -1, state: 'queued',
-      inputs: [], pending: 0, error: null, job: null, cancelled: false}
+      inputs: [], pending: 0, error: null, job: null, cancelled: false, deferAdvance}
     const promise = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject })
     this.coreEntries.add(entry); this.coreQueue.add(entry); ++this.coreLogicalDemand; this.wake()
-    return {promise, cancel: () => this.cancelCoreEntry(entry)}
+    return {promise, cancel: () => this.cancelCoreEntry(entry), advance: () => {
+      if (!entry.deferAdvance) return
+      entry.deferAdvance = false
+      if (entry.state === 'ready') { this.coreQueue.add(entry); this.wake() }
+    }}
   },
   coreCandidate() {
     const entry = this.coreQueue.peek()
@@ -74,13 +83,13 @@ const coreMethods = {
     entry.state = 'waitingInput'; entry.charge = entry.continuation; this.coreContinuationBytes += entry.charge; this.observeBytes()
     try {
       for (const row of entry.rows) {
-        const input = this.requestInput(row.prepared, true), owned = {handle: input.handle, lease: null, row}
+        const input = this.requestInput(row.prepared, true), owned = {handle: input.handle, input: input.entry, lease: null, row}
         entry.inputs.push(owned); ++entry.pending
         input.handle.promise.then(lease => { owned.lease = lease; this.coreInputReady(entry) }, error => this.coreInputReady(entry, error))
         // The admission above reserved every response and its continuation.
         if (input.entry.state === 'queued') this.start(input.entry)
       }
-      if (!entry.pending) { entry.state = 'ready'; this.coreQueue.add(entry) }
+      if (!entry.pending) ready(this, entry)
     } catch (error) {
       entry.error = error
       for (const owned of entry.inputs) owned.handle.cancel()
@@ -95,7 +104,7 @@ const coreMethods = {
     }
     if (!entry.pending) {
       if (entry.error || entry.cancelled || this.destroyed) this.finishCoreEntry(entry, entry.error || abortError())
-      else { entry.state = 'ready'; this.coreQueue.add(entry) }
+      else ready(this, entry)
     }
     this.wake(); this.finishDestroy()
   },
@@ -132,8 +141,22 @@ const coreMethods = {
     if (entry.cancelled && !error) error = abortError()
     if (error && value && value.capture) value.capture.release()
     this.coreQueue.remove(entry)
-    for (const owned of entry.inputs) {
-      if (owned.lease) owned.lease.release({cache: false})
+    for (let i = 0; i < entry.inputs.length; ++i) {
+      const owned = entry.inputs[i], lease = owned.lease
+      if (lease) {
+        // The display and independent height session address the same exact
+        // terrain records. Do not let a display consumer or an obsolete
+        // query invalidate another consumer's verified receipt. A local
+        // patch_not_found is also an input (zero residual), not a transport
+        // error. All receipts remain in the existing, evictable byte LRU.
+        if (!error && (entry.request.height || value?.statuses?.[i] === 0) &&
+            (lease.status === 200 || owned.row.record.kind === 2 &&
+             lease.status === 404 && isMissingTerrainRecord(lease.data))) {
+          owned.input.terrainReceipt = true
+          owned.input.cacheable = true
+        }
+        lease.release({cache: !!owned.input.terrainReceipt})
+      }
       owned.handle.cancel()
     }
     this.coreContinuationBytes -= entry.charge; --this.coreLogicalDemand

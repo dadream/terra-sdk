@@ -2,9 +2,10 @@ const fs = require('fs')
 const path = require('path')
 const terser = require('terser')
 
-async function minifyModule(source, name) {
+async function minifyModule(source, name, {globalDefinitions = {}, compress = true} = {}) {
   const result = await terser.minify(source, {
-    compress: {passes: 2, toplevel: true, unsafe: false}, mangle: {toplevel: true},
+    compress: compress ? {passes: 2, toplevel: true, unsafe: false, global_defs: globalDefinitions} : false,
+    mangle: {toplevel: true},
     keep_fnames: false, keep_classnames: /^TerraViewer(?:Error)?$/, ecma: 2018,
     output: { comments: /^!|@preserve|@license|@cc_on/ }
   })

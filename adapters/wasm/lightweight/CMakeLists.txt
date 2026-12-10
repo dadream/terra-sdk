@@ -4,7 +4,7 @@ if(NOT EMSCRIPTEN)
     message(FATAL_ERROR "The lightweight migration target requires Emscripten")
 endif()
 get_filename_component(TERRA_SDK_SOURCE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-add_executable(terra_batch terra.cpp)
+add_executable(terra_batch terra.cpp surface_geometry.cpp)
 set(_sources
     core/coordinate_transform core/grid core/wmts core/payload_budget core/digest
     imagery/model codec/cbdam_height codec/cbdam_hierarchy
@@ -25,16 +25,17 @@ set_source_files_properties(
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/codec/cbdam_hierarchy.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/sdk/src/frame/surface_mesh.cpp"
     PROPERTIES COMPILE_OPTIONS "-O2")
+set_source_files_properties(surface_geometry.cpp PROPERTIES COMPILE_OPTIONS "-O2;-ffp-contract=off")
 target_link_options(terra_batch PRIVATE -Oz -flto --no-entry
     "-sSTANDALONE_WASM=1" "-sFILESYSTEM=0" "-sALLOW_MEMORY_GROWTH=1" "-sABORTING_MALLOC=0" "-sIMPORTED_MEMORY=1"
     "-sINITIAL_MEMORY=16777216" "-sMAXIMUM_MEMORY=268435456" "-sERROR_ON_UNDEFINED_SYMBOLS=1"
     "--js-library=${TERRA_SDK_SOURCE_ROOT}/adapters/wasm/clock.js"
-    "-sEXPORTED_FUNCTIONS=_terra_abi_version,_terra_layout,_terra_create,_terra_destroy,_terra_set_camera,_terra_get_camera_snapshot,_terra_step,_terra_get_pending_requests,_terra_submit_records,_terra_begin_cut,_terra_capture_cut,_terra_read_draws,_terra_sample_surface,_terra_query_height,_terra_height_begin,_terra_height_step,_terra_height_end,_terra_get_shared_buffer,_terra_release_cut,_terra_evict,_terra_get_stats,_terra_alloc,_terra_free")
+    "-sEXPORTED_FUNCTIONS=_terra_abi_version,_terra_layout,_terra_create,_terra_destroy,_terra_set_camera,_terra_get_camera_snapshot,_terra_step,_terra_get_pending_requests,_terra_submit_records,_terra_begin_cut,_terra_capture_cut,_terra_read_draws,_terra_sample_surface,_terra_prepare_geometry,_terra_query_height,_terra_height_begin,_terra_height_step,_terra_height_end,_terra_get_shared_buffer,_terra_release_cut,_terra_evict,_terra_get_stats,_terra_alloc,_terra_free")
 set_target_properties(terra_batch PROPERTIES CXX_EXTENSIONS OFF SUFFIX ".wasm")
 
 # The identical Native ABI contract also executes on Wasm32. Its filesystem,
 # allocation observer and SHA oracle are test-only and do not enter terra_batch.
-add_executable(terra_batch_contract terra.cpp ${_core_sources}
+add_executable(terra_batch_contract terra.cpp surface_geometry.cpp ${_core_sources}
     "${TERRA_SDK_SOURCE_ROOT}/tests/sdk/terra_batch_api.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/tests/sdk/observed_allocations.cpp")
 target_include_directories(terra_batch_contract PRIVATE "${TERRA_SDK_SOURCE_ROOT}/sdk/include")

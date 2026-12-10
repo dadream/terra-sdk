@@ -1,19 +1,26 @@
 // Immediate camera presentation mirrors sdk/src/frame/camera.cpp. The Worker
 // remains the owner of the terrain cut; camera changes need no terrain round trip.
 function identity() {
-  return new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+  const matrix = new Float64Array(16)
+  matrix[0] = matrix[5] = matrix[10] = matrix[15] = 1
+  return matrix
 }
 
-function multiply(a, b) {
-  const result = new Float64Array(16)
-  for (let row = 0; row < 4; ++row) {
+// Every left operand is an unpublished camera matrix. Read its full row
+// before overwriting it, and keep the original floating point addition order.
+function multiplyOwned(a, b) {
+  for (let offset = 0; offset < 16; offset += 4) {
+    const x = a[offset], y = a[offset + 1], z = a[offset + 2], w = a[offset + 3]
     for (let column = 0; column < 4; ++column) {
-      for (let inner = 0; inner < 4; ++inner) {
-        result[row * 4 + column] += a[row * 4 + inner] * b[inner * 4 + column]
-      }
+      let sum = 0
+      sum += x * b[column]
+      sum += y * b[4 + column]
+      sum += z * b[8 + column]
+      sum += w * b[12 + column]
+      a[offset + column] = sum
     }
   }
-  return result
+  return a
 }
 
 function translation(x, y, z) {
@@ -47,10 +54,10 @@ function cameraSnapshot(manifest, camera, viewport) {
       cl, 0, -sl, 0, -sl * sp, cp, -cl * sp, 0,
       sl * cp, sp, cl * cp, 0, 0, 0, 0, 1
     ])
-    view = multiply(multiply(multiply(translation(0, 0, -distance), tilt),
-      translation(0, 0, -(radius + height))), multiply(yaw, alignment))
+    view = multiplyOwned(multiplyOwned(multiplyOwned(translation(0, 0, -distance), tilt),
+      translation(0, 0, -(radius + height))), multiplyOwned(yaw, alignment))
   } else {
-    view = multiply(multiply(multiply(translation(0, 0, -distance), tilt), yaw),
+    view = multiplyOwned(multiplyOwned(multiplyOwned(translation(0, 0, -distance), tilt), yaw),
       translation(-camera.x, -camera.y, -height))
   }
   const position = [0, 1, 2].map(column => -(view[column] * view[3] +
@@ -75,7 +82,7 @@ function cameraSnapshot(manifest, camera, viewport) {
     0, 0, -(far + near) / (far - near), -2 * far * near / (far - near),
     0, 0, -1, 0
   ])
-  return { cameraPosition: position, projectionView: multiply(projection, view),
+  return { cameraPosition: position, projectionView: multiplyOwned(projection, view),
     viewMatrix: view, nearPlane: near, farPlane: far, distance, tiltRadians: camera.tiltRadians }
 }
 

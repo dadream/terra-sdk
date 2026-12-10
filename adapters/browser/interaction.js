@@ -50,13 +50,15 @@ function bindInteraction(viewer, canvas, options = {}) {
   listen('pointercancel', cancel)
   listen('lostpointercapture', event => { if (pointers.has(event.pointerId)) cancel() })
   listen('contextmenu', event => event.preventDefault())
+  const passiveWheel = options.wheelDefault === 'allow'
   listen('wheel', event => {
-    event.preventDefault()
+    if (passiveWheel && (event.ctrlKey || event.metaKey)) return
+    if (!passiveWheel) event.preventDefault()
     if (viewer.camera.getView().schema === 'terra.eye-view.v1') return
     start()
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.getBoundingClientRect().height : 1
     viewer.interaction.wheel({deltaPixels: event.deltaY * unit, anchor: point(event), timeMs: time(event)})
-  }, {passive: false})
+  }, {passive: passiveWheel})
   return {destroy() {
     if (closed) return
     closed = true

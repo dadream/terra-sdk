@@ -1,5 +1,7 @@
 'use strict'
 
+const desktopWeb = typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB
+
 const MiB = 1048576
 const presets = Object.freeze({
   mini: {dpr: 1.75, sse: 1.8, wasm: 36, input: 8, cpu: 48, geometry: 12, textures: 36, tiles: 96, records: 5, heights: 15},
@@ -16,21 +18,40 @@ function cap(options, key, fallback) {
 function lightweightProfile(name, options = {}) {
   if (!Object.prototype.hasOwnProperty.call(presets, name)) throw Error('Unknown terrain quality profile')
   const value = presets[name]
+  const browserDesktop = desktopWeb && name === 'desktop'
   const framebufferBytes = (name === 'mini' ? 6 : name === 'mobile' ? 12 : 32) * MiB
-  const defaultTotal = (value.cpu + value.geometry + value.textures) * MiB
+  const baselineTotal = (value.cpu + value.geometry + value.textures) * MiB
+  // Large-viewport oblique interaction measured a 266 MiB union of root,
+  // displayed and replacement surfaces (123 MiB geometry, 161 MiB imagery).
+  // Reserve handoff headroom without reducing the precision or native caches.
+  // Actual Tianditu admission prices six 256px producers at 19 MiB
+  // before other input work. Fund 24 MiB input and its CPU owners without
+  // taking credit from the measured 320 MiB GPU handoff.
+  const formerDesktopTotal = (value.cpu + 320) * MiB + framebufferBytes
+  const desktopSurfaceTotal = formerDesktopTotal + 24 * MiB
+  // The visible-demand measurement also needs three 4-byte/pixel buffers.
+  // Reserve that bounded scratch separately from cuts and idle cache, so an
+  // oblique view need not retire hundreds of geometry buffers before measuring.
+  const defaultTotal = browserDesktop ? desktopSurfaceTotal + framebufferBytes : baselineTotal
   const total = cap(options, 'maximumResourceBytes', defaultTotal)
-  const cpu = Math.floor(value.cpu * MiB * total / defaultTotal)
+  const feedbackGpu = browserDesktop ? Math.max(0,total-desktopSurfaceTotal) : 0
+  const extraCpu = browserDesktop ? Math.max(0,total-formerDesktopTotal-feedbackGpu) : 0
+  const cpu = Math.floor(value.cpu * MiB * Math.min(total, baselineTotal) / baselineTotal) + extraCpu
   const gpu = total - cpu - framebufferBytes
-  const input = Math.min(value.input * MiB, Math.floor(cpu / 6))
+  const surfaceGpu = gpu - feedbackGpu
+  const input = Math.min(value.input * MiB + Math.floor(extraCpu / 3), Math.floor(cpu / 6))
   const wasm = Math.min(value.wasm * MiB, Math.floor((cpu - input) / 65536) * 65536)
   if (wasm < 16 * MiB || gpu <= 0) throw Error('Resource budget cannot hold the initial terrain instance and framebuffer')
-  const geometry = cap(options, 'maximumTerrainMeshBytes', Math.min(value.geometry * MiB, gpu))
-  const textures = cap(options, 'maximumImageryBytes', Math.min(value.textures * MiB, gpu))
+  const geometryLimit = browserDesktop ? 160 : value.geometry
+  const geometry = cap(options, 'maximumTerrainMeshBytes', Math.min(geometryLimit * MiB, surfaceGpu))
+  const textures = cap(options, 'maximumImageryBytes', Math.min((browserDesktop ? 192 : value.textures) * MiB, surfaceGpu))
   return {name, framebufferBytes, dpr: value.dpr, sse: value.sse,
     core: {maximumMemoryBytes: wasm, recordBytes: Math.min(geometry, value.records * MiB, Math.floor(wasm / 5)),
       heightBytes: Math.min(geometry * 2, value.heights * MiB, Math.floor(wasm / 2)), maximumNodes: 8192},
-    pipeline: {preferVisible: name === 'desktop', retainGeometry: name === 'desktop', retainTextures: name === 'desktop', maximumCpuBytes: cpu, maximumInputBytes: input, maximumGpuBytes: gpu, maximumGeometryBytes: geometry,
-      maximumTextureBytes: textures, maximumTiles: value.tiles, maximumCpuAssets: 256,
+    pipeline: {preferVisible: name === 'desktop', retainGeometry: name === 'desktop', retainTextures: name === 'desktop', maximumCpuBytes: cpu, maximumInputBytes: input, maximumGpuBytes: gpu, maximumSurfaceGpuBytes: surfaceGpu, maximumGeometryBytes: geometry,
+      maximumTextureBytes: textures, maximumTiles: browserDesktop ? 512 : value.tiles, maximumCpuAssets: 256,
+      maximumUploadBatch: name === 'desktop' ? 16 : 4,
+      ...(desktopWeb && name === 'desktop' ? {maximumSurfacePreparations: 16} : {}),
       maximumConcurrentRequests: cap(options, 'maximumTextureRequests', name === 'mini' ? 4 : 6), mipmaps: name === 'desktop'}}
 }
 module.exports = {lightweightProfile}

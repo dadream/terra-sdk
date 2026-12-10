@@ -7,10 +7,10 @@ const wrap = x => ((x + 180) % 360 + 360) % 360 - 180
 
 class GroundGrid {
   constructor(scene) { this.scene = scene; this.work = null; this.pending = null; this.grid = null; this.serial = 0 }
-  cancel() { ++this.serial; if (this.work) this.work.cancel(); this.grid = null }
+  cancel(clear = true) { ++this.serial; if (this.work) this.work.cancel(); if (clear) this.grid = null }
   update(camera) {
-    this.cancel()
-    if (!this.scene.manifest.radius || camera.range > 50000 || this.scene.closed) return
+    this.cancel(false)
+    if (!this.scene.manifest.radius || camera.range > 50000 || this.scene.closed) { this.grid = null; return }
     const serial = this.serial, work = this.work = new TerrainWork(), scene = this.scene
     const cut = scene.pipeline.displayedCut
     if (!cut) return

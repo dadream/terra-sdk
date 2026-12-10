@@ -38,25 +38,43 @@ class ImageryAdapter {
     return ids && level < ids.length ? ids[level] : level + this.source.matrix_level_offset
   }
 
-  samplingTile(node) {
+  samplingLevel(node) {
     invariant(node && Number.isInteger(node.level) && node.level >= 0 && node.level <= 27,
       'Invalid internal texture node')
     const scale = Math.pow(2, node.level)
     invariant(Number.isInteger(node.column) && Number.isInteger(node.row) && node.column >= 0 && node.column < (this.global ? 4 : 1) * scale &&
       node.row >= 0 && node.row < (this.global ? 2 : 1) * scale, 'Texture node is outside the model')
-    const level = node.level + this.levelOffset
+    return node.level + this.levelOffset
+  }
+
+  samplingTile(node) {
+    const level = this.samplingLevel(node)
     return {level, matrix: level + this.source.matrix_level_offset, row: node.row, column: node.column}
   }
 
-  bind(node, sourceLevel) {
-    const sampling = this.samplingTile(node)
-    const level = sourceLevel === undefined ? Math.min(sampling.level, this.source.maximum_level) : sourceLevel
-    invariant(Number.isInteger(level) && level >= 0 && level <= sampling.level &&
+  bind(node, sourceLevel, output) {
+    const samplingLevel = this.samplingLevel(node)
+    const level = sourceLevel === undefined ? Math.min(samplingLevel, this.source.maximum_level) : sourceLevel
+    invariant(Number.isInteger(level) && level >= 0 && level <= samplingLevel &&
       level <= this.source.maximum_level, 'Invalid imagery binding level')
-    const scale = Math.pow(2, sampling.level - level)
-    const row = Math.floor(sampling.row / scale), column = Math.floor(sampling.column / scale)
+    const scale = Math.pow(2, samplingLevel - level)
+    const row = Math.floor(node.row / scale), column = Math.floor(node.column / scale)
+    if (output) {
+      const {resource, uvOffset} = output
+      resource.level = level
+      resource.matrix = level + this.source.matrix_level_offset
+      resource.row = row
+      resource.column = column
+      uvOffset[0] = (node.column % scale) / scale
+      uvOffset[1] = (node.row % scale) / scale
+      output.node = node
+      output.uvScale = 1 / scale
+      output.sourceId = this.source.id
+      output.effectivePixels = this.source.tile_size / scale
+      return output
+    }
     return {node, resource: {level, matrix: level + this.source.matrix_level_offset, row, column},
-      uvScale: 1 / scale, uvOffset: [(sampling.column % scale) / scale, (sampling.row % scale) / scale],
+      uvScale: 1 / scale, uvOffset: [(node.column % scale) / scale, (node.row % scale) / scale],
       sourceId: this.source.id, effectivePixels: this.source.tile_size / scale}
   }
 

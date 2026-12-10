@@ -2,6 +2,9 @@ const {clamp, finiteNumber, invariant} = require('../core/viewer_common')
 
 const DEGREES_TO_RADIANS = Math.PI / 180
 const RADIANS_TO_DEGREES = 180 / Math.PI
+const ARC_PREPARATION_MS = 180
+const ARC_REVISIT_PREPARATION_MS = 240
+const ARC_IMAGERY_PREPARATION_MS = 600
 
 function wrapDegrees(value) {
   let result = value % 360
@@ -174,6 +177,7 @@ class TerraCameraMotionController {
     this.requestFrame = value.requestFrame
     this.cancelFrame = value.cancelFrame
     this.now = value.now
+    this.waitForFlightSurface = value.waitForFlightSurface
     this.onState = typeof value.onState === 'function' ? value.onState : null
     this.motion = null
     this.frameId = null
@@ -199,11 +203,11 @@ class TerraCameraMotionController {
       paused: Boolean(paused),
       reason: reason || ''
     })
-    if (this.onState) this.onState(this.state())
+    if (this.onState) this.onState(this.state(), this.motion && this.motion.landing)
   }
 
   schedule() {
-    if (!this.motion || this.frameId !== null || this.motion.paused) return
+    if (!this.motion || this.frameId !== null || this.motion.paused || this.motion.startedAt === null) return
     this.frameId = this.requestFrame(() => {
       this.frameId = null
       this.tick()
@@ -211,7 +215,7 @@ class TerraCameraMotionController {
   }
 
   tick() {
-    if (!this.motion || this.motion.paused) return
+    if (!this.motion || this.motion.paused || this.motion.startedAt === null) return
     const motion = this.motion
     const current = this.now()
     const elapsed = Math.max(0, current - motion.startedAt)
@@ -234,21 +238,66 @@ class TerraCameraMotionController {
     this.schedule()
   }
 
-  start(mode, step, detail) {
+  start(mode, step, detail, landing) {
     invariant(!this.destroyed,
       'Camera motion controller is destroyed')
     this.stop('replaced')
-    const startedAt = this.now()
-    this.motion = {
+    if (this.destroyed || this.motion) return
+    const requestedAt = this.now()
+    const motion = this.motion = {
       mode,
       step,
-      startedAt,
-      previousAt: startedAt,
+      startedAt: null,
+      previousAt: null,
       paused: false,
       pausedAt: null,
-      detail: detail || {}
+      detail: detail || {},
+      landing
     }
-    this.publish(mode, 0, false, 'started', detail)
+    if (mode === 'flying' && this.waitForFlightSurface) {
+      const previousState = this.lastState
+      try {
+        motion.cancelSurfaceWait = this.waitForFlightSurface(rootPresentedAtMs => {
+          if (this.motion !== motion) return
+          motion.cancelSurfaceWait = null
+          if (rootPresentedAtMs === null) { this.stop('surface_failed'); return }
+          motion.detail = {...motion.detail, rootPresentedAtMs, requestToRootMs: rootPresentedAtMs - requestedAt}
+          if (!motion.paused) this.beginDeferredMotion(motion, rootPresentedAtMs, 'started')
+        })
+        if (motion.cancelSurfaceWait) {
+          this.publish(mode, 0, false, 'waiting_for_surface', {...motion.detail, waitingForSurface:true})
+          return
+        }
+      } catch (error) {
+        // A rejected request must release its own wait without stopping
+        // a replacement accepted by a reentrant application callback.
+        if (this.motion === motion) {
+          this.motion = null
+          if (motion.cancelSurfaceWait) motion.cancelSurfaceWait()
+          if (this.frameId !== null) this.cancelFrame(this.frameId)
+          this.frameId = null
+          this.lastState = previousState
+        }
+        throw error
+      }
+    }
+    this.beginMotion(motion, requestedAt, 'started')
+  }
+
+  beginDeferredMotion(motion, startedAt, reason) {
+    try { this.beginMotion(motion, startedAt, reason) }
+    catch (error) {
+      if (this.motion === motion) {
+        try { this.stop('start_failed') }
+        catch { /* Preserve the original start error if the stop listener also throws. */ }
+      }
+      throw error
+    }
+  }
+
+  beginMotion(motion, startedAt, reason) {
+    motion.startedAt = motion.previousAt = startedAt
+    this.publish(motion.mode, 0, false, reason, motion.detail)
     this.schedule()
   }
 
@@ -325,6 +374,18 @@ class TerraCameraMotionController {
       return
     }
 
+    const prepareArc = path === 'arc' && duration >= 1000
+    const landing = (typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB) &&
+      (prepareArc || path === 'direct' && duration >= 4000 && startHeight === targetRange && Math.abs(start.tiltDegrees - targetTilt) < 1e-10 &&
+      coordinate.every((value, index) => Math.abs(value - startCoordinate[index]) < 1e-10) &&
+      Math.abs(headingDelta) > 45) ? {
+        progress: prepareArc ? 1 - ARC_PREPARATION_MS / duration : Math.max(.25, 1 - 6000 / duration),
+        revisitProgress: prepareArc ? 1 - ARC_REVISIT_PREPARATION_MS / duration : undefined,
+        imageryProgress: prepareArc ? 1 - ARC_IMAGERY_PREPARATION_MS / duration : undefined,
+        prepareArc,
+        view: {...start, target: {longitudeDegrees: coordinate[0], latitudeDegrees: coordinate[1], heightMeters: coordinate[2]},
+          headingDegrees: targetHeading, rangeMeters: targetRange, tiltDegrees: targetTilt}
+      } : null
     this.start('flying', (elapsed) => {
       const linear = clamp(elapsed / duration, 0, 1)
       let target
@@ -383,7 +444,7 @@ class TerraCameraMotionController {
         complete: linear >= 1,
         detail: { phase }
       }
-    }, detail)
+    }, detail, landing)
   }
 
   startOrbit(value, options) {
@@ -480,6 +541,10 @@ class TerraCameraMotionController {
     }
     this.motion.paused = false
     this.motion.pausedAt = null
+    if (this.motion.startedAt === null && !this.motion.cancelSurfaceWait) {
+      this.beginDeferredMotion(this.motion, current, 'resumed')
+      return true
+    }
     this.publish(this.motion.mode, this.lastState.progress, false, 'resumed',
       this.lastState)
     this.schedule()
@@ -495,16 +560,17 @@ class TerraCameraMotionController {
     }
     if (this.frameId !== null) this.cancelFrame(this.frameId)
     this.frameId = null
-    const progress = this.lastState.progress
+    const progress = this.lastState.progress, {cancelSurfaceWait} = this.motion
     this.motion = null
+    if (cancelSurfaceWait) cancelSurfaceWait()
     this.publish('idle', progress, false, reason || 'stopped')
     return true
   }
 
   destroy() {
     if (this.destroyed) return
-    this.stop('destroyed')
     this.destroyed = true
+    this.stop('destroyed')
   }
 }
 

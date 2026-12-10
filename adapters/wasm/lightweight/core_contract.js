@@ -2,9 +2,29 @@
 
 const {metricBytes} = require('../../../sdk/js/terrain/imagery_error')
 
-const {maximumEncodedRecordBytes} = require('../../../sdk/js/terrain/terrain_record')
+const {maximumEncodedRecordBytes, MAXIMUM_HEIGHT_RECORD_BATCH} = require('../../../sdk/js/terrain/terrain_record')
+const {MAXIMUM_REQUEST_PAGES} = require('./request_pages')
 
-const WORKER_PROTOCOL = 3, MAXIMUM_BATCH = 4
+const WORKER_PROTOCOL = 8, MAXIMUM_BATCH = 4
+const regularLayoutBudget = 1024 * 1024
+const positionFields = ['sources', 'weights', 'uv']
+const shadedFields = [...positionFields, 'indices', 'cells']
+
+function standardLayoutBytes(dimension, pattern, layout) {
+  if (dimension !== 64 || !Number.isInteger(pattern) || pattern < 0 || pattern > 7 ||
+      !layout || Object.keys(layout).length !== shadedFields.length) return 0
+  const shapes = pattern < 4 ? [13266, 53064, 17688, 24576, 4422] : [13836, 55344, 18448, 24960, 4612]
+  const types = [Uint16Array, Float64Array, Float32Array, Uint16Array, Uint8Array]
+  let bytes = 0
+  for (let i = 0; i < shadedFields.length; ++i) {
+    const view = layout[shadedFields[i]]
+    if (!(view instanceof types[i]) || !(view.buffer instanceof ArrayBuffer) ||
+        view.byteOffset !== 0 || view.byteLength !== shapes[i] || view.buffer.byteLength !== shapes[i] ||
+        view.buffer.resizable) return 0
+    bytes += view.byteLength
+  }
+  return bytes
+}
 
 function limit(value, maximum, name) {
   if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw Error('Invalid ' + name)
@@ -13,7 +33,7 @@ function limit(value, maximum, name) {
 function capacity(message) { return Object.assign(Error(message), {code: 'core_capacity', retryable: true}) }
 function exchangeRequest(request, dimension) {
   if (!request || !Number.isFinite(request.threshold) || request.threshold <= 0 ||
-      request.records && (!Array.isArray(request.records) || request.records.length > 2)) throw Error('Invalid numeric exchange')
+      request.records && (!Array.isArray(request.records) || request.records.length > (request.height ? MAXIMUM_HEIGHT_RECORD_BATCH : 2))) throw Error('Invalid numeric exchange')
   const records = (request.records || []).map(row => {
     if (!row || !Array.isArray(row.id) || row.id.length !== 3 ||
         row.id.some(value => !Number.isInteger(value) || value < -2147483648 || value > 2147483647))
@@ -24,7 +44,7 @@ function exchangeRequest(request, dimension) {
       descendantTermination: !!row.descendantTermination,
       data: row.data && new Uint8Array(row.data.buffer, row.data.byteOffset, row.data.byteLength)}
   })
-  const requestBatches = limit(request.requestBatches === undefined ? 1 : request.requestBatches, 8, 'request batch count')
+  const requestBatches = limit(request.requestBatches === undefined ? 1 : request.requestBatches, MAXIMUM_REQUEST_PAGES, 'request batch count')
   const evictions = request.evictions || []
   if (!Array.isArray(evictions) || evictions.length > 128 || evictions.some(row => !row ||
       !Number.isInteger(row.level) || row.level < 0 || row.level > 40 ||
@@ -33,14 +53,16 @@ function exchangeRequest(request, dimension) {
   if (request.advance === false && (request.camera || records.length || evictions.length)) throw Error('New camera/input requires a numeric advance')
   const height = request.height
   if (height && (!['begin', 'step', 'end'].includes(height.action) || !Number.isInteger(height.id) ||
-      height.id <= 0 || height.id > 0xffffffff || records.length > 1 || height.action !== 'step' && records.length ||
+      height.id <= 0 || height.id > 0xffffffff || height.action !== 'step' && records.length ||
       height.action === 'begin' && (![height.u, height.v, height.sampleSpacingMeters].every(Number.isFinite) ||
         height.sampleSpacingMeters <= 0 || !Number.isInteger(height.maximumLevel) || height.maximumLevel < 0 ||
         height.maximumLevel > 39 || !Number.isSafeInteger(height.maximumBytes) || height.maximumBytes <= 0 ||
         height.maximumBytes > 32 * 1048576))) throw Error('Invalid independent height request')
   return {threshold: request.threshold, records, height: height && {...height}, camera: request.camera && {...request.camera},
     evictions: evictions.map(row => ({level: row.level, id: row.id.slice(), node: !!row.node, kind: row.node ? 0 : row.kind})),
-    budget: {...request.budget}, requestBatches, discover: request.discover !== false, advance: request.advance !== false, capture: !!request.capture}
+    budget: {...request.budget}, requestBatches, advanceToSnapshot: request.advanceToSnapshot === true,
+    combineResidentCheckpoints: request.combineResidentCheckpoints === true,
+    discover: request.discover !== false, advance: request.advance !== false, capture: !!request.capture}
 }
 function geometryQuote(dimension, layout, worker = false, shading = null) {
   const vertices = layout && layout.uv && layout.uv.length / 2
@@ -51,6 +73,18 @@ function geometryQuote(dimension, layout, worker = false, shading = null) {
   // Output + driver envelope, sampled source, and one bounded ABI sample.
   // Worker additionally reserves a full source while ownership is in transit.
   return {bytes, workspaceBytes: bytes * 2 + sourceVertices * ((worker ? 24 : 12) + (shading ? 3 : 0)) + (shading ? metricBytes : 0) + 256 * 20, sourceVertices}
+}
+function releaseGeometryData() {
+  const buffer = this.data.buffer
+  if (buffer.byteLength) buffer.transfer(0)
+}
+function ownedGeometryPayload(payload) {
+  const {data} = payload, buffer = data.buffer
+  // The uploader invokes release after the physical receipt. Return the
+  // owned backing store promptly instead of retaining it until a GC.
+  if (typeof buffer.transfer === 'function' && data.byteOffset === 0 && data.byteLength === buffer.byteLength)
+    Object.defineProperty(payload, 'release', {value:releaseGeometryData})
+  return payload
 }
 function sharedSelection(patterns, maximumBytes) {
   if (!Array.isArray(patterns) || !patterns.length || patterns.length > 9 || new Set(patterns).size !== patterns.length ||
@@ -71,5 +105,5 @@ function fromWireError(value) {
     operation: value.operation, wasmMemoryBytes: value.wasmMemoryBytes})
 }
 
-module.exports = {WORKER_PROTOCOL, MAXIMUM_BATCH, limit, capacity, exchangeRequest, geometryQuote,
-  sharedSelection, uvQuote, wireError, fromWireError}
+module.exports = {WORKER_PROTOCOL, MAXIMUM_BATCH, limit, capacity, exchangeRequest, geometryQuote, ownedGeometryPayload,
+  sharedSelection, uvQuote, wireError, fromWireError, regularLayoutBudget, standardLayoutBytes, positionFields, shadedFields}
