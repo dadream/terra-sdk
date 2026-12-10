@@ -10,8 +10,12 @@ function imageLimits(options) {
   for (const key of ['expectedWidth', 'expectedHeight'])
     if (options[key] !== undefined && (!Number.isInteger(options[key]) || options[key] < 1 || options[key] > options.maximumDimension))
       throw Error('Invalid expected image dimensions')
+  if (options.maximumComponentBits !== undefined &&
+      (!Number.isInteger(options.maximumComponentBits) || options.maximumComponentBits < 1 || options.maximumComponentBits > 16))
+    throw Error('Invalid maximum image component bits')
   return Object.freeze({maximumBytes: options.maximumBytes, maximumDimension: options.maximumDimension,
-    maximumPixels: options.maximumPixels, expectedWidth: options.expectedWidth, expectedHeight: options.expectedHeight})
+    maximumPixels: options.maximumPixels, expectedWidth: options.expectedWidth, expectedHeight: options.expectedHeight,
+    maximumComponentBits: options.maximumComponentBits})
 }
 function imageQuote(encodedBytes, pixels, componentBits, mini) {
   // Reserve RGBA16 for 16-bit sources, RGBA8 otherwise. Decoder internals and
@@ -36,7 +40,7 @@ function maximumImageQuote(options, mini = false) {
   const value = imageLimits(options)
   const pixels = Math.min(value.maximumPixels,
     (value.expectedWidth || value.maximumDimension) * (value.expectedHeight || value.maximumDimension))
-  return imageQuote(value.maximumBytes, pixels, 16, mini)
+  return imageQuote(value.maximumBytes, pixels, value.maximumComponentBits === undefined ? 16 : value.maximumComponentBits, mini)
 }
 function checkDecodedShape(image, width, height) {
   if (!image || image.width !== width || image.height !== height)

@@ -24,6 +24,7 @@ function label(value, maximum, name) {
 class FramePipeline {
   constructor(options) {
     const {tasks, transport, maximumConcurrentRequests = 6, maximumInputBytes = 8 * 1024 * 1024,
+      maximumResidentInputBytes = 0,
       maximumCpuBytes = 64 * 1024 * 1024, maximumEntries = 4096, maximumDemands = 8192, maximumSources = 16,
       imageDecoder = null, maximumConcurrentDecodes = 2, maximumImageEntries = 256} = options
     for (const method of ['runBackground', 'destroy'])
@@ -32,6 +33,10 @@ class FramePipeline {
     this.tasks = tasks; this.transport = transport
     this.maximumConcurrentRequests = positive(maximumConcurrentRequests, 256, 'request concurrency')
     this.maximumInputBytes = positive(maximumInputBytes, Number.MAX_SAFE_INTEGER, 'input byte budget')
+    if (!Number.isSafeInteger(maximumResidentInputBytes) || maximumResidentInputBytes < 0 ||
+        maximumResidentInputBytes >= this.maximumInputBytes)
+      throw Error('Invalid resident input byte budget')
+    this.maximumResidentInputBytes = maximumResidentInputBytes
     this.maximumCpuBytes = positive(maximumCpuBytes, Number.MAX_SAFE_INTEGER, 'CPU byte budget')
     this.maximumEntries = positive(maximumEntries, 65536, 'entry limit')
     this.maximumDemands = positive(maximumDemands, 65536, 'demand limit')
@@ -53,7 +58,7 @@ class FramePipeline {
     this.serial = 0; this.pump = null; this.lruHead = null; this.lruTail = null
     this.recentPrepared = null
     this.logicalDemand = 0; this.physicalInFlight = 0; this.nonAbortableInFlight = 0
-    this.physicalBytes = 0; this.residentBytes = 0; this.destroyed = false; this.tasksDrained = false
+    this.physicalBytes = 0; this.residentBytes = 0; this.lruBytes = 0; this.destroyed = false; this.tasksDrained = false
     this.admissionLimited = false; this.failure = null; this.drainSettled = false; this.decoderDestroyed = !imageDecoder
     this.metrics = {started: 0, completed: 0, cacheHits: 0, evicted: 0, abandonedReused: 0,
       renewedAfterAbort: 0, abortFailures: 0, peakPhysicalInFlight: 0, peakInputBytes: this.decoderBaseBytes, peakEntries: 0,
@@ -194,7 +199,7 @@ class FramePipeline {
     else if (entry.state === 'physical') this.abort(entry)
     else if (entry.state === 'ready') {
       if (entry.cacheable && entry.owner.active && !this.destroyed) this.addLru(entry)
-      else this.forget(entry)
+      else this.forget(entry, false)
     }
     this.wake()
   }
@@ -210,12 +215,14 @@ class FramePipeline {
     entry.lru = true; entry.previous = this.lruTail
     if (this.lruTail) this.lruTail.next = entry; else this.lruHead = entry
     this.lruTail = entry
+    if (entry.response) this.lruBytes += entry.response.byteLength
   }
   removeLru(entry) {
     if (!entry.lru) return
     if (entry.previous) entry.previous.next = entry.next; else this.lruHead = entry.next
     if (entry.next) entry.next.previous = entry.previous; else this.lruTail = entry.previous
     entry.lru = false; entry.previous = null; entry.next = null
+    if (entry.response) this.lruBytes -= entry.response.byteLength
   }
   evictionCandidate() {
     // Reconstructing the most recent geometry measurement costs a GPU pass.
@@ -223,18 +230,38 @@ class FramePipeline {
     const first = this.lruHead
     return first && first === this.recentPrepared && first.next ? first.next : first
   }
-  forget(entry) {
+  forget(entry, evict = true) {
     if (entry.state === 'physical' || entry.consumers.size) throw Error('Cannot release owned input')
     if (entry.state === 'queued') --entry.owner.queued
     this.queue.remove(entry); this.removeLru(entry)
     if (this.recentPrepared === entry) this.recentPrepared = null
-    if (entry.response) { this.residentBytes -= entry.response.byteLength; ++this.metrics.evicted }
+    if (entry.response) { this.residentBytes -= entry.response.byteLength; if (evict) ++this.metrics.evicted }
     entry.response = null; entry.state = 'released'
     entry.owner.entries.delete(entry.key); this.entries.delete(entry); entry.finish()
   }
+  inputWorkspaceBytes() {
+    return this.physicalBytes + this.decoderBaseBytes +
+      this.continuationBytes + this.imageWorkBytes + this.imageResidentBytes +
+      this.surfaceWorkBytes + this.coreContinuationBytes + this.cpuWorkBytes
+  }
+  hasActiveInputWorkspace() {
+    return this.physicalInFlight > 0 || this.physicalDecodes > 0 || this.inspectingImages > 0 ||
+      this.imageRetirements > 0 || this.surfacePreparing > 0 || this.surfacePendingUploads > 0 ||
+      this.surfaceUploads.length > 0 || this.corePhysicalJobs > 0 || this.cpuPhysicalJobs > 0 ||
+      this.coreContinuationBytes > 0 || this.continuationBytes > 0
+  }
+  canEvictLruFor(neededBytes = 0, needsEntry = false) {
+    if (!this.lruHead) return false
+    if (needsEntry) return true
+    if (!this.maximumResidentInputBytes) return true
+    if (this.residentBytes > this.maximumResidentInputBytes) return true
+    // Protect cached responses up to maximumResidentInputBytes while transient
+    // workspaces are active. Only allow evicting protected LRU if no transient
+    // work is active to free space and this single operation cannot fit.
+    return !this.hasActiveInputWorkspace() && this.inputBytes() + neededBytes > this.inputCapacity()
+  }
   inputBytes() {
-    return this.physicalBytes + this.residentBytes + this.decoderBaseBytes +
-      this.continuationBytes + this.imageWorkBytes + this.imageResidentBytes + this.surfaceWorkBytes + this.coreContinuationBytes + this.cpuWorkBytes
+    return this.residentBytes + this.inputWorkspaceBytes()
   }
   inputCapacity() { return Math.min(this.maximumInputBytes, this.maximumCpuBytes - this.coreArenaBytes - this.cpuResidentBytes - this.surfaceMetricBytes) }
   canReserveInputWorkspace(bytes) {
@@ -274,7 +301,9 @@ class FramePipeline {
     for (const candidate of candidates)
       if (this.inputBytes() + candidate.bytes <= this.inputCapacity() && !candidate.needsEntry) return candidate
     if (!candidates.length) return null
-    return this.lruHead ? {kind: 'evict', entry: this.evictionCandidate()} : this.idleCpuEviction()
+    for (const candidate of candidates)
+      if (this.canEvictLruFor(candidate.bytes, candidate.needsEntry)) return {kind: 'evict', entry: this.evictionCandidate()}
+    return this.idleCpuEviction()
   }
   wake() {
     const action = this.action()
@@ -350,7 +379,7 @@ class FramePipeline {
       for (const consumer of entry.consumers) this.deliver(entry, consumer)
       entry.finish()
       if (!entry.consumers.size) {
-        if (entry.cacheable) this.addLru(entry); else this.forget(entry)
+        if (entry.cacheable) this.addLru(entry); else this.forget(entry, false)
       }
     } else {
       entry.state = 'failed'
@@ -564,7 +593,7 @@ class FramePipeline {
       // the source becomes stale. Its protected lease owns the final release.
       if (!entry.consumers.size) {
         if (entry.state === 'physical') this.abort(entry)
-        else if (entry.state !== 'released') this.forget(entry)
+        else if (entry.state !== 'released') this.forget(entry, false)
       }
     }
     this.wake()
@@ -612,6 +641,8 @@ class FramePipeline {
     return {...this.metrics, ...this.surfaceStats(), ...this.coreStats(), ...this.cpuAssetStats(), logicalDemand: this.logicalDemand, physicalInFlight: this.physicalInFlight,
       nonAbortableInFlight: this.nonAbortableInFlight, queued: this.queue.length, entries: this.entries.size,
       sources: this.sources.size, physicalBytes: this.physicalBytes, residentBytes: this.residentBytes,
+      lruBytes: this.lruBytes, maximumResidentInputBytes: this.maximumResidentInputBytes,
+      inputWorkspaceBytes: this.inputWorkspaceBytes(),
       inputBytes: this.inputBytes(), cpuBytes: this.cpuBytes(), maximumCpuBytes: this.maximumCpuBytes,
       admissionLimited: this.admissionLimited, destroyed: this.destroyed,
       imageLogicalDemand: this.imageLogicalDemand, internalInputDemand: this.internalInputDemand, internalImageDemand: this.internalImageDemand,

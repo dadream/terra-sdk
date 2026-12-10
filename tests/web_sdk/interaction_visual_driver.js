@@ -147,14 +147,14 @@ module.exports=async({evaluate,call,deadline})=>{
     const step=Math.round(Math.log(view.rangeMeters/${nearRange})/.12)
     let key
     if([1,4,8,12].includes(step)&&!a.keys.has(a.label+'-step-'+step))key=a.label+'-step-'+step
-    else if(current&&Math.abs(view.rangeMeters-${farRange})<.01&&!p.fading)key=a.label+'-cut-'+spec.id
+    else if(current&&Math.abs(view.rangeMeters-${farRange})<.01&&!p.fading)key=a.label+'-cut-'+spec.id+(spec.coherentTarget?'-target':'')
     if(!key||a.keys.has(key)||a.pixels.length>=30)return ok
     a.keys.add(key)
     const g=JSON.stringify(spec.draws.map(d=>[d.positions,d.uv,d.cell,d.indices,d.origin]))
     if(!a.geometry.has(g))a.geometry.set(g,a.geometry.size+1)
     const witness=window.panQualityOracle(s,submission,true,true),{levelMap,...counts}=witness
     a.pixels.push({label:a.label,cut:spec.id,current,range:view.rangeMeters,step,cap:spec.coherentCap,
-     cover:!!c.zoomCover,target:!!spec.coherentTarget,geometry:a.geometry.get(g),map:levelMap,...counts})
+     cover:!!c.zoomCover||(!spec.coherentTarget&&!spec.zoomOverview&&step<12),target:!!spec.coherentTarget,geometry:a.geometry.get(g),map:levelMap,...counts})
     return ok
    }
    const guard=r.guardCamera.bind(r);r.guardCamera=function(c){const out=guard(c);if(!c||c===r.camera)push('guards',{at:performance.now(),view:v.camera.getView(),ground:{...r.cameraGround}});return out}

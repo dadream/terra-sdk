@@ -572,8 +572,11 @@ class WebGLRenderHAL {
     let lastDraw, boundArray, lastMix
     const bindTexture = (unit, handle) => {
       if (boundTextures[unit] === handle) return
+      const row = this.resources.get(handle)
+      if (!row || handle.epoch !== this.epoch || row.state !== 'resident' || row.kind !== 'texture')
+        throw fault('stale_gpu_handle', 'Unknown, retiring or stale GL handle')
       gl.activeTexture(gl.TEXTURE0 + unit)
-      gl.bindTexture(gl.TEXTURE_2D, this.resources.get(handle).native)
+      gl.bindTexture(gl.TEXTURE_2D, row.native)
       boundTextures[unit] = handle
     }
     let depthPrefix = rootDepthPrefix || -1

@@ -3,6 +3,7 @@
 const assert = require('assert')
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 const {FramePipeline} = require('../../sdk/js/runtime/frame_pipeline')
+const {lightweightProfile} = require('../../sdk/js/runtime/lightweight_profile')
 const {RequestQueue} = require('../../sdk/js/runtime/request_queue')
 const {createCloudbaseTransport, createMiniProgramTransport} = require('../../adapters/miniprogram/transport')
 
@@ -55,7 +56,7 @@ function resolve(call, bytes = 4, status = 200) {
 async function clean(test) {
   const done = test.pipeline.destroy(); await test.time.drain(); await done
   const state = test.pipeline.stats()
-  for (const name of ['logicalDemand', 'physicalInFlight', 'nonAbortableInFlight', 'queued', 'entries', 'sources', 'inputBytes'])
+  for (const name of ['logicalDemand', 'physicalInFlight', 'nonAbortableInFlight', 'queued', 'entries', 'sources', 'inputBytes', 'lruBytes', 'inputWorkspaceBytes'])
     assert.strictEqual(state[name], 0, name + ' survived destroy')
   assert.strictEqual(test.time.timers.size, 0); assert.strictEqual(test.time.frames.size, 0)
   assert.strictEqual(test.tasks.stats().pendingTasks, 0)
@@ -205,9 +206,98 @@ function queueContract() {
   assert.strictEqual(queue.length, 0)
 }
 
+async function protectedResidentLruPartition() {
+  const MiB = 1024 * 1024
+  const desktop = lightweightProfile('desktop')
+  assert.strictEqual(desktop.pipeline.maximumInputBytes, 24 * MiB)
+  assert.strictEqual(desktop.pipeline.maximumResidentInputBytes, 12 * MiB)
+  assert.strictEqual(desktop.pipeline.maximumConcurrentDecodes, 6)
+  const mobile = lightweightProfile('mobile')
+  assert.strictEqual(mobile.pipeline.maximumResidentInputBytes, 4 * MiB)
+  assert.strictEqual(mobile.pipeline.maximumConcurrentDecodes, 3)
+  const mini = lightweightProfile('mini')
+  assert.strictEqual(mini.pipeline.maximumResidentInputBytes, 2 * MiB)
+  assert.strictEqual(mini.pipeline.maximumConcurrentDecodes, 2)
+
+  // Protected LRU partition: 128 B protected cache + 128 B transient workspace = 256 B total.
+  const test = setup({maximumInputBytes: 256, maximumResidentInputBytes: 128, maximumConcurrentRequests: 4, maximumEntries: 16})
+  const {pipeline: p, source: s, transport: t, time} = test
+  const cachedKeys = ['k0', 'k1', 'k2']
+  for (const key of cachedKeys) {
+    const h = request(p, s, key, {maxBytes: 32})
+    await time.drain()
+    resolve(t.calls[t.calls.length - 1], 32)
+    await time.drain()
+    h.result.value.release()
+  }
+  assert.strictEqual(p.stats().residentBytes, 96)
+  assert.strictEqual(p.stats().lruBytes, 96)
+  assert.strictEqual(p.stats().evicted, 0)
+
+  // Three concurrent requests each reserve 64 B workspace (192 B total > 160 B remaining).
+  // Two start (128 B workspace + 96 B LRU = 224 <= 256), third waits WITHOUT evicting protected LRU.
+  const w0 = request(p, s, 'w0', {maxBytes: 32, priority: 3})
+  const w1 = request(p, s, 'w1', {maxBytes: 32, priority: 2})
+  const w2 = request(p, s, 'w2', {maxBytes: 32, priority: 1})
+  await time.drain()
+  assert.strictEqual(p.stats().physicalInFlight, 2)
+  assert.strictEqual(p.stats().admissionLimited, true)
+  assert.strictEqual(p.stats().evicted, 0, 'Transient workspace evicted protected LRU entries')
+  assert.strictEqual(p.stats().lruBytes, 96)
+
+  // Cached entries remain cache hits while workspaces are saturated.
+  const hit = request(p, s, 'k0', {maxBytes: 32})
+  await flush()
+  assert(hit.result.settled && hit.result.value)
+  assert.strictEqual(p.stats().cacheHits, 1)
+  hit.result.value.release()
+
+  // Settling w0 frees workspace so w2 starts, still zero protected evictions.
+  resolve(t.calls[3], 8); await time.drain()
+  assert.strictEqual(p.stats().physicalInFlight, 2)
+  assert.strictEqual(p.stats().evicted, 0)
+  resolve(t.calls[4], 8); resolve(t.calls[5], 8); await time.drain()
+  w0.result.value.release(); w1.result.value.release(); w2.result.value.release()
+  assert.strictEqual(p.stats().residentBytes, 120)
+  assert.strictEqual(p.stats().evicted, 0)
+
+  // LRU growing above maximumResidentInputBytes (e.g. 120 + 32 = 152 > 128) may only trim excess down to 128.
+  const extra = request(p, s, 'extra', {maxBytes: 32}); await time.drain()
+  resolve(t.calls[6], 32); await time.drain(); extra.result.value.release()
+  assert.strictEqual(p.stats().residentBytes, 152)
+  const burst0 = request(p, s, 'b0', {maxBytes: 32, priority: 2})
+  const burst1 = request(p, s, 'b1', {maxBytes: 32, priority: 1})
+  await time.drain()
+  assert.strictEqual(p.stats().physicalInFlight, 2)
+  assert(p.stats().residentBytes <= 128 && p.stats().residentBytes >= 96,
+    'Eviction must stop once residentBytes is back inside the protected partition')
+  resolve(t.calls[7], 4); resolve(t.calls[8], 4); await time.drain()
+  burst0.result.value.release({cache: false}); burst1.result.value.release({cache: false})
+
+  // A single oversized request (160 B workspace > 128 B workspace partition) with zero active work
+  // must evict minimum LRU to avoid deadlock rather than stalling forever.
+  const oversized = request(p, s, 'oversized', {maxBytes: 80})
+  await time.drain()
+  assert.strictEqual(p.stats().physicalInFlight, 1)
+  assert.strictEqual(p.stats().physicalBytes, 160)
+  resolve(t.calls[9], 4); await time.drain()
+  oversized.result.value.release({cache: false})
+  assert(p.stats().peakInputBytes <= 256)
+  // Releasing a retired source or destroying the pipeline must not inflate LRU eviction counters.
+  const retiredSource = p.createSource('retired-source')
+  const cached = request(p, retiredSource, 'r0', {maxBytes: 16}); await time.drain()
+  resolve(t.calls[10], 8); await time.drain(); cached.result.value.release()
+  const evictedBeforeRelease = p.stats().evicted
+  p.releaseSource(retiredSource); await time.drain()
+  assert.strictEqual(p.stats().evicted, evictedBeforeRelease, 'releaseSource inflated LRU eviction count')
+  await clean(test)
+  assert.strictEqual(p.stats().evicted, evictedBeforeRelease, 'destroy inflated LRU eviction count')
+}
+
 async function main() {
   queueContract()
   await priorityAndLateReuse(); await renewalAndSourceFence(); await byteAdmissionAndBounds()
+  await protectedResidentLruPartition()
   await exceptionsAndDestroy(); await actualAdapters()
   console.log('FramePipeline inputs: deterministic priority, immediate queued cancellation, bounded physical slots/bytes, leases, source fencing, late reuse and drained destroy passed')
 }

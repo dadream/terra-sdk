@@ -45,13 +45,22 @@ function lightweightProfile(name, options = {}) {
   const geometryLimit = browserDesktop ? 160 : value.geometry
   const geometry = cap(options, 'maximumTerrainMeshBytes', Math.min(geometryLimit * MiB, surfaceGpu))
   const textures = cap(options, 'maximumImageryBytes', Math.min((browserDesktop ? 192 : value.textures) * MiB, surfaceGpu))
+  const residentInput = name === 'desktop'
+    ? (input >= 16 * MiB ? Math.floor(input / 2) : input >= 8 * MiB ? Math.floor(input / 4) : 0)
+    : name === 'mobile'
+      ? (input >= 8 * MiB ? Math.floor(input / 3) : 0)
+      : (input >= 8 * MiB ? Math.floor(input / 4) : 0)
+  const maximumConcurrentDecodes = name === 'desktop' ? 6 : name === 'mobile' ? 3 : 2
   return {name, framebufferBytes, dpr: value.dpr, sse: value.sse,
     core: {maximumMemoryBytes: wasm, recordBytes: Math.min(geometry, value.records * MiB, Math.floor(wasm / 5)),
       heightBytes: Math.min(geometry * 2, value.heights * MiB, Math.floor(wasm / 2)), maximumNodes: 8192},
-    pipeline: {preferVisible: name === 'desktop', retainGeometry: name === 'desktop', retainTextures: name === 'desktop', maximumCpuBytes: cpu, maximumInputBytes: input, maximumGpuBytes: gpu, maximumSurfaceGpuBytes: surfaceGpu, maximumGeometryBytes: geometry,
+    pipeline: {preferVisible: name === 'desktop', retainGeometry: name === 'desktop', retainTextures: name === 'desktop', maximumCpuBytes: cpu, maximumInputBytes: input,
+      maximumResidentInputBytes: residentInput, maximumEntries: name === 'desktop' ? 8192 : 4096,
+      maximumGpuBytes: gpu, maximumSurfaceGpuBytes: surfaceGpu, maximumGeometryBytes: geometry,
       maximumTextureBytes: textures, maximumTiles: browserDesktop ? 512 : value.tiles, maximumCpuAssets: 256,
       maximumUploadBatch: name === 'desktop' ? 16 : 4,
       ...(desktopWeb && name === 'desktop' ? {maximumSurfacePreparations: 16} : {}),
+      maximumConcurrentDecodes,
       maximumConcurrentRequests: cap(options, 'maximumTextureRequests', name === 'mini' ? 4 : 6), mipmaps: name === 'desktop'}}
 }
 module.exports = {lightweightProfile}

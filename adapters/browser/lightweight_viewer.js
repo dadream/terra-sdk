@@ -11,12 +11,11 @@ const {instantiate} = require('../wasm/lightweight/terra_abi')
 const {viewerRenderHAL} = require('../webgl/viewer_render_hal')
 const {createBrowserTaskRunner} = require('./task_runner')
 const {createBrowserTransport} = require('./transport')
-const {createBrowserImageDecoder} = require('./image_decode')
+const {createBrowserImageDecoder, browserDecodeConcurrency} = require('./image_decode')
 const {browserRequest} = require('./browser_request')
 const {createRecordReader} = require('./terrain_record_reader')
 const {bindInteraction} = require('./interaction')
 const {measureImagery,composeImagery} = require('../webgl/visible_imagery_demand')
-const {residentImagery, focusHasDetail} = require('./resident_imagery')
 
 const idleUploadGroup = Object.freeze({maximumEntries:2048, delayMs:250, interactive:false})
 const interactiveUploadGroup = Object.freeze({maximumEntries:32, delayMs:16, interactive:true})
@@ -29,7 +28,9 @@ async function createRuntime(options) {
     setTimeout: view.setTimeout.bind(view), clearTimeout: view.clearTimeout.bind(view)} : view
   const wasmUrl = new view.URL(options.wasmUrl || 'terra_sdk.wasm', canvas.ownerDocument.baseURI).href
   const profile = view.matchMedia && view.matchMedia('(pointer: coarse)').matches ? 'mobile' : 'desktop'
-  const desktop = (options.profile || profile) === 'desktop'
+  const effectiveProfile = options.profile || profile
+  const desktop = effectiveProfile === 'desktop'
+  const maximumConcurrentDecodes = browserDecodeConcurrency(effectiveProfile)
   const worker = options.workerUrl && (options.workerFactory || view.Worker)
   return LightweightViewerRuntime.create(options, {
     createRecordReader,
@@ -41,7 +42,7 @@ async function createRuntime(options) {
     manifest: url => viewerManifest(request, url),
     createTasks: () => createBrowserTaskRunner(canvas, {frameWorkBudgetMs:desktop ? (worker ? 8 : 12) : undefined,
       idleWorkBudgetMs: desktop && worker ? 5 : undefined, landingCredit: desktop}),
-    createDecoder: () => createBrowserImageDecoder(view),
+    createDecoder: () => createBrowserImageDecoder(view, {maximumConcurrent: maximumConcurrentDecodes}),
     createRenderer: tasks => {
       const hal = viewerRenderHAL(canvas, tasks, options)
       if (hal.webgl2 && desktop) {
@@ -59,8 +60,6 @@ async function createRuntime(options) {
       // and report a real anchor limit rather than borrow desktop credit.
       if (desktop&&typeof OffscreenCanvas==='function') hal.composeImagery=composeImagery
       if (hal.webgl2) hal.measureImagery = measureImagery
-      hal.residentImagery = residentImagery
-      hal.focusHasDetail = focusHasDetail
       return hal
     },
     async createCore(config, tasks) {

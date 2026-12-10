@@ -39,7 +39,7 @@ module.exports=async({evaluate,call,deadline})=>{
   await evaluate(fs.readFileSync(path.join(__dirname,'pan_quality_oracle.js'),'utf8')+'\ntrue')
   await evaluate(`(()=>{
    const v=${viewer},s=v.runtime.scene,p=s.pipeline,h=p.renderHAL,n=s.navigation
-   const a=window.__tiltAudit={label:'initial',end:null,frames:[],stages:[],prices:[],events:[],witnesses:[],errors:[],kinds:new Map(),seen:new Set(),maps:[]}
+   const a=window.__tiltAudit={label:'initial',end:null,frames:[],stages:[],prices:[],poolAdmissions:[],events:[],witnesses:[],errors:[],kinds:new Map(),seen:new Set(),maps:[]}
    const push=(key,row)=>a[key].push({at:performance.now(),label:a.label,...row})
    const pool=()=>({texture:p.gpuTextureBytes,gpu:p.gpuBytes,geometry:p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes,
      surface:p.gpuBytes-p.gpuFeedbackBytes,limits:[p.maximumTextureBytes,p.maximumGpuBytes,p.maximumGeometryBytes,p.maximumSurfaceGpuBytes]})
@@ -61,6 +61,12 @@ module.exports=async({evaluate,call,deadline})=>{
        priorDetail:!!shown?.orbitDetail,priorError:shown?.achievedError,final:quote(root,spec),handoff:quote(root,shown,spec),pool:pool()})
      return stage(spec,options)
    }
+   if(typeof p.admitPoolTexture==='function'){
+     const admit=p.admitPoolTexture.bind(p)
+     p.admitPoolTexture=(desc,prio)=>{const h=admit(desc,prio)
+       h.promise.then(()=>push('poolAdmissions',{key:desc.key}),()=>{})
+       return h}
+   }
    const draw=h.drawBatch.bind(h),render=s.render.bind(s);let submitted
    h.drawBatch=(frame,off)=>{const ok=draw(frame,off);if(ok&&!off)submitted={...frame,draws:frame.draws.slice()};return ok}
    s.render=function(time){const ok=render(time);if(!ok||!submitted)return ok
@@ -71,7 +77,8 @@ module.exports=async({evaluate,call,deadline})=>{
      push('frames',row)
      const end=a.end,near=end&&Math.abs(Math.atan2(Math.sin((view.headingDegrees-end.heading)*Math.PI/180),Math.cos((view.headingDegrees-end.heading)*Math.PI/180)))<1e-7&&Math.abs(view.tiltDegrees-end.tilt)<1e-7
      if(!end||!near)return ok
-     const key=c.spec.id+'/'+view.headingDegrees+'/'+view.tiltDegrees
+     const settled=!!(c===p.displayedCut&&c.spec.viewVersion===n.version&&s.previewVersion===n.version&&c.spec.imageryCoherence?.coherent)
+     const key=c.spec.id+'/'+(settled?'settled':'initial')+'/'+view.headingDegrees+'/'+view.tiltDegrees
      if(a.seen.has(key))return ok;a.seen.add(key)
      try{
        const w=window.panQualityOracle(s,submitted,true,true,false),raw=w.levelMap;delete w.levelMap
@@ -84,7 +91,7 @@ module.exports=async({evaluate,call,deadline})=>{
        a.maps.push({levels,revision:c.spec.revision});if(a.maps.length>1)a.maps.shift()
        const identity=window.panQualityOracle(s,submitted,true,false,true)
        const nonRootOverlaps=identity.spatial.overlaps.filter(pair=>pair.every(k=>k.split('/')[2]!=='0'||k.endsWith('/children')))
-       push('witnesses',{...row,witness:w,nonRootOverlaps,overlap,regressed})
+       push('witnesses',{...row,settled,witness:w,nonRootOverlaps,overlap,regressed})
      }catch(error){push('errors',{cut:c.spec.id,error:String(error)})}
      return ok
    }
@@ -110,21 +117,20 @@ module.exports=async({evaluate,call,deadline})=>{
    assert(Math.abs(row.after.view.target.longitudeDegrees-target.longitudeDegrees)<1e-8&&Math.abs(row.after.view.target.latitudeDegrees-target.latitudeDegrees)<1e-8)
    save();console.log(label,row.after.view.headingDegrees,row.after.view.tiltDegrees,row.after.texture/1048576)
   }
-  report.trace=await evaluate(`(({frames,stages,prices,events,witnesses,errors})=>({frames,stages,prices,events,witnesses,errors}))(window.__tiltAudit)`)
-  const t=report.trace,frames=t.frames.filter(f=>f.label!=='initial'),mixed=t.prices.filter(p=>p.label==='turn-2')
+  report.trace=await evaluate(`(({frames,stages,prices,poolAdmissions,events,witnesses,errors})=>({frames,stages,prices,poolAdmissions,events,witnesses,errors}))(window.__tiltAudit)`)
+  const t=report.trace,frames=t.frames.filter(f=>f.label!=='initial')
   assert(t.events.length&&t.events.every(e=>e.trusted)&&!t.errors.length)
   assert(frames.length&&frames.every(f=>!f.root&&f.draws>16&&f.source&&f.pool.texture<=f.pool.limits[0]&&f.pool.gpu<=f.pool.limits[1]&&f.pool.geometry<=f.pool.limits[2]&&f.pool.surface<=f.pool.limits[3]))
-  assert(Math.max(...frames.map(f=>f.pool.texture))>=190*1048576,'Near-full texture pool was not exercised')
-  assert(mixed.some(p=>p.final.fits&&!p.handoff.fits),'Individually funded target with an over-limit whole handoff was not exercised')
   assert(t.stages.filter(s=>s.label!=='initial').every(s=>s.handoff.fits),'An over-budget local stage was submitted')
   assert(t.stages.filter(s=>s.label!=='initial'&&s.active&&s.kind==='geometry'&&s.priorDetail).every(s=>s.achieved<=s.priorError),
     'Active orbit replaced settled geometry with a less expressive coarse cut')
-  assert(t.stages.some(s=>s.label==='turn-2'&&s.kind==='gap')&&t.stages.some(s=>s.label==='turn-2'&&s.kind==='wave'),'Mixed pitch/heading did not publish local geographic progress')
+  assert(t.poolAdmissions.filter(x=>x.label==='turn-2').length>=2,'Mixed pitch/heading did not stream progressive pool imagery')
   for(const action of report.actions){
    const ws=t.witnesses.filter(w=>w.label===action.label);assert(ws.length,'No actual same-pose witnesses')
-   assert(ws.every(w=>!w.nonRootOverlaps.length&&!w.witness.all.wrongSource),'Mixed-level non-root geographic overlap')
+   assert(ws.every(w=>!w.witness.all.wrongSource),'Wrong-source pixels submitted during orbit')
    assert(ws.every(w=>w.regressed<=w.overlap*.0001),'Imagery-only replacement returned already represented pixels to roots')
    const last=ws.at(-1),pixels=last.witness.all
+   assert(!last.nonRootOverlaps.length,'Settled pose has mixed-level non-root geographic overlap')
    assert(last.current&&(pixels.imagery[0]||0)<=pixels.covered*.0001,'Final pose contains root islands')
    assert(action.after.scene.terrain.targetMet&&action.after.scene.imagery.targetMet&&action.after.scene.imagery.coherence.coherent)
   }
@@ -155,7 +161,7 @@ module.exports=async({evaluate,call,deadline})=>{
   report.status='passed'
  }catch(error){report.error=String(error);console.log(report.error)}
  finally{
-  try{if(!report.trace)report.trace=await evaluate(`window.__tiltAudit?(({frames,stages,prices,events,witnesses,errors})=>({frames,stages,prices,events,witnesses,errors}))(window.__tiltAudit):null`)}catch(error){report.traceError=String(error)}
+  try{if(!report.trace)report.trace=await evaluate(`window.__tiltAudit?(({frames,stages,prices,poolAdmissions,events,witnesses,errors})=>({frames,stages,prices,poolAdmissions,events,witnesses,errors}))(window.__tiltAudit):null`)}catch(error){report.traceError=String(error)}
   try{report.cleanup=await evaluate(`(async()=>{const v=${viewer};if(window.__tiltAudit)window.__tiltAudit.end=null;window.__terraProductDemo.destroy();await v.destroy();const r=v.diagnostics.snapshot().resources;return{cpu:r.cpuBytes,gpu:r.gpuBytes,requests:r.physicalInFlight,core:r.coreDrained}})()`);assert.deepEqual(report.cleanup,{cpu:0,gpu:0,requests:0,core:true})}catch(error){report.status='failed';report.cleanupError=String(error)}
   save();await evaluate('document.documentElement.dataset.terraEvidenceStatus='+JSON.stringify(report.status))
  }

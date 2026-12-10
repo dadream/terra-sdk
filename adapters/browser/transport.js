@@ -64,13 +64,25 @@ function createDeadlineQueue(platform) {
   }
 }
 
-function createBrowserTransport(platform, {shareDeadlines = false} = {}) {
+const VALID_CACHE_MODES = new Set(['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'])
+function resolveCacheMode(value, fallback = 'default') {
+  if (value === undefined) return fallback
+  if (typeof value !== 'string' || !VALID_CACHE_MODES.has(value)) throw Error('Invalid fetch cache mode')
+  return value
+}
+
+function createBrowserTransport(platform, {shareDeadlines = false, cache, cacheMode} = {}) {
   for (const name of ['fetch', 'AbortController', 'setTimeout', 'clearTimeout'])
     if (!platform || typeof platform[name] !== 'function') throw Error('Browser transport needs ' + name)
+  const defaultCache = resolveCacheMode(cache !== undefined ? cache : cacheMode, 'default')
   const deadlines = shareDeadlines ? createDeadlineQueue(platform) : null
   return {
     fetch(url, options) {
       const {maxBytes, timeoutMs, headers} = requestOptions(options)
+      const requestCache = resolveCacheMode(
+        options && (options.cache !== undefined ? options.cache : options.cacheMode),
+        defaultCache
+      )
       const controller = new platform.AbortController()
       let reason = null, settled = false
       function abort(error) {
@@ -82,7 +94,7 @@ function createBrowserTransport(platform, {shareDeadlines = false} = {}) {
       const timer = deadline ? null : platform.setTimeout(expire, timeoutMs)
       const promise = Promise.resolve().then(() => {
         if (reason) throw reason
-        return platform.fetch(url, {method: 'GET', headers, signal: controller.signal, cache: 'no-store'})
+        return platform.fetch(url, {method: 'GET', headers, signal: controller.signal, cache: requestCache})
       }).then(async response => {
         let reader = null, complete = false
         try {

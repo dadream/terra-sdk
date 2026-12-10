@@ -58,13 +58,22 @@ function composeImagery(scene, key, tile) {
     const child={level:tile.level+1,row:2*tile.row+y,column:2*tile.column+x}
     children.push(scene.texture(child,'imagery/'+scene.imageryVersion+'/'+[child.level,child.row,child.column].join('/')).imageRequest)
   }
-  // One serial child must be able to acquire its response/decode workspace
-  // while the atlas canvas and upload workspace are still owned.
+  // At least one child must always be able to acquire its response/decode
+  // workspace while the atlas canvas and upload workspace are still owned; each
+  // resolved child draws and releases immediately so parallel fetches cannot deadlock.
   const nestedImageBytes=childWorkspace(scene)
   return {key,kind:'texture',imageSource:scene.images,width,height:width,
     bytes:rgbaBytes(width,width,scene.mipmaps),mipmaps:scene.mipmaps,nestedImageBytes,
     prepare() {
-      let cancelled=false,active=null
+      let cancelled=false
+      const handles=[],tasks=[]
+      const cancelHandles=()=>{
+        cancelled=true
+        for(let i=0;i<handles.length;++i) {
+          const handle=handles[i]
+          if(handle){handles[i]=null;handle.cancel()}
+        }
+      }
       const promise=(async()=>{
         let canvas=new OffscreenCanvas(width,width)
         const release=()=>{if(canvas){canvas.width=canvas.height=0;canvas=null}}
@@ -73,21 +82,32 @@ function composeImagery(scene, key, tile) {
           if(!ctx)throw Error('Unable to compose imagery children')
           for(let i=0;i<4;++i) {
             if(cancelled)throw abortError()
-            active=pool.requestImage(children[i],true)
-            const image=await active.promise
-            try {
-              if(cancelled)throw abortError()
-              ctx.drawImage(image.native,(i%2)*size,(i>>1)*size)
-            } finally {image.release();active=null}
+            const handle=pool.requestImage(children[i],true)
+            handles.push(handle)
+            tasks.push(handle.promise.then(image=>{
+              handles[i]=null
+              try {
+                if(cancelled)throw abortError()
+                ctx.drawImage(image.native,(i%2)*size,(i>>1)*size)
+              } finally {image.release()}
+            },error=>{
+              handles[i]=null
+              cancelHandles()
+              throw error
+            }))
           }
+          await Promise.all(tasks)
+          if(cancelled)throw abortError()
           return {image:{native:canvas,width,height:width},release}
         } catch(error) {
+          for(const task of tasks)task.catch(()=>{})
+          cancelHandles()
           release()
-          if(error.code==='image_http')error.imageKey=key
+          if(error&&error.code==='image_http')error.imageKey=key
           throw error
         }
       })()
-      return {promise,cancel(){cancelled=true;if(active)active.cancel()}}
+      return {promise,cancel:cancelHandles}
     }}
 }
 composeImagery.available=scene=>{

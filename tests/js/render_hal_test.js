@@ -343,9 +343,88 @@ function rebindIdleVertexArray() {
   assert.strictEqual(protectedArrays.meshes.size, 0)
 }
 
+async function dynamicBindingValidationInDrawBatch() {
+  for (const mode of ['sync', 'none']) {
+    const p = platform(mode), {hal, gl} = p
+    const bound = new Map()
+    let activeUnit = 0
+    Object.assign(gl, {
+      VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+      HIGH_FLOAT: 5, MAX_TEXTURE_IMAGE_UNITS: 6, TEXTURE_2D: 10, TEXTURE0: 100,
+      BLEND: 11, CULL_FACE: 12, DEPTH_TEST: 13, LEQUAL: 14, BACK: 15, CW: 16, CCW: 17,
+      COLOR_BUFFER_BIT: 1, DEPTH_BUFFER_BIT: 2, TRIANGLES: 4, UNSIGNED_SHORT: 5, FLOAT: 6, UNSIGNED_BYTE: 7,
+      FRAMEBUFFER: 8, STATIC_DRAW: 9, RGBA: 18, TEXTURE_MIN_FILTER: 19, TEXTURE_MAG_FILTER: 20,
+      TEXTURE_WRAP_S: 21, TEXTURE_WRAP_T: 22, LINEAR: 23, CLAMP_TO_EDGE: 24,
+      UNPACK_FLIP_Y_WEBGL: 25, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 26, UNPACK_COLORSPACE_CONVERSION_WEBGL: 27, NONE: 0,
+      getShaderPrecisionFormat: () => ({precision: 23}),
+      getParameter: name => name === 7 ? 4096 : name === 6 ? 16 : 0,
+      createShader: () => ({}), shaderSource() {}, compileShader() {}, getShaderParameter: () => true, deleteShader() {},
+      createProgram: () => ({}), attachShader() {}, linkProgram() {}, getProgramParameter: () => true, deleteProgram() {},
+      getUniformLocation: (_, name) => name, getAttribLocation: () => 0,
+      bindFramebuffer() {}, disable() {}, enable() {}, depthFunc() {}, depthMask() {}, clearColor() {}, clear() {},
+      useProgram() {}, uniformMatrix4fv() {}, uniform1f() {}, uniform1i() {}, uniform3f() {}, uniform3fv() {}, uniform4fv() {},
+      enableVertexAttribArray() {}, vertexAttribPointer() {}, drawElements() {},
+      activeTexture(unit) { activeUnit = unit - 100 },
+      bindTexture(_, tex) { bound.set(activeUnit, tex) }
+    })
+    const pos = {kind: 'buffer', target: 'vertex', bytes: 36, data: new Float32Array(9)}
+    const uv = {kind: 'buffer', target: 'vertex', bytes: 24, data: new Float32Array(6)}
+    const cell = {kind: 'buffer', target: 'vertex', bytes: 24, data: new Float32Array(6)}
+    const idx = {kind: 'buffer', target: 'index', bytes: 6, data: new Uint16Array([0, 1, 2])}
+    const geom = hal.uploadBatch([pos, uv, cell, idx])
+    const texA = hal.uploadBatch([pixels()])
+    const texB = hal.uploadBatch([pixels()])
+    if (mode === 'sync') { p.signal(); while (hal.stats().completions) hal.poll() }
+    else hal.finishPending('pressure')
+    await Promise.all([geom.completion, texA.completion, texB.completion])
+
+    const bind = handle => Array.from({length: 4}, () => ({texture: handle, rect: [1, 1, 0, 0]}))
+    const draw = {
+      positions: geom.handles[0], uv: geom.handles[1], cell: geom.handles[2], indices: geom.handles[3],
+      count: 3, vertexCount: 3, origin: [0, 0, 0], shaded: false,
+      bindings: bind(texA.handles[0]), previous: null, mix: 1
+    }
+    hal.prepareDraw(draw)
+    const queriesBefore = gl.queries
+    const projection = new Float32Array(16)
+    assert(hal.drawBatch({projection, draws: [draw]}))
+    assert.strictEqual(gl.queries, queriesBefore, 'drawBatch must never call gl.getError()')
+
+    // Swap bindings in-place to newly resident pool texture B + cross-fade from A -> succeeds with zero gl.getError().
+    draw.previous = bind(texA.handles[0])
+    draw.bindings = bind(texB.handles[0])
+    draw.mix = 0.5
+    assert(hal.drawBatch({projection, draws: [draw]}))
+    assert.strictEqual(gl.queries, queriesBefore, 'In-place pool binding draw called gl.getError()')
+    assert.strictEqual(bound.get(0), hal.resources.get(texB.handles[0]).native)
+    assert.strictEqual(bound.get(4), hal.resources.get(texA.handles[0]).native)
+
+    // Retiring texA must immediately fail in-memory handle validation if still referenced by draw.previous.
+    const retireA = hal.retire(texA.handles)
+    assert.throws(() => hal.drawBatch({projection, draws: [draw]}), error => error.code === 'stale_gpu_handle')
+    assert.strictEqual(gl.queries, queriesBefore, 'Stale handle rejection must be pure in-memory without gl.getError()')
+
+    // Unbinding retired texA allows drawing with texB cleanly.
+    draw.previous = null
+    draw.mix = 1
+    assert(hal.drawBatch({projection, draws: [draw]}))
+    if (mode === 'sync') { p.signal(); while (hal.stats().completions) hal.poll() }
+    else hal.finishPending('destroy')
+    await retireA
+
+    hal.releaseDraw(draw)
+    const retireRest = hal.retire(geom.handles.concat(texB.handles))
+    if (mode === 'sync') { p.signal(); while (hal.stats().completions) hal.poll() }
+    else hal.finishPending('destroy')
+    await retireRest
+    hal.destroy()
+  }
+}
+
 async function main() {
   rebindIdleVertexArray()
   await acceptedAndRetired(); await failedBatch(); await contextFence(); await completionModes()
+  await dynamicBindingValidationInDrawBatch()
   await quietUploadChecksOnlyLastDraw()
   await uploadValidationFrameWindow()
   await uploadValidationFrameWindow({suspended: true})

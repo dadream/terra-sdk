@@ -104,6 +104,36 @@ class ImageryAdapter {
     invariant(draw.textureNode, 'Mesh has no fixed CBDAM texture anchor')
     return Object.assign({}, draw, {texture: this.samplingTile(draw.textureNode)})
   }
+
+  quadrantCell(a, q, out = {}) {
+    invariant(Array.isArray(a) && a.length >= 3 && Number.isInteger(q) && q >= 0 && q < 4, 'Invalid draw quadrant')
+    out.level = a[0] + 1 + this.levelOffset; out.row = a[1] * 2 + (q >> 1); out.column = a[2] * 2 + (q & 1); return out
+  }
+  rootTiles() {
+    const out = []
+    for (let r = 0; r < this.source.level_zero_rows; ++r)
+      for (let c = 0; c < this.source.level_zero_columns; ++c) out.push({level: 0, row: r, column: c})
+    return out
+  }
+}
+
+const tileKey = c => `${c.level}/${c.row}/${c.column}${c.atlas ? '/children' : ''}`
+function parentCell(c, z, out = {}) {
+  invariant(c && Number.isInteger(z) && z >= 0 && z <= c.level, 'Invalid ancestor level')
+  const s = 2 ** (c.level - z); out.level = z; out.row = Math.floor(c.row / s); out.column = Math.floor(c.column / s); return out
+}
+function cellCovers(a, c) {
+  if (!a || !c || a.level > c.level) return false
+  const s = 2 ** (c.level - a.level); return Math.floor(c.row / s) === a.row && Math.floor(c.column / s) === a.column
+}
+function cellRectangle(c, t) {
+  invariant(c && t && t.level <= c.level, 'Invalid tile coverage')
+  const s = 2 ** (c.level - t.level), u = 1 / s; return [u, u, (c.column - t.column * s) * u, (c.row - t.row * s) * u]
+}
+function cellFromBinding(b) {
+  const p = (typeof b.textureKey === 'string' ? b.textureKey : b.texture).split('/'), o = p[0] === 'imagery' ? 2 : 0
+  const d = Math.round(-Math.log2(b.rect[0])), s = 2 ** d
+  return {level: +p[o] + d, row: Math.round((+p[o + 1] + b.rect[3]) * s), column: Math.round((+p[o + 2] + b.rect[2]) * s)}
 }
 
 function sourceOptions(options) {
@@ -143,4 +173,13 @@ function createWmtsImagerySource(options) {
   return source
 }
 
-module.exports = {ImageryAdapter, createTmsImagerySource, createWmtsImagerySource}
+module.exports = {
+  ImageryAdapter,
+  createTmsImagerySource,
+  createWmtsImagerySource,
+  tileKey,
+  parentCell,
+  cellCovers,
+  cellRectangle,
+  cellFromBinding
+}

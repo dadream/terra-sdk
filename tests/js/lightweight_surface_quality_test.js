@@ -97,60 +97,50 @@ assert.strictEqual(finish(firstWave.call(waveScene,waveCut)),null)
   assert.strictEqual(scene.landingTexture,null)
 }
 
-// The URL resolver is public and may be expensive. Resolve each resource
-// once per publication while preserving per-quadrant ancestor rectangles.
+// Pool-backed build preserves per-quadrant ancestor rectangles, composed
+// /children atlas UVs, and sparse native slot IDs without staging textures.
 {
   const {TerrainScene}=require('../../sdk/js/terrain/terrain_scene')
   const {ImageryAdapter}=require('../../sdk/js/imagery/terra_imagery_adapter')
-  const scene=Object.create(TerrainScene.prototype), calls=[]
+  const {ImageryResidencyPool}=require('../../sdk/js/imagery/imagery_residency_pool')
+  const pool=new ImageryResidencyPool({sourceToken:imageSource,imageryVersion:1,epoch:0,maximumTextureBytes:64*1048576,tileSize:256,mipmaps:false})
+  pool.admitTile({level:0,row:0,column:0,handle:{id:'r0'},pinnedByRoot:true})
+  pool.admitTile({level:0,row:0,column:1,handle:{id:'r1'},pinnedByRoot:true})
+  pool.admitTile({level:1,row:0,column:0,handle:{id:'t1'}})
+  const scene=Object.create(TerrainScene.prototype)
   Object.assign(scene,{adapter:new ImageryAdapter({id:'test',kind:'global-geodetic',minimum_level:0,maximum_level:4,
     matrix_level_offset:0,tile_size:256,level_zero_columns:2,level_zero_rows:1,bounds:[[-180,-90],[180,90]]}),
     images:imageSource,imageryVersion:1,maximumTiles:32,targetPixelError:1.25,manifest:{radius:6378000},
     view:camera,snapshot:{...snapshot,cameraPosition:[0,0,6379000]},serial:0,groundIndexes:new WeakMap(),
-    resolveTile:tile=>{calls.push(tile);return '/'+tile.level+'/'+tile.column+'/'+tile.row},
-    pipeline:{rootForImages(){return null},displayedCut:{spec:{images:imageSource,tiles:new Set(['0/0/0','1/0/0'])}},
-      geometryMetric:()=>metric,core:{geometryQuote:()=>({bytes:48,workspaceBytes:128})}}})
+    imageryPool:pool,retiredPools:new Map(),
+    resolveTile:tile=>'/'+tile.level+'/'+tile.column+'/'+tile.row,
+    pipeline:{rootForImages(){return null},geometryMetric:()=>metric,core:{geometryQuote:()=>({bytes:48,workspaceBytes:128})}}})
   const fragment={level:0,id:[0,0,0],fragment:0,visible:true,anchor:[0,0,0],heightRevision:1,uvPattern:0,origin:[0,0,0]}
   const capture={draws:[fragment,{...fragment,fragment:1}],revision:1}
   const spec=finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1,false,new Set()))
-  assert.strictEqual(calls.length,1)
-  assert.deepStrictEqual(calls.map(t=>[t.level,t.row,t.column]),[[1,0,0]])
+  assert.strictEqual(spec.draws[0].bindings[0].texture,'imagery/1/1/0/0')
   assert.strictEqual(new Set(spec.draws[0].bindings.map(b=>b.rect.join('/'))).size,4)
-  // A composed tile covers its parent domain with twice the sampling
-  // resolution. The real geometry builder must bind its parent UVs, not
-  // silently discard it because the key is not a normal source tile.
-  scene.pipeline.displayedCut.spec.tiles=new Set(['0/0/0','1/0/0','1/0/0/children'])
-  scene.pipeline.renderHAL={composeImagery:(_,key)=>({key,kind:'texture',bytes:rgbaBytes(512,512)})}
+  assert(spec.resources.every(r=>r.kind!=='texture'),'Geometry build must not stage imagery textures')
+  pool.admitTile({level:1,row:0,column:0,atlas:true,handle:{id:'a1'}})
   const atlas=finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1,false,new Set()))
   assert.equal(atlas.draws[0].bindings[0].texture,'imagery/1/1/0/0/children')
   assert.deepEqual(atlas.draws[0].bindings[0].rect,spec.draws[0].bindings[0].rect)
-  assert(atlas.resources.some(r=>r.key.endsWith('/children')&&r.bytes===rgbaBytes(512,512)))
-  // A projected capture carries stable native slots, not dense JS row IDs.
   const sparse={draws:[{...fragment,slot:37},{...fragment,fragment:1,slot:211}],revision:2}
-  const cache={textureBindings:new Map(),positions:new Map()}
-  finish(scene.build(sparse,new Map([['0',{value:{buffers:layout}}]]),false,2,true,new Set(),null,false,
-    scene.maximumTiles,scene.targetPixelError,null,cache))
-  assert(cache.unitErrors[37*4]>0&&cache.unitErrors[211*4]>0,'Sparse native slots lost conservative imagery demand')
+  const spSpec=finish(scene.build(sparse,new Map([['0',{value:{buffers:layout}}]]),false,2,true,new Set()))
+  assert.deepStrictEqual(spSpec.draws.map(d=>d.slot),[37,211],'Sparse native slots lost')
 }
 {
-  const {residentImagery}=require('../../adapters/browser/resident_imagery')
-  const images={},epoch=7,pipeline={surfaceEpoch:epoch,maximumTextureBytes:192*1048576,
-    maximumSurfaceGpuBytes:320*1048576,maximumGeometryBytes:160*1048576,gpuTextureEntries:new Set()}
-  const entry=(id,source=images,atlas=false,e=epoch)=>({available:true,state:'resident',epoch:e,
-    descriptor:{key:'imagery/2/'+id,kind:'texture',...(atlas?{imageSource:source}:{imageRequest:{source}})}})
-  const displayed=new Set(Array.from({length:410},(_,i)=>'15/0/'+i))
-  for(let i=0;i<575;++i)pipeline.gpuTextureEntries.add(entry('15/0/'+i))
-  pipeline.gpuTextureEntries.add(entry('14/1/1/children',images,true))
-  pipeline.gpuTextureEntries.add(entry('15/1/1',{},false))
-  pipeline.gpuTextureEntries.add(entry('15/1/2',images,false,epoch-1))
-  pipeline.gpuTextureEntries.add(entry('15/2/1'))
-  const scene={pipeline,images,imageryVersion:2,maximumTiles:512,mipmaps:true,
-    adapter:{source:{tile_size:256,level_zero_columns:2,level_zero_rows:1}}}
-  const selected=finish(residentImagery(scene,displayed))
-  assert.equal(selected.size,577,'Inventory was truncated before actual cut admission')
-  assert(selected.has('15/0/410')&&selected.has('14/1/1/children')&&selected.has('15/2/1'))
-  assert(!selected.has('15/1/1')&&!selected.has('15/1/2'))
-  assert.strictEqual(finish(residentImagery(scene,displayed)),selected,'Stable inventory did not reuse its index')
+  const {ImageryResidencyPool}=require('../../sdk/js/imagery/imagery_residency_pool')
+  const images={},epoch=7
+  const pool=new ImageryResidencyPool({sourceToken:images,imageryVersion:2,epoch,
+    maximumTextureBytes:192*1048576,tileSize:256,mipmaps:true})
+  for(let i=0;i<500;++i)pool.admitTile({level:15,row:0,column:i,handle:{id:'t-'+i}})
+  pool.admitTile({level:14,row:1,column:1,atlas:true,handle:{id:'atlas'}})
+  assert.equal(pool.admitTile({level:15,row:1,column:2,epoch:epoch-1,handle:{id:'stale'}}).admitted,false)
+  assert.equal(pool.finestResident({level:15,row:0,column:410}).key,'15/0/410')
+  assert.equal(pool.finestResident({level:15,row:2,column:2}).key,'14/1/1/children')
+  pool.destroy()
+  assert.equal(pool.gpuTextureBytes,0)
 }
 assert.strictEqual(rgbaBytes(256,256,true),349524)
 assert.strictEqual(rgbaBytes(3,5,true),(15+2+1)*4)

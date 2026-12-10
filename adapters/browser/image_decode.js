@@ -3,7 +3,14 @@
 const {requireInspectedImage} = require('../../sdk/js/imagery/encoded_image')
 const {quoteImage, maximumImageQuote, checkDecodedShape} = require('../../sdk/js/imagery/image_decode_budget')
 
-function createBrowserImageDecoder(platform, {maximumConcurrent = 2} = {}) {
+const BROWSER_DECODE_CONCURRENCY = Object.freeze({desktop: 6, mobile: 3, mini: 2})
+
+function browserDecodeConcurrency(profile) {
+  return Object.prototype.hasOwnProperty.call(BROWSER_DECODE_CONCURRENCY, profile)
+    ? BROWSER_DECODE_CONCURRENCY[profile] : BROWSER_DECODE_CONCURRENCY.mini
+}
+
+function createBrowserImageDecoder(platform, {maximumConcurrent = BROWSER_DECODE_CONCURRENCY.desktop} = {}) {
   if (!platform || typeof platform.Blob !== 'function' || typeof platform.createImageBitmap !== 'function' ||
       !Number.isInteger(maximumConcurrent) || maximumConcurrent < 1 || maximumConcurrent > 32)
     throw Error('Invalid browser image decoder')
@@ -25,8 +32,8 @@ function createBrowserImageDecoder(platform, {maximumConcurrent = 2} = {}) {
         const blob = new platform.Blob([input], {type: mimeType}); input = null
         resolve(platform.createImageBitmap(blob, {imageOrientation: 'from-image', premultiplyAlpha: 'none', colorSpaceConversion: 'none'}))
       }).then(image => {
-        state.native = image
         if (!image || typeof image.close !== 'function') throw Error('Decoder returned an image without disposal')
+        state.native = image
         checkDecodedShape(image, width, height)
         return Object.freeze({native: image, width, height})
       }).finally(() => { input = null; --active })
@@ -49,8 +56,8 @@ function createBrowserImageDecoder(platform, {maximumConcurrent = 2} = {}) {
       if (active || retiring || jobs.size) throw Error('Browser decoder still owns image jobs')
       destroyed = true
     },
-    stats: () => ({activeDecodes: active, activeDisposals: retiring, ownedJobs: jobs.size, destroyed})
+    stats: () => ({activeDecodes: active, activeDisposals: retiring, ownedJobs: jobs.size, destroyed, maximumConcurrent})
   }
 }
 
-module.exports = {createBrowserImageDecoder}
+module.exports = {createBrowserImageDecoder, browserDecodeConcurrency, BROWSER_DECODE_CONCURRENCY}

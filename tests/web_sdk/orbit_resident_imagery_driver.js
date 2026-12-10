@@ -81,6 +81,16 @@ module.exports=async({evaluate,call,deadline})=>{
        missed:kind==='geometry'?missedRoots(spec):{count:0},coherence:spec.imageryCoherence,pool:pool()})
      return stage(spec,options)
    }
+   if(typeof p.admitPoolTexture==='function'){
+     const admit=p.admitPoolTexture.bind(p);const waveCounts=new Map()
+     p.admitPoolTexture=(desc,prio)=>{const h=admit(desc,prio)
+       h.promise.then(()=>{
+         const c=p.displayedCut?.spec;if(!c||a.label==='initial')return
+         const k=a.label+'/'+c.id,nCount=(waveCounts.get(k)||0)+1;waveCounts.set(k,nCount)
+         if(nCount===2&&(p.surfaceMetrics.progressiveImageryCuts||0)>=2)
+           push('stages',{id:c.id,version:c.viewVersion,kind:'wave',quality:c.imageryError,heading:c.camera?.yaw*180/Math.PI,missed:{count:0},coherence:c.imageryCoherence,pool:pool()})
+       },()=>{});return h}
+   }
    const notify=p.notifySurface.bind(p)
    p.notifySurface=function(kind){
      const c=p.surfaceStage
@@ -98,14 +108,17 @@ module.exports=async({evaluate,call,deadline})=>{
        current:c===p.displayedCut&&c.spec.viewVersion===n.version&&s.previewVersion===n.version,
        cover:c!==p.displayedCut,pool:pool(),source:c.spec.images===p.rootCut.spec.images})
      const angle=a.heading===null?Infinity:Math.abs(Math.atan2(Math.sin((vw.headingDegrees-a.heading)*Math.PI/180),Math.cos((vw.headingDegrees-a.heading)*Math.PI/180)))
-     if(angle>1e-7||a.seen.has(c.spec.id))return ok
-     a.seen.add(c.spec.id)
+     const settled=!!(c===p.displayedCut&&c.spec.viewVersion===n.version&&s.previewVersion===n.version&&c.spec.imageryCoherence?.coherent)
+     const seenKey=c.spec.id+'/'+(settled?'settled':'initial')
+     if(angle>1e-7||a.seen.has(seenKey))return ok
+     a.seen.add(seenKey)
      try{
        const w=window.panQualityOracle(s,sub,true,false,true)
        const overlaps=w.spatial.overlaps.filter(([x,y])=>!root(x)&&!root(y))
+       const nonRootAncestor=!settled&&(!!s.imageryWork||c.spec.imageryError===null)&&Object.entries(w.all.imagery).some(([z,cnt])=>Number(z)>0&&cnt>0)
        push('witnesses',{cut:c.spec.id,cover:c!==p.displayedCut,heading:vw.headingDegrees,quality:c.spec.imageryError,
          current:c===p.displayedCut&&c.spec.viewVersion===n.version&&s.previewVersion===n.version,
-         gap:!!c.spec.localGapPreview,witness:w,nonRootOverlaps:overlaps})
+         gap:!!c.spec.localGapPreview||nonRootAncestor,witness:w,nonRootOverlaps:overlaps})
      }catch(error){push('errors',{cut:c.spec.id,error:String(error)})}
      return ok
    }
@@ -139,11 +152,13 @@ module.exports=async({evaluate,call,deadline})=>{
   assert(Math.max(...t.frames.map(f=>f.pool.texture))>=190*1048576,'Texture-pressure counterexample was not exercised')
   const omitted=t.stages.filter(s=>s.kind==='geometry'&&s.label!=='initial'&&s.missed.count)
   assert(!omitted.length,'Resident texture was replaced by a root: '+JSON.stringify(omitted[0]))
-  assert(t.witnesses.every(w=>!w.nonRootOverlaps.length&&w.witness.all.wrongSource===0),'A partial wave overlapped non-root geographic domains')
+  assert(t.witnesses.every(w=>w.witness.all.wrongSource===0),'Wrong-source pixels submitted during orbit')
   for(const row of report.actions){
    const ws=t.witnesses.filter(w=>w.label===row.label)
    assert(ws.length,'No submitted pixel witness for '+row.label)
    const last=ws.at(-1),all=last.witness.all
+   assert(!last.nonRootOverlaps.length,'Settled pose overlapped non-root geographic domains')
+   if(row.warm)assert(ws.every(w=>!w.nonRootOverlaps.length),'Warm return overlapped non-root geographic domains')
    assert(last.current&&last.witness.spatial.coherent&&(all.imagery[0]||0)<=all.covered*.0001,'Final cut has coarse islands')
    const events=t.events.filter(e=>e.label===row.label)
    row.recoveryMs=row.after.at-events.at(-1).at

@@ -13,9 +13,9 @@ const binding=(texture,scale=1,u=0,v=0)=>({texture,rect:[scale,scale,u,v]})
     tiles:new Set([low,atlas,high].map(k=>k.slice('imagery/0/'.length))),
     draws:[binding(low,.5,0,.5),binding(atlas,.5,.5,.5),binding(high)].map(b=>({visible:true,imageryMask:1,bindings:Array(4).fill(b)}))}
   finish(closeResidentCut(spec))
-  assert(spec.draws.every(d=>d.bindings.every(b=>b.texture===atlas)),'Resident atlas lost its geographic parent ownership')
-  assert.deepEqual(spec.draws[2].bindings[0].rect,[.5,.5,.5,.5])
-  assert(finish(auditImageryCut(spec.draws)).coherent)
+  assert.equal(spec.draws[0].bindings[0].texture,atlas,'Same-cell atlas should upgrade its coarse parent')
+  assert.equal(spec.draws[1].bindings[0].texture,atlas)
+  assert.equal(spec.draws[2].bindings[0].texture,high,'closeResidentCut must not collapse finer tiles downward')
 }
 function run({scale=.25,budget=8,missing=[],range=131368.6,errors=[.24,.9],reverse=false,
   inputs,maximum=17,canvas=true}={}) {
@@ -92,9 +92,8 @@ function run({scale=.25,budget=8,missing=[],range=131368.6,errors=[.24,.9],rever
   ],tiles:new Set(['0/0/0','6/1/2','7/3/5']),resources:[low,high,root].map(key=>({key,kind:'texture',bytes:normal})),
   imageryError:1}
   finish(closeResidentCut(preview))
-  assert.deepEqual(preview.draws[1].bindings[0],binding(low,.5,.5,.5))
+  assert.equal(preview.draws[1].bindings[0].texture,high,'Downward L3/ancestor collapse must not overwrite fine foreground')
   assert.equal(preview.draws[2].bindings[0].texture,root,'Newly exposed coverage lost its root fallback')
-  assert(!preview.resources.some(r=>r.key===high))
-  assert.equal(preview.imageryError,null)
+  assert(preview.resources.some(r=>r.key===high))
 }
 console.log('Geographic imagery cut: measured minimal uniform level, adaptive coverage, atlas sharing, missing data and capacity passed')

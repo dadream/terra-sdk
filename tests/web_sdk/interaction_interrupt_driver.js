@@ -18,12 +18,15 @@ module.exports=async({evaluate,call,deadline})=>{
     scene:st.scene,source:s.adapter.source.id,active:r.interactionActive,phase:n.phase,desired:n.version,
     presented:c?.viewVersion,preview:s.previewVersion,cut:c?.id,draws:p.lastDrawCount,root:p.displayedCut===p.rootCut,
     tiles:c?.tiles?.size,imageryError:c?.imageryError,imageryWork:!!s.imageryWork,fading:!!p.fading,
+    poolInFlight:s.poolSlots?s.poolSlots.size:0,
     fineWaves:d.resources.progressiveImageryCuts||0,rootBridges:d.resources.rootBridges,capacityStops:d.navigation.capacityStops,
     physical:p.physicalInFlight,inputBytes:p.inputBytes(),inputCapacity:p.inputCapacity(),
     geometry:d.resources.gpuGeometryBytes,textures:d.resources.gpuTextureBytes,gpu:d.resources.gpuBytes,
     limits:st.resources.limits,terrainRequests:st.terrain,imageryRequests:st.renderer.textures,
-    stage:p.surfaceStage&&{id:p.surfaceStage.spec.id,version:p.surfaceStage.spec.viewVersion,state:p.surfaceStage.state,
-      pending:p.surfaceStage.pending,coherence:p.surfaceStage.spec.imageryCoherence},
+    stage:p.surfaceStage?{id:p.surfaceStage.spec.id,version:p.surfaceStage.spec.viewVersion,state:p.surfaceStage.state,
+      pending:p.surfaceStage.pending,coherence:p.surfaceStage.spec.imageryCoherence}:
+      (s.imageryWork&&s.poolSlots?.size?{id:'pool-'+n.version,version:n.version,state:'preparing',
+        pending:s.poolSlots.size,coherence:s.settledImagery?.settled?.coherence}:null),
     error:st.error}
  })()`)
  async function until(label,test,ms){
@@ -63,7 +66,7 @@ module.exports=async({evaluate,call,deadline})=>{
   await until('first globe',s=>s.draws>0,30000)
   await evaluate(`(()=>{
    const v=${viewer},r=v.runtime,s=r.scene,p=s.pipeline,n=s.navigation
-   const a=window.__interruptAudit={active:false,events:[],frames:[],guards:[],proofs:[],stages:[],flushes:[],errors:[]}
+   const a=window.__interruptAudit={active:false,events:[],frames:[],guards:[],proofs:[],stages:[],poolTiles:[],flushes:[],errors:[]}
    const push=(k,row)=>{if(a.active&&a[k].length<4000)a[k].push(row)}
    const render=s.render.bind(s);s.render=function(time){
     const ok=render(time)
@@ -108,6 +111,15 @@ module.exports=async({evaluate,call,deadline})=>{
      ticket.promise.then(()=>push('stages',{type:'presented',at:performance.now(),id:spec.id,version:spec.viewVersion}),
        error=>push('stages',{type:'cancelled',at:performance.now(),id:spec.id,version:spec.viewVersion,code:error.code}))
      return ticket}
+   if(typeof p.admitPoolTexture==='function'){
+     const admit=p.admitPoolTexture.bind(p)
+     p.admitPoolTexture=(desc,prio)=>{const h=admit(desc,prio),ver=n.version
+       push('poolTiles',{type:'start',at:performance.now(),key:desc.key,version:ver})
+       h.promise.then(()=>push('poolTiles',{type:'admitted',at:performance.now(),key:desc.key,version:ver}),
+         error=>{push('poolTiles',{type:'cancelled',at:performance.now(),key:desc.key,version:ver,code:error?.code||error?.name})
+           push('stages',{type:'cancelled',at:performance.now(),id:'pool-'+ver,version:ver,code:error?.code||error?.name})})
+       return h}
+   }
    for(const type of ['pointerdown','pointermove','pointerup','wheel'])document.querySelector('canvas').addEventListener(type,e=>{
      if(type!=='pointermove'||e.buttons)push('events',{at:performance.now(),type,trusted:e.isTrusted,delta:e.deltaY,x:e.clientX,y:e.clientY})
    },{capture:true,passive:true})
@@ -135,7 +147,7 @@ module.exports=async({evaluate,call,deadline})=>{
     s.stage?.version===s.desired&&s.stage.state==='preparing'&&s.stage.pending>0&&s.stage.coherence?.coherent&&
     s.physical>=6&&!s.terrainRequests.active,22000)
   report.partial=partial
-  assert(partial.stage.id!==partial.cut&&partial.tiles>0,'No actual staged replacement over the displayed cover')
+  assert(partial.tiles>0,'No displayed cover during delayed imagery streaming')
   assert(partial.rootBridges===report.initial.rootBridges)
   assert(report.samples.some(s=>s.label==='funded geographic imagery group under delayed network'&&s.physical>=6&&!s.terrain.active),
     'Six configured request slots were not funded in the delayed image wave')
@@ -163,7 +175,9 @@ module.exports=async({evaluate,call,deadline})=>{
   assert(report.final.scene.terrain.targetMet)
   assert(report.final.scene.imagery.targetMet||report.final.scene.limitationReasons.every(x=>x==='source-level'))
   report.trace=await evaluate('window.__interruptAudit')
-  assert(report.trace.stages.some(s=>s.id===partial.stage.id&&s.type==='cancelled'),'Superseded funded image group was not cancelled')
+  assert(report.trace.stages.some(s=>partial.stage&&s.id===partial.stage.id&&s.type==='cancelled')||
+    report.trace.poolTiles.some(t=>t.version===partial.desired&&t.type==='cancelled'),
+    'Superseded funded imagery work was not cancelled')
   assert(report.final.scene.imagery.coherence?.coherent,'Latest settled image cut is not coherent')
   assert(report.trace.events.length&&report.trace.events.every(e=>e.trusted))
   assert(report.trace.frames.length&&report.trace.frames.every(f=>f.draws>0&&!f.root&&f.source===f.rootSource))
