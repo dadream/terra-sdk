@@ -1,0 +1,926 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terra SDK 轻量级架构交互式全景剖析（ABI 52 · a5a0b24）</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --bg-elev: #11182c;
+    --bg-card: #161f38;
+    --bg-card-hover: #1d2848;
+    --border: #283558;
+    --border-soft: #1f2a48;
+    --text: #e6ecf8;
+    --text-dim: #9aa7c4;
+    --text-muted: #6f7da0;
+    --accent: #38bdf8;
+    --l5: #6366f1;
+    --l4: #06b6d4;
+    --l3: #f59e0b;
+    --l2: #10b981;
+    --l1: #a855f7;
+    --l0: #f43f5e;
+    --legacy: #ef4444;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --shadow: 0 10px 30px rgba(0, 0, 0, .38);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  [data-theme="light"] {
+    --bg: #f4f7fc;
+    --bg-elev: #ffffff;
+    --bg-card: #ffffff;
+    --bg-card-hover: #f1f5fb;
+    --border: #d5dfef;
+    --border-soft: #e6edf8;
+    --text: #111b33;
+    --text-dim: #49597a;
+    --text-muted: #7081a1;
+    --accent: #0284c7;
+    --shadow: 0 6px 20px rgba(15, 23, 42, .08);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.5; }
+  a { color: var(--accent); text-decoration: none; }
+  code, pre { font-family: var(--mono); }
+  .app { min-height: 100vh; display: flex; flex-direction: column; }
+
+  /* Header */
+  header.topbar {
+    position: sticky; top: 0; z-index: 30;
+    background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px;
+    display: flex; flex-wrap: wrap; gap: 14px; align-items: center; justify-content: space-between;
+  }
+  .brand h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: .2px; display: flex; align-items: center; gap: 10px; }
+  .brand .sub { font-size: 12px; color: var(--text-dim); font-family: var(--mono); margin-top: 2px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px;
+    border-radius: 999px; font-size: 11px; font-weight: 600; font-family: var(--mono);
+    background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  .pill.ok { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+  .pill.warn { background: color-mix(in srgb, var(--warn) 15%, transparent); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+  .header-actions { display: flex; align-items: center; gap: 10px; }
+  .btn {
+    border: 1px solid var(--border); background: var(--bg-card); color: var(--text);
+    padding: 6px 12px; border-radius: 8px; cursor: pointer; font-size: 12.5px; font-weight: 500;
+    transition: .15s border-color, .15s background;
+  }
+  .btn:hover { background: var(--bg-card-hover); border-color: var(--accent); }
+  .btn.active { background: var(--accent); color: #04101f; border-color: var(--accent); font-weight: 600; }
+
+  /* KPI strip */
+  .kpi-strip {
+    display: grid; grid-template-columns: repeat(6, minmax(150px, 1fr)); gap: 12px;
+    padding: 16px 24px 10px; max-width: 1680px; width: 100%; margin: 0 auto;
+  }
+  @media (max-width: 1180px) { .kpi-strip { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 640px) { .kpi-strip { grid-template-columns: repeat(2, 1fr); } }
+  .kpi {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px 14px; box-shadow: var(--shadow);
+  }
+  .kpi .label { font-size: 11.5px; color: var(--text-dim); margin-bottom: 4px; }
+  .kpi .val { font-size: 20px; font-weight: 700; font-family: var(--mono); letter-spacing: -.3px; }
+  .kpi .meta { font-size: 11.5px; color: var(--text-muted); margin-top: 3px; font-family: var(--mono); }
+
+  /* Tabs */
+  nav.tabs {
+    padding: 8px 24px 0; max-width: 1680px; width: 100%; margin: 0 auto;
+    display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--border);
+  }
+  .tab-btn {
+    padding: 10px 15px; border: 1px solid transparent; border-bottom: none;
+    background: transparent; color: var(--text-dim); cursor: pointer;
+    border-radius: 10px 10px 0 0; font-size: 13px; font-weight: 600;
+    transition: .15s color, .15s background;
+  }
+  .tab-btn:hover { color: var(--text); background: color-mix(in srgb, var(--bg-card) 60%, transparent); }
+  .tab-btn.active {
+    background: var(--bg-elev); color: var(--accent);
+    border-color: var(--border); position: relative; top: 1px; border-bottom: 1px solid var(--bg-elev);
+  }
+
+  /* Main layout */
+  .main-wrap {
+    max-width: 1680px; width: 100%; margin: 0 auto; padding: 18px 24px 48px;
+    display: grid; grid-template-columns: 1fr; gap: 18px;
+  }
+  .main-wrap.with-drawer { grid-template-columns: minmax(0, 1fr) 360px; align-items: start; }
+  @media (max-width: 1160px) { .main-wrap.with-drawer { grid-template-columns: 1fr; } }
+
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .card {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 14px;
+    padding: 18px; box-shadow: var(--shadow); margin-bottom: 16px;
+  }
+  .card h2 { margin: 0 0 6px; font-size: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .card .lead { margin: 0 0 14px; font-size: 13px; color: var(--text-dim); }
+
+  /* Toolbar */
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+  .toolbar input[type="search"], .toolbar select {
+    background: var(--bg-card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; font-size: 12.5px; outline: none;
+  }
+  .toolbar input[type="search"]:focus, .toolbar select:focus { border-color: var(--accent); }
+
+  /* Layer blocks */
+  .layer-band {
+    border: 1px solid var(--border); border-left-width: 5px; border-radius: 12px;
+    padding: 14px 16px; margin-bottom: 12px; background: var(--bg-card);
+  }
+  .layer-band[data-layer="L5"] { border-left-color: var(--l5); }
+  .layer-band[data-layer="L4"] { border-left-color: var(--l4); }
+  .layer-band[data-layer="L3"] { border-left-color: var(--l3); }
+  .layer-band[data-layer="L2"] { border-left-color: var(--l2); }
+  .layer-band[data-layer="L1"] { border-left-color: var(--l1); }
+  .layer-band[data-layer="L0"] { border-left-color: var(--l0); }
+  .layer-band[data-layer="LEGACY"] { border-style: dashed; border-color: color-mix(in srgb, var(--legacy) 55%, var(--border)); border-left-width: 5px; border-left-style: solid; border-left-color: var(--legacy); background: color-mix(in srgb, var(--legacy) 5%, var(--bg-card)); }
+  .layer-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+  .layer-title { font-weight: 700; font-size: 14.5px; display: flex; align-items: center; gap: 8px; }
+  .layer-desc { font-size: 12.5px; color: var(--text-dim); }
+  .layer-stat { font-family: var(--mono); font-size: 11.5px; color: var(--text-muted); }
+
+  .boundary-line {
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    margin: 10px 0; padding: 7px 14px; border-radius: 8px; font-size: 12px; font-weight: 600;
+    color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent);
+    border: 1px dashed color-mix(in srgb, var(--ok) 45%, transparent); font-family: var(--mono);
+  }
+
+  .mod-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 9px; }
+  .mod-chip {
+    background: var(--bg-elev); border: 1px solid var(--border); border-radius: 9px;
+    padding: 9px 11px; cursor: pointer; transition: .14s transform, .14s border-color, .14s opacity;
+    text-align: left; display: flex; flex-direction: column; gap: 4px;
+  }
+  .mod-chip:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .mod-chip.selected { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+  .mod-chip.dim { opacity: .26; }
+  .mod-chip .top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .mod-chip .name { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--text); word-break: break-all; }
+  .mod-chip .dir { font-family: var(--mono); font-size: 10.5px; color: var(--text-muted); }
+  .mod-chip .meta { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--text-dim); font-family: var(--mono); }
+  .badges { display: inline-flex; gap: 3px; }
+  .b {
+    font-size: 10px; font-family: var(--mono); font-weight: 700; padding: 1px 5px; border-radius: 4px;
+    background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent);
+  }
+  .b.W { background: color-mix(in srgb, var(--l1) 18%, transparent); color: var(--l1); }
+  .b.M { background: color-mix(in srgb, var(--l2) 18%, transparent); color: var(--l2); }
+  .b.C { background: color-mix(in srgb, var(--l0) 18%, transparent); color: var(--l0); }
+  .b.O2 { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+
+  /* Inspector Drawer */
+  aside.drawer {
+    position: sticky; top: 82px; background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: 14px; padding: 16px; box-shadow: var(--shadow); display: none;
+    max-height: calc(100vh - 102px); overflow-y: auto;
+  }
+  aside.drawer.open { display: block; }
+  .drawer-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; border-bottom: 1px solid var(--border-soft); padding-bottom: 10px; margin-bottom: 12px; }
+  .drawer-head h3 { margin: 0; font-size: 14.5px; font-family: var(--mono); word-break: break-all; }
+  .drawer-sec { margin-top: 12px; }
+  .drawer-sec h4 { margin: 0 0 6px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .5px; color: var(--text-muted); }
+  .dep-list { display: flex; flex-direction: column; gap: 4px; }
+  .dep-link {
+    background: var(--bg-card); border: 1px solid var(--border-soft); border-radius: 6px;
+    padding: 5px 8px; font-family: var(--mono); font-size: 11.5px; color: var(--text);
+    cursor: pointer; text-align: left; display: flex; justify-content: space-between;
+  }
+  .dep-link:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* SVG diagrams */
+  .svg-stage {
+    width: 100%; overflow-x: auto; background: var(--bg-card); border: 1px solid var(--border-soft);
+    border-radius: 12px; padding: 12px;
+  }
+  svg.diagram { display: block; width: 100%; height: auto; min-width: 860px; font-family: var(--sans); }
+  .graph-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 14px; }
+  @media (max-width: 1024px) { .graph-wrap { grid-template-columns: 1fr; } }
+  .node-g { cursor: pointer; transition: opacity .15s; }
+  .node-g rect { transition: stroke .15s, stroke-width .15s; }
+  .edge-path { fill: none; stroke: var(--border); stroke-width: 1.25; opacity: .52; transition: opacity .15s, stroke .15s, stroke-width .15s; }
+  .edge-path.in { stroke: var(--l2); stroke-width: 2.2; opacity: 1; }
+  .edge-path.out { stroke: var(--l3); stroke-width: 2.2; opacity: 1; }
+  .edge-path.dim { opacity: .07; }
+  .node-g.dim { opacity: .18; }
+
+  /* Tables & Charts */
+  table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.tbl th, table.tbl td { border-bottom: 1px solid var(--border-soft); padding: 8px 10px; text-align: left; vertical-align: top; }
+  table.tbl th { font-size: 11.5px; color: var(--text-dim); font-weight: 600; background: color-mix(in srgb, var(--bg-card) 80%, transparent); }
+  table.tbl td.num { font-family: var(--mono); text-align: right; white-space: nowrap; }
+
+  .bars { display: flex; flex-direction: column; gap: 10px; }
+  .bar-row { display: grid; grid-template-columns: 190px 1fr 115px; gap: 10px; align-items: center; font-size: 12px; }
+  @media (max-width: 720px) { .bar-row { grid-template-columns: 120px 1fr 80px; } }
+  .bar-track { height: 22px; background: var(--bg); border: 1px solid var(--border-soft); border-radius: 6px; overflow: hidden; display: flex; }
+  .seg { height: 100%; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; font-family: var(--mono); color: #050a14; overflow: hidden; white-space: nowrap; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+  .export-group { border: 1px solid var(--border); border-radius: 10px; padding: 12px; background: var(--bg-card); }
+  .export-item { padding: 6px 0; border-top: 1px solid var(--border-soft); font-size: 12px; }
+  .export-item:first-of-type { border-top: none; }
+  .export-fn { font-family: var(--mono); font-weight: 700; color: var(--accent); }
+
+  .status-box { border: 1px solid var(--border); border-left-width: 4px; border-radius: 10px; padding: 12px 14px; background: var(--bg-card); margin-bottom: 10px; }
+  .status-box.ok { border-left-color: var(--ok); }
+  .status-box.warn { border-left-color: var(--warn); }
+  .status-box h3 { margin: 0 0 4px; font-size: 14px; }
+  .status-box p { margin: 0; font-size: 12.5px; color: var(--text-dim); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <h1>
+        Terra SDK 轻量级架构交互式全景图
+        <span class="pill">ABI 52 · Worker v3</span>
+        <span class="pill ok">Zero-DOM AST Verified</span>
+      </h1>
+      <div class="sub">Worktree: terra-sdk-lightweight · Branch: feature/lightweight-sdk · HEAD: a5a0b24 · Release 0.1.0 (fd6f281040f9…)</div>
+    </div>
+    <div class="header-actions">
+      <button class="btn" id="theme-toggle" type="button">切换浅色/深色主题</button>
+    </div>
+  </header>
+
+  <section class="kpi-strip" id="kpi-strip"></section>
+
+  <nav class="tabs" id="tab-nav">
+    <button class="tab-btn active" data-tab="layers">1. 六层架构蓝图</button>
+    <button class="tab-btn" data-tab="pipeline">2. 数据流与切面状态机</button>
+    <button class="tab-btn" data-tab="graph">3. 模块依赖图谱 (69 / 136 边)</button>
+    <button class="tab-btn" data-tab="memory">4. 三档内存与包体瘦身</button>
+    <button class="tab-btn" data-tab="wasm">5. Wasm ABI 52 与 C++14 内核</button>
+    <button class="tab-btn" data-tab="health">6. 架构健康度与演进热点</button>
+  </nav>
+
+  <main class="main-wrap" id="main-wrap">
+    <div class="content-col">
+      <!-- TAB 1: LAYERS -->
+      <section class="tab-panel active" id="panel-layers">
+        <div class="card">
+          <h2>六层架构分层全景（严格 HAL 隔离 + 单一所有权 FramePipeline）</h2>
+          <p class="lead">点击任意模块卡片可在右侧打开源码路径、LOC、目标平台与完整上下游调用关系；旧 ABI 49 运行时已从桌面 Web 发行图完全剔除，保留在虚线隔离区等待 v0.3.0 物理删码。</p>
+          <div class="toolbar">
+            <button class="btn active" data-filter="ALL">全部资产</button>
+            <button class="btn" data-filter="B">Browser 发行图 (59 JS)</button>
+            <button class="btn" data-filter="W">Worker 图 (16 JS)</button>
+            <button class="btn" data-filter="M">MiniProgram 候选图 (58 JS)</button>
+            <button class="btn" data-filter="CPP">C++14 核心 (21 源码)</button>
+            <input type="search" id="layer-search" placeholder="过滤文件名或关键字…">
+          </div>
+          <div id="layers-container"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: PIPELINE & LIFECYCLE -->
+      <section class="tab-panel" id="panel-pipeline">
+        <div class="card">
+          <h2>运行时执行链路与多模式切换</h2>
+          <p class="lead">切换三种真实运行模式查看跨线程边界、零拷贝缓冲区流转与异常恢复机制。</p>
+          <div class="toolbar">
+            <button class="btn active" data-flow="worker">Worker 并发模式（桌面默认）</button>
+            <button class="btn" data-flow="direct">Direct 主线程模式（单线程保底）</button>
+            <button class="btn" data-flow="restore">WebGL Context Lost 恢复链路</button>
+          </div>
+          <div class="svg-stage" id="flow-svg-wrap"></div>
+        </div>
+        <div class="card">
+          <h2>双槽原子切面交接 · 4 态 Pin · idleGpuAssets 复用状态机</h2>
+          <p class="lead">完整闭合切面全部上传完成前绝不切换 displayedCut；desktop 档位释放的非当前纹理/几何进入 idleGpuAssets 保留复用并按缺口逆序驱逐，杜绝频繁重建。</p>
+          <div class="toolbar">
+            <button class="btn active" data-sm="all">全流程状态</button>
+            <button class="btn" data-sm="handoff">原子交换与根桥接</button>
+            <button class="btn" data-sm="retire">桌面缓存复用与围栏退役</button>
+          </div>
+          <div class="svg-stage" id="sm-svg-wrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DEPENDENCY GRAPH -->
+      <section class="tab-panel" id="panel-graph">
+        <div class="card">
+          <h2>69 个轻量 JS 模块真实依赖有向图（136 条 require() 边）</h2>
+          <p class="lead">按 L5→L1 分层排列，所有边均来自仓库真实模块图。悬停或点击节点高亮绿（上游调用方）与橙（下游依赖），并联动右侧详情抽屉。</p>
+          <div class="toolbar">
+            <input type="search" id="graph-search" placeholder="搜索模块（如 frame_pipeline）…">
+            <select id="graph-target">
+              <option value="ALL">全部平台目标 (69)</option>
+              <option value="B">Browser Bundle (59)</option>
+              <option value="W">Web Worker (16)</option>
+              <option value="M">MiniProgram Bundle (58)</option>
+            </select>
+            <button class="btn" id="graph-reset" type="button">重置高亮</button>
+          </div>
+          <div class="graph-wrap">
+            <div class="svg-stage" id="dep-svg-wrap"></div>
+            <div>
+              <div class="card" style="margin-bottom:12px;padding:12px;">
+                <h2 style="font-size:13.5px;">核心被依赖枢纽（扇入 Top 8）</h2>
+                <div id="top-in" class="dep-list"></div>
+              </div>
+              <div class="card" style="margin-bottom:0;padding:12px;">
+                <h2 style="font-size:13.5px;">核心编排枢纽（扇出 Top 8）</h2>
+                <div id="top-out" class="dep-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: MEMORY & FOOTPRINT -->
+      <section class="tab-panel" id="panel-memory">
+        <div class="grid-2">
+          <div class="card">
+            <h2>三档全口径内存预算对比（MiB）</h2>
+            <p class="lead">源自 lightweight_profile.js：包含 Wasm Arena、输入暂存、GPU 几何/纹理与帧缓冲；desktop 独占 preferVisible 与 retain 缓存保留。</p>
+            <div class="bars" id="profile-bars"></div>
+            <div style="margin-top:14px;overflow-x:auto;">
+              <table class="tbl" id="profile-table"></table>
+            </div>
+          </div>
+          <div class="card">
+            <h2>包体瘦身实测：ABI 49 vs ABI 52（18766 现网）</h2>
+            <p class="lead">桌面 Web 三件套由 B1 基线 2,406,171 B 降至现网 695,031 B（-71.1%）；小程序候选核心 Wasm+minified JS 为 358,379 B（距 350 KiB 上限余 21 B）。</p>
+            <div class="bars" id="bundle-bars"></div>
+            <h2 style="margin-top:20px;">代码规模分布（LOC）</h2>
+            <div class="bars" id="loc-bars"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: WASM ABI & C++ -->
+      <section class="tab-panel" id="panel-wasm">
+        <div class="card">
+          <h2>Wasm ABI 52 全部 23 个 C 导出矩阵（-Oz -flto / 热路径 -O2）</h2>
+          <p class="lead">配置 STANDALONE_WASM=1、IMPORTED_MEMORY=1（宿主硬封顶）、ALLOW_MEMORY_GROWTH=1。所有指针/视图返回值仅在当次无分配同步区间有效。</p>
+          <div class="grid-2" id="export-groups"></div>
+        </div>
+        <div class="card">
+          <h2>21 个 C++14 核心源文件构成（7,121 LOC）</h2>
+          <p class="lead">对 cbdam_height.cpp、cbdam_hierarchy.cpp、surface_mesh.cpp 保留 -O2 确保解码与曲面吞吐；其余控制、模型与 存储代码采用 -Oz -flto 极致压缩。</p>
+          <div class="bars" id="cpp-bars"></div>
+        </div>
+      </section>
+
+      <!-- TAB 6: HEALTH & EVOLUTION -->
+      <section class="tab-panel" id="panel-health">
+        <div class="card">
+          <h2>架构已落地关键优化（截至 HEAD a5a0b24 / 2026-12-01）</h2>
+          <div class="grid-2" id="health-done"></div>
+        </div>
+        <div class="card">
+          <h2>当前演进焦点与下一阶段里程碑（v0.2.0 → v0.4.0）</h2>
+          <div class="grid-2" id="health-todo"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- INSPECTOR DRAWER -->
+    <aside class="drawer" id="inspector">
+      <div class="drawer-head">
+        <div>
+          <h3 id="ins-name">模块详情</h3>
+          <div id="ins-path" style="font-size:11.5px;color:var(--text-muted);font-family:var(--mono);margin-top:2px;"></div>
+        </div>
+        <button class="btn" id="ins-close" type="button" style="padding:3px 9px;">关闭</button>
+      </div>
+      <div id="ins-body"></div>
+    </aside>
+  </main>
+</div>
+
+<script id="arch-data" type="application/json">{"generatedAt":"2026-12-01","headCommit":"a5a0b24","releaseId":"fd6f281040f9ed00a35fcbe4197eb7361f9f6b3cca4538c6cd9c4576d6cc1cb7","releaseVersion":"0.1.0","abi":52,"workerProtocol":3,"counts":{"browserJs":59,"workerJs":16,"miniJs":58,"lightweightJsUnion":69,"lightweightJsLoc":10515,"edges":136,"cppFiles":21,"cppLoc":7142,"wasmExports":23,"legacyJsFiles":7,"legacyJsLoc":6863},"assets":{"legacyAbi49":{"bundle":1392116,"worker":502163,"wasm":511892,"total":2406171},"lightweightAbi52":{"bundle":494750,"worker":84471,"wasm":115810,"total":695031},"miniCore":{"wasm":115810,"minifiedJs":242569,"total":358379,"limitBytes":358400}},"profiles":[{"name":"mini","label":"微信小程序 / 低端端","target":"WX / Low-end Mobile","dpr":1.75,"sse":1.8,"wasm":36,"input":8,"cpuExtra":4,"cpuTotal":48,"geometry":12,"textures":36,"fb":6,"tiles":96,"maxTiles":144,"records":5,"heights":15,"conc":4,"mipmaps":false,"retainGeom":false,"retainTex":false,"preferVis":false},{"name":"mobile","label":"手机 H5 / 原生外壳","target":"Mobile H5 / Shell","dpr":2,"sse":1.5,"wasm":64,"input":12,"cpuExtra":4,"cpuTotal":80,"geometry":24,"textures":96,"fb":12,"tiles":256,"maxTiles":384,"records":10,"heights":26,"conc":6,"mipmaps":false,"retainGeom":false,"retainTex":false,"preferVis":false},{"name":"desktop","label":"桌面 Web（v0.1.0 默认）","target":"Desktop Chromium/WebGL2","dpr":2,"sse":1.25,"wasm":160,"input":16,"cpuExtra":8,"cpuTotal":184,"geometry":64,"textures":136,"fb":32,"tiles":384,"maxTiles":544,"records":20,"heights":80,"conc":6,"mipmaps":true,"retainGeom":true,"retainTex":true,"preferVis":true}],"modules":[{"id":"adapters/browser/browser_request.js","name":"browser_request.js","dir":"adapters/browser","layer":"L2","loc":69,"bytes":3168,"targets":["B","",""],"deps":["sdk/js/transport/response_limits.js"],"dependents":["adapters/browser/lightweight_viewer.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"adapters/browser/image_decode.js","name":"image_decode.js","dir":"adapters/browser","layer":"L2","loc":57,"bytes":2781,"targets":["B","",""],"deps":["sdk/js/imagery/encoded_image.js","sdk/js/imagery/image_decode_budget.js"],"dependents":["adapters/browser/lightweight_viewer.js"],"desc":"基于 Blob + createImageBitmap + ImageBitmap.close() 的浏览器原生解码 HAL。"},{"id":"adapters/browser/interaction.js","name":"interaction.js","dir":"adapters/browser","layer":"L2","loc":68,"bytes":3086,"targets":["B","",""],"deps":["sdk/js/diagnostics/timing.js"],"dependents":["adapters/browser/lightweight_viewer.js"],"desc":"可选 DOM Pointer/Wheel 事件绑定器，向便携式 TerraInteractionController 输入标准包。"},{"id":"adapters/browser/lightweight_viewer.js","name":"lightweight_viewer.js","dir":"adapters/browser","layer":"L5","loc":53,"bytes":3142,"targets":["B","",""],"deps":["adapters/browser/browser_request.js","adapters/browser/image_decode.js","adapters/browser/interaction.js","adapters/browser/task_runner.js","adapters/browser/transport.js","adapters/wasm/lightweight/core_facade.js","adapters/wasm/lightweight/core_worker_facade.js","adapters/wasm/lightweight/terra_abi.js","adapters/webgl/viewer_render_hal.js","sdk/js/api/viewer_api.js","sdk/js/runtime/lightweight_viewer.js","sdk/js/transport/viewer_request.js"],"dependents":[],"desc":"浏览器桌面端组合根：注入 Browser TaskRunner/Transport/ImageDecodeHAL/WebGLRenderHAL，支持 Worker 与 Direct 模式。"},{"id":"adapters/browser/lightweight_worker.js","name":"lightweight_worker.js","dir":"adapters/browser","layer":"L2","loc":31,"bytes":1358,"targets":["","W",""],"deps":["adapters/browser/task_timers.js","adapters/browser/transport.js","adapters/wasm/lightweight/core_worker_bootstrap.js","adapters/wasm/lightweight/terra_abi.js"],"dependents":[],"desc":"Browser Web Worker 入口脚本：安装消息路由并加载独立 113 KiB Wasm。"},{"id":"adapters/browser/task_runner.js","name":"task_runner.js","dir":"adapters/browser","layer":"L2","loc":23,"bytes":1039,"targets":["B","",""],"deps":["adapters/browser/task_timers.js","sdk/js/runtime/task_runner.js"],"dependents":["adapters/browser/lightweight_viewer.js"],"desc":"Browser TaskRunner：绑定 Canvas 所属 Window，防止 iframe 上下文定时器 Receiver 报错。"},{"id":"adapters/browser/task_timers.js","name":"task_timers.js","dir":"adapters/browser","layer":"L2","loc":24,"bytes":909,"targets":["B","W",""],"deps":[],"dependents":["adapters/browser/lightweight_worker.js","adapters/browser/task_runner.js"],"desc":"优先使用 scheduler.postTask + AbortController 替代受浏览器 4 ms 嵌套节流的 setTimeout(0)。"},{"id":"adapters/browser/transport.js","name":"transport.js","dir":"adapters/browser","layer":"L2","loc":64,"bytes":3225,"targets":["B","W",""],"deps":["sdk/js/transport/hal_response.js","sdk/js/transport/response_limits.js"],"dependents":["adapters/browser/lightweight_viewer.js","adapters/browser/lightweight_worker.js"],"desc":"fetch + AbortController + ReadableStream 双重字节上限校验流式读取（supportsPhysicalAbort = true）。"},{"id":"adapters/miniprogram/image_decode.js","name":"image_decode.js","dir":"adapters/miniprogram","layer":"L2","loc":87,"bytes":4579,"targets":["","","M"],"deps":["sdk/js/imagery/encoded_image.js","sdk/js/imagery/image_decode_budget.js"],"dependents":["adapters/miniprogram/lightweight_viewer.js"],"desc":"小程序 Canvas createImage() 复用池 + arrayBufferToBase64 解码 HAL（释放时等待旧回调并以 1×1 PNG 重置）。"},{"id":"adapters/miniprogram/lightweight_viewer.js","name":"lightweight_viewer.js","dir":"adapters/miniprogram","layer":"L5","loc":32,"bytes":1842,"targets":["","","M"],"deps":["adapters/miniprogram/image_decode.js","adapters/miniprogram/task_runner.js","adapters/miniprogram/transport.js","adapters/miniprogram/wx_request.js","adapters/wasm/lightweight/core_facade.js","adapters/wasm/lightweight/terra_abi.js","adapters/webgl/viewer_render_hal.js","sdk/js/api/viewer_api.js","sdk/js/runtime/lightweight_viewer.js","sdk/js/transport/viewer_request.js"],"dependents":[],"desc":"微信小程序端组合根：注入 Canvas rAF TaskRunner、wx.request Transport、复用池解码器，走 Direct 单线程。"},{"id":"adapters/miniprogram/task_runner.js","name":"task_runner.js","dir":"adapters/miniprogram","layer":"L2","loc":23,"bytes":1135,"targets":["","","M"],"deps":["sdk/js/runtime/task_runner.js"],"dependents":["adapters/miniprogram/lightweight_viewer.js"],"desc":"基于 Canvas requestAnimationFrame 与 wx.getPerformance 的小程序单线程时间片调度器。"},{"id":"adapters/miniprogram/terra_cloudbase_transport.js","name":"terra_cloudbase_transport.js","dir":"adapters/miniprogram","layer":"L2","loc":66,"bytes":2668,"targets":["","","M"],"deps":["sdk/js/core/viewer_common.js","sdk/js/transport/response_limits.js"],"dependents":[],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"adapters/miniprogram/terra_miniprogram_interaction.js","name":"terra_miniprogram_interaction.js","dir":"adapters/miniprogram","layer":"L2","loc":82,"bytes":2230,"targets":["","","M"],"deps":[],"dependents":[],"desc":"小程序 Touch 事件适配器（待补齐双指转单指无缝衔接）。"},{"id":"adapters/miniprogram/transport.js","name":"transport.js","dir":"adapters/miniprogram","layer":"L2","loc":99,"bytes":4971,"targets":["","","M"],"deps":["sdk/js/transport/hal_response.js","sdk/js/transport/response_limits.js"],"dependents":["adapters/miniprogram/lightweight_viewer.js"],"desc":"小程序双模传输：wx.request 支持 RequestTask.abort（真中断）；wx.cloud.callContainer 标为 supportsPhysicalAbort=false（保槽至完成）。"},{"id":"adapters/miniprogram/wx_request.js","name":"wx_request.js","dir":"adapters/miniprogram","layer":"L2","loc":37,"bytes":1637,"targets":["","","M"],"deps":["sdk/js/transport/response_limits.js"],"dependents":["adapters/miniprogram/lightweight_viewer.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"adapters/wasm/lightweight/core_contract.js","name":"core_contract.js","dir":"adapters/wasm/lightweight","layer":"L1","loc":76,"bytes":5232,"targets":["B","W","M"],"deps":["sdk/js/terrain/imagery_error.js","sdk/js/terrain/terrain_record.js"],"dependents":["adapters/wasm/lightweight/core_facade.js","adapters/wasm/lightweight/core_worker_bootstrap.js","adapters/wasm/lightweight/core_worker_endpoint.js","adapters/wasm/lightweight/core_worker_facade.js"],"desc":"Worker 协议 v3 校验、几何采样/UV 准备额度精确公式、4 项批处理限制。"},{"id":"adapters/wasm/lightweight/core_facade.js","name":"core_facade.js","dir":"adapters/wasm/lightweight","layer":"L1","loc":315,"bytes":15668,"targets":["B","W","M"],"deps":["adapters/wasm/lightweight/core_contract.js","sdk/js/terrain/imagery_error.js","sdk/js/terrain/quadrant_mesh.js","sdk/js/terrain/surface_normals.js","sdk/js/transport/hal_response.js"],"dependents":["adapters/browser/lightweight_viewer.js","adapters/miniprogram/lightweight_viewer.js","adapters/wasm/lightweight/core_worker_bootstrap.js"],"desc":"独占数值核心 Direct 执行器：串行 exchangeSteps、3 槽捕获租约、分片表面采样及梯度法线生成。"},{"id":"adapters/wasm/lightweight/core_worker_bootstrap.js","name":"core_worker_bootstrap.js","dir":"adapters/wasm/lightweight","layer":"L1","loc":55,"bytes":2889,"targets":["","W",""],"deps":["adapters/wasm/lightweight/core_contract.js","adapters/wasm/lightweight/core_facade.js","adapters/wasm/lightweight/core_worker_endpoint.js","sdk/js/runtime/task_runner.js"],"dependents":["adapters/browser/lightweight_worker.js"],"desc":"Worker 端早期消息队列与安全停机包装器（防止异步加载 Wasm 期间提前 destroy 丢 stop 指令）。"},{"id":"adapters/wasm/lightweight/core_worker_endpoint.js","name":"core_worker_endpoint.js","dir":"adapters/wasm/lightweight","layer":"L1","loc":137,"bytes":6996,"targets":["","W",""],"deps":["adapters/wasm/lightweight/core_contract.js","sdk/js/transport/hal_response.js"],"dependents":["adapters/wasm/lightweight/core_worker_bootstrap.js"],"desc":"Worker 端执行器终点：响应 batch / cancel / stop 并返回独占几何缓冲。"},{"id":"adapters/wasm/lightweight/core_worker_facade.js","name":"core_worker_facade.js","dir":"adapters/wasm/lightweight","layer":"L1","loc":351,"bytes":19774,"targets":["B","",""],"deps":["adapters/wasm/lightweight/core_contract.js","sdk/js/terrain/imagery_error.js","sdk/js/terrain/quadrant_mesh.js","sdk/js/terrain/surface_normals.js","sdk/js/transport/hal_response.js"],"dependents":["adapters/browser/lightweight_viewer.js"],"desc":"主线程 Worker 代理：将数值与采样请求合并为最多 4 项批次，Transferable 独占 ArrayBuffer，安全等待 stopped/exit 凭证。"},{"id":"adapters/wasm/lightweight/terra_abi.js","name":"terra_abi.js","dir":"adapters/wasm/lightweight","layer":"L1","loc":300,"bytes":17926,"targets":["B","W","M"],"deps":["adapters/wasm/terra_imports.js"],"dependents":["adapters/browser/lightweight_viewer.js","adapters/browser/lightweight_worker.js","adapters/miniprogram/lightweight_viewer.js"],"desc":"轻量 ABI 52 Wasm 加载器：校验结构体 sizeof 布局、通过 IMPORTED_MEMORY 注入宿主硬上限 WebAssembly.Memory、安全处理 memory.grow。"},{"id":"adapters/wasm/terra_imports.js","name":"terra_imports.js","dir":"adapters/wasm","layer":"L1","loc":49,"bytes":1831,"targets":["B","W","M"],"deps":[],"dependents":["adapters/wasm/lightweight/terra_abi.js"],"desc":"Standalone Wasm + WASI 最小宿主导入表（单调时钟 + memory growth 绑定）。"},{"id":"adapters/webgl/lightweight_surface.js","name":"lightweight_surface.js","dir":"adapters/webgl","layer":"L2","loc":118,"bytes":6858,"targets":["B","","M"],"deps":[],"dependents":["adapters/webgl/render_hal.js"],"desc":"WebGL 1.0/2.0 兼容单 Pass 四象限着色器：零 discard、保留 TBDR Early-Z、crossfade 混合、支持法线光照与对数深度。"},{"id":"adapters/webgl/render_hal.js","name":"render_hal.js","dir":"adapters/webgl","layer":"L2","loc":357,"bytes":21909,"targets":["B","","M"],"deps":["adapters/webgl/lightweight_surface.js","adapters/webgl/viewer_environment.js","sdk/js/imagery/texture_bytes.js"],"dependents":["adapters/webgl/viewer_render_hal.js"],"desc":"WebGL1/2 RenderHAL：批量上传校验、GL 状态去重（uv/cell IBO/VBO & 纹理单元复用）、WebGL2 fenceSync / WebGL1 EXT_disjoint_timer_query 退役围栏。"},{"id":"adapters/webgl/viewer_environment.js","name":"viewer_environment.js","dir":"adapters/webgl","layer":"L2","loc":121,"bytes":7661,"targets":["B","","M"],"deps":[],"dependents":["adapters/webgl/render_hal.js"],"desc":"基于全屏三角形与单 16-float 缓冲的解析单散射 Rayleigh/Mie 大气、程序化星空、太阳盘及 POI/路径叠加渲染。"},{"id":"adapters/webgl/viewer_render_hal.js","name":"viewer_render_hal.js","dir":"adapters/webgl","layer":"L2","loc":13,"bytes":485,"targets":["B","","M"],"deps":["adapters/webgl/render_hal.js"],"dependents":["adapters/browser/lightweight_viewer.js","adapters/miniprogram/lightweight_viewer.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/api/viewer_api.js","name":"viewer_api.js","dir":"sdk/js/api","layer":"L5","loc":904,"bytes":33100,"targets":["B","","M"],"deps":["sdk/js/camera/terra_camera_motion.js","sdk/js/core/viewer_common.js","sdk/js/imagery/terra_imagery_adapter.js","sdk/js/runtime/scene_state.js"],"dependents":["adapters/browser/lightweight_viewer.js","adapters/miniprogram/lightweight_viewer.js"],"desc":"公开 TerraViewer 门面 API（相机/交互/图源/环境/高程查询/状态/诊断快照），严禁外部绕过调用内部 runtime。"},{"id":"sdk/js/camera/camera_rays.js","name":"camera_rays.js","dir":"sdk/js/camera","layer":"L4","loc":31,"bytes":1308,"targets":["B","","M"],"deps":[],"dependents":["sdk/js/runtime/lightweight_viewer.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/camera/depth_encoding.js","name":"depth_encoding.js","dir":"sdk/js/camera","layer":"L4","loc":37,"bytes":1961,"targets":["B","","M"],"deps":["sdk/js/core/viewer_common.js"],"dependents":["sdk/js/terrain/terrain_scene.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/camera/eye_view.js","name":"eye_view.js","dir":"sdk/js/camera","layer":"L4","loc":58,"bytes":3585,"targets":["B","","M"],"deps":["sdk/js/camera/terra_camera_motion.js","sdk/js/core/viewer_common.js"],"dependents":["sdk/js/camera/terrain_walk.js","sdk/js/camera/view_camera.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/camera/terra_camera_motion.js","name":"terra_camera_motion.js","dir":"sdk/js/camera","layer":"L4","loc":520,"bytes":18618,"targets":["B","","M"],"deps":["sdk/js/core/viewer_common.js"],"dependents":["sdk/js/api/viewer_api.js","sdk/js/camera/eye_view.js"],"desc":"flyTo / startOrbit / playRoute 动画控制器（已移除直接宿主时钟引用，强校验注入时钟）。"},{"id":"sdk/js/camera/terra_camera_snapshot.js","name":"terra_camera_snapshot.js","dir":"sdk/js/camera","layer":"L4","loc":83,"bytes":3385,"targets":["B","","M"],"deps":[],"dependents":["sdk/js/runtime/lightweight_viewer.js","sdk/js/terrain/terrain_scene.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/camera/terrain_walk.js","name":"terrain_walk.js","dir":"sdk/js/camera","layer":"L4","loc":118,"bytes":6317,"targets":["B","","M"],"deps":["sdk/js/camera/eye_view.js","sdk/js/core/viewer_common.js"],"dependents":["sdk/js/runtime/lightweight_viewer.js"],"desc":"基于真实 CBDAM 高程采样的第一人称贴地行走控制。"},{"id":"sdk/js/camera/view_camera.js","name":"view_camera.js","dir":"sdk/js/camera","layer":"L4","loc":541,"bytes":20294,"targets":["B","","M"],"deps":["sdk/js/camera/eye_view.js","sdk/js/core/viewer_common.js"],"dependents":["sdk/js/runtime/lightweight_viewer.js"],"desc":"球面与平面视图相机模型、坐标系转换与投影辅助。"},{"id":"sdk/js/core/viewer_common.js","name":"viewer_common.js","dir":"sdk/js/core","layer":"L4","loc":462,"bytes":18722,"targets":["B","","M"],"deps":["sdk/js/resources/terrain_limits.js"],"dependents":["adapters/miniprogram/terra_cloudbase_transport.js","sdk/js/api/viewer_api.js","sdk/js/camera/depth_encoding.js","sdk/js/camera/eye_view.js","sdk/js/camera/terra_camera_motion.js","sdk/js/camera/terrain_walk.js","sdk/js/camera/view_camera.js","sdk/js/imagery/manifest_source.js","sdk/js/imagery/terra_imagery_adapter.js","sdk/js/imagery/terra_imagery_profiles.js","sdk/js/runtime/lightweight_viewer.js","sdk/js/terrain/ground_points.js","sdk/js/terrain/height_query_options.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/diagnostics/timing.js","name":"timing.js","dir":"sdk/js/diagnostics","layer":"L4","loc":51,"bytes":1964,"targets":["B","","M"],"deps":[],"dependents":["adapters/browser/interaction.js","sdk/js/runtime/frame_coordinator.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/imagery/encoded_image.js","name":"encoded_image.js","dir":"sdk/js/imagery","layer":"L4","loc":179,"bytes":9946,"targets":["B","","M"],"deps":[],"dependents":["adapters/browser/image_decode.js","adapters/miniprogram/image_decode.js","sdk/js/imagery/image_decode_budget.js","sdk/js/runtime/frame_pipeline.js"],"desc":"协作式 PNG CRC32 校验 + JPEG 全扫描 EOF/SOF 检查器（每 \u003c= 16 KiB 让出，拒绝 APNG/旋转 EXIF）。"},{"id":"sdk/js/imagery/image_decode_budget.js","name":"image_decode_budget.js","dir":"sdk/js/imagery","layer":"L4","loc":47,"bytes":2723,"targets":["B","","M"],"deps":["sdk/js/imagery/encoded_image.js"],"dependents":["adapters/browser/image_decode.js","adapters/miniprogram/image_decode.js","sdk/js/runtime/frame_pipeline.js","sdk/js/runtime/frame_surfaces.js"],"desc":"JPEG/PNG 编码与解压缩字节保守预算估算（含小程序 Base64 UTF-16 工作区）。"},{"id":"sdk/js/imagery/manifest_source.js","name":"manifest_source.js","dir":"sdk/js/imagery","layer":"L4","loc":44,"bytes":1855,"targets":["B","","M"],"deps":["sdk/js/core/viewer_common.js"],"dependents":["sdk/js/runtime/lightweight_viewer.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/imagery/terra_imagery_adapter.js","name":"terra_imagery_adapter.js","dir":"sdk/js/imagery","layer":"L4","loc":129,"bytes":6715,"targets":["B","","M"],"deps":["sdk/js/core/viewer_common.js"],"dependents":["sdk/js/api/viewer_api.js","sdk/js/imagery/terra_imagery_profiles.js","sdk/js/terrain/terrain_scene.js"],"desc":"4×2 Global Geodetic（EPSG:4326）与 TMS/WMTS 矩阵层级、坐标锚点映射适配器。"},{"id":"sdk/js/imagery/terra_imagery_profiles.js","name":"terra_imagery_profiles.js","dir":"sdk/js/imagery","layer":"L4","loc":239,"bytes":8028,"targets":["B","","M"],"deps":["sdk/js/core/viewer_common.js","sdk/js/imagery/terra_imagery_adapter.js"],"dependents":[],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/imagery/texture_bytes.js","name":"texture_bytes.js","dir":"sdk/js/imagery","layer":"L4","loc":13,"bytes":440,"targets":["B","","M"],"deps":[],"dependents":["adapters/webgl/render_hal.js","sdk/js/runtime/frame_surfaces.js","sdk/js/terrain/terrain_scene.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/interaction/terra_interaction_controller.js","name":"terra_interaction_controller.js","dir":"sdk/js/interaction","layer":"L4","loc":463,"bytes":14786,"targets":["B","","M"],"deps":[],"dependents":[],"desc":"可移植手势/输入状态机：统一指针、双指捏合、140 ms 滑窗滚轮防抖、惯性与打断结算。"},{"id":"sdk/js/resources/terrain_limits.js","name":"terrain_limits.js","dir":"sdk/js/resources","layer":"L4","loc":3,"bytes":92,"targets":["B","","M"],"deps":[],"dependents":["sdk/js/core/viewer_common.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/runtime/frame_coordinator.js","name":"frame_coordinator.js","dir":"sdk/js/runtime","layer":"L3","loc":235,"bytes":8507,"targets":["B","","M"],"deps":["sdk/js/diagnostics/timing.js"],"dependents":["sdk/js/runtime/lightweight_viewer.js"],"desc":"唯一渲染显示时钟协调器：animation → input → GPU draw submit → notify，统计 inputToApply / inputToSubmit 与 4 ms 后台工作窗口。"},{"id":"sdk/js/runtime/frame_core.js","name":"frame_core.js","dir":"sdk/js/runtime","layer":"L3","loc":168,"bytes":9826,"targets":["B","","M"],"deps":["sdk/js/runtime/request_queue.js","sdk/js/terrain/terrain_record.js","sdk/js/transport/hal_response.js"],"dependents":["sdk/js/runtime/frame_pipeline.js"],"desc":"FramePipeline 数值核心桥接：管理 Wasm Arena 额度计费、exchangeCore 联合准入与终止凭证校验。"},{"id":"sdk/js/runtime/frame_cpu_assets.js","name":"frame_cpu_assets.js","dir":"sdk/js/runtime","layer":"L3","loc":202,"bytes":11396,"targets":["B","","M"],"deps":["sdk/js/runtime/request_queue.js","sdk/js/transport/hal_response.js"],"dependents":["sdk/js/runtime/frame_pipeline.js"],"desc":"FramePipeline 共享 CPU 资产管理：限 64–256 项、按完整底层 ArrayBuffer 计费、依赖链保留与同键复用。"},{"id":"sdk/js/runtime/frame_pipeline.js","name":"frame_pipeline.js","dir":"sdk/js/runtime","layer":"L3","loc":565,"bytes":32844,"targets":["B","","M"],"deps":["sdk/js/imagery/encoded_image.js","sdk/js/imagery/image_decode_budget.js","sdk/js/runtime/frame_core.js","sdk/js/runtime/frame_cpu_assets.js","sdk/js/runtime/frame_surfaces.js","sdk/js/runtime/request_queue.js","sdk/js/transport/hal_response.js"],"dependents":["sdk/js/terrain/terrain_scene.js"],"desc":"全 SDK 单一资源与状态所有者：统一准入输入缓冲、图像解码、CPU 资产、Wasm Arena 与 GPU 资源，严格执行双记账取消与物理归零。"},{"id":"sdk/js/runtime/frame_surfaces.js","name":"frame_surfaces.js","dir":"sdk/js/runtime","layer":"L3","loc":660,"bytes":40528,"targets":["B","","M"],"deps":["sdk/js/imagery/image_decode_budget.js","sdk/js/imagery/texture_bytes.js","sdk/js/runtime/request_queue.js","sdk/js/transport/hal_response.js"],"dependents":["sdk/js/runtime/frame_pipeline.js"],"desc":"FramePipeline 切面与 GPU 子系统：整切面审计准入、rootCut 过渡桥接、displayedCut←surfaceStage 原子交换、引用计数 Pin 与 desktop idleGpuAssets 缓存复用。"},{"id":"sdk/js/runtime/lightweight_profile.js","name":"lightweight_profile.js","dir":"sdk/js/runtime","layer":"L3","loc":37,"bytes":2428,"targets":["B","","M"],"deps":[],"dependents":["sdk/js/runtime/lightweight_viewer.js"],"desc":"mini / mobile / desktop 三档全口径容量预设（含 desktop preferVisible、retainGeometry/Textures 与 160 MiB Wasm 上限）。"},{"id":"sdk/js/runtime/lightweight_viewer.js","name":"lightweight_viewer.js","dir":"sdk/js/runtime","layer":"L3","loc":331,"bytes":21345,"targets":["B","","M"],"deps":["sdk/js/camera/camera_rays.js","sdk/js/camera/terra_camera_snapshot.js","sdk/js/camera/terrain_walk.js","sdk/js/camera/view_camera.js","sdk/js/core/viewer_common.js","sdk/js/imagery/manifest_source.js","sdk/js/runtime/frame_coordinator.js","sdk/js/runtime/lightweight_profile.js","sdk/js/terrain/ground_envelope.js","sdk/js/terrain/ground_points.js","sdk/js/terrain/terrain_scene.js"],"dependents":["adapters/browser/lightweight_viewer.js","adapters/miniprogram/lightweight_viewer.js"],"desc":"跨端 Viewer 核心运行时：协调 FrameCoordinator、TerrainScene、近地防穿地 guardCamera、panGround 与生命周期销毁。"},{"id":"sdk/js/runtime/request_queue.js","name":"request_queue.js","dir":"sdk/js/runtime","layer":"L3","loc":43,"bytes":1601,"targets":["B","","M"],"deps":[],"dependents":["sdk/js/runtime/frame_core.js","sdk/js/runtime/frame_cpu_assets.js","sdk/js/runtime/frame_pipeline.js","sdk/js/runtime/frame_surfaces.js","sdk/js/terrain/terrain_navigation.js"],"desc":"基于索引堆的有界优先队列，支持 O(log N) 入队、取消与动态改优先级。"},{"id":"sdk/js/runtime/scene_state.js","name":"scene_state.js","dir":"sdk/js/runtime","layer":"L4","loc":59,"bytes":4669,"targets":["B","","M"],"deps":[],"dependents":["sdk/js/api/viewer_api.js"],"desc":"标准化只读场景就绪态契约（terrain/imagery targetMet、revisions、waitingReasons、limitationReasons）。"},{"id":"sdk/js/runtime/task_runner.js","name":"task_runner.js","dir":"sdk/js/runtime","layer":"L3","loc":104,"bytes":4583,"targets":["B","W","M"],"deps":[],"dependents":["adapters/browser/task_runner.js","adapters/miniprogram/task_runner.js","adapters/wasm/lightweight/core_worker_bootstrap.js"],"desc":"可移植协作式任务调度器：按 2.5 ms 时间片与步数上限运行同步生成器，统计 overrun 与 maximumAtomicMs。"},{"id":"sdk/js/terrain/ground_envelope.js","name":"ground_envelope.js","dir":"sdk/js/terrain","layer":"L4","loc":61,"bytes":3841,"targets":["B","","M"],"deps":[],"dependents":["sdk/js/runtime/lightweight_viewer.js","sdk/js/terrain/ground_grid.js","sdk/js/terrain/terrain_scene.js"],"desc":"严格基于生产方声明（datasetId + contentRevision + bounds + 残差界）的近地安全包络，及 5 步割线法/球面兜底求交。"},{"id":"sdk/js/terrain/ground_grid.js","name":"ground_grid.js","dir":"sdk/js/terrain","layer":"L4","loc":59,"bytes":3489,"targets":["B","","M"],"deps":["sdk/js/terrain/ground_envelope.js","sdk/js/terrain/terrain_navigation.js"],"dependents":["sdk/js/terrain/terrain_scene.js"],"desc":"近地（\u003c 50 km）9×9 异步高程与安全上限采样格网缓存，供实时抓取与防穿地使用。"},{"id":"sdk/js/terrain/ground_points.js","name":"ground_points.js","dir":"sdk/js/terrain","layer":"L4","loc":35,"bytes":1854,"targets":["B","","M"],"deps":["sdk/js/core/viewer_common.js"],"dependents":["sdk/js/runtime/lightweight_viewer.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/terrain/height_query_options.js","name":"height_query_options.js","dir":"sdk/js/terrain","layer":"L4","loc":22,"bytes":1227,"targets":["B","","M"],"deps":["sdk/js/core/viewer_common.js"],"dependents":["sdk/js/terrain/terrain_height_queries.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/terrain/imagery_error.js","name":"imagery_error.js","dir":"sdk/js/terrain","layer":"L4","loc":110,"bytes":5082,"targets":["B","W","M"],"deps":[],"dependents":["adapters/wasm/lightweight/core_contract.js","adapters/wasm/lightweight/core_facade.js","adapters/wasm/lightweight/core_worker_facade.js","sdk/js/terrain/terrain_scene.js"],"desc":"每象限 4×4 空间分箱（16 bin）保守 Jacobian 投影误差上界与视锥裁剪计算。"},{"id":"sdk/js/terrain/layout_assets.js","name":"layout_assets.js","dir":"sdk/js/terrain","layer":"L4","loc":66,"bytes":3395,"targets":["B","","M"],"deps":["sdk/js/terrain/quadrant_mesh.js"],"dependents":["sdk/js/terrain/terrain_scene.js"],"desc":"共享 UV/IBO 与象限网格布局的 CPU 资产构造及依赖链绑定。"},{"id":"sdk/js/terrain/quadrant_mesh.js","name":"quadrant_mesh.js","dir":"sdk/js/terrain","layer":"L4","loc":154,"bytes":7604,"targets":["B","W","M"],"deps":[],"dependents":["adapters/wasm/lightweight/core_facade.js","adapters/wasm/lightweight/core_worker_facade.js","sdk/js/terrain/layout_assets.js"],"desc":"两遍定长静态网格生成器：在不可变 UV 拓扑上沿象限边界局部裁剪，附固定 a_cell 属性消除 MSAA 跨象限误差。"},{"id":"sdk/js/terrain/surface_normals.js","name":"surface_normals.js","dir":"sdk/js/terrain","layer":"L4","loc":47,"bytes":3137,"targets":["B","W","M"],"deps":[],"dependents":["adapters/wasm/lightweight/core_facade.js","adapters/wasm/lightweight/core_worker_facade.js"],"desc":"基于 CBDAM 解码网格中心差分的 int8x4 压缩梯度法线生成器（局部 origin 自动抵消千万米大坐标浮点抖动）。"},{"id":"sdk/js/terrain/terrain_height_queries.js","name":"terrain_height_queries.js","dir":"sdk/js/terrain","layer":"L4","loc":75,"bytes":4329,"targets":["B","","M"],"deps":["sdk/js/terrain/height_query_options.js","sdk/js/terrain/terrain_navigation.js","sdk/js/transport/hal_response.js"],"dependents":["sdk/js/terrain/terrain_scene.js"],"desc":"独立的 queryTerrain() 按需高程重建会话控制器，脱离当前屏幕切面重建指定点 CBDAM 高程。"},{"id":"sdk/js/terrain/terrain_navigation.js","name":"terrain_navigation.js","dir":"sdk/js/terrain","layer":"L4","loc":269,"bytes":14174,"targets":["B","","M"],"deps":["sdk/js/runtime/request_queue.js","sdk/js/transport/hal_response.js"],"dependents":["sdk/js/terrain/ground_grid.js","sdk/js/terrain/terrain_height_queries.js","sdk/js/terrain/terrain_scene.js"],"desc":"增量 LOD 驱动器：控制 root 首屏、多级阈值跳转、请求优先队列、3 槽 Capture 租约流控与容限回退驱逐。"},{"id":"sdk/js/terrain/terrain_record.js","name":"terrain_record.js","dir":"sdk/js/terrain","layer":"L4","loc":26,"bytes":1221,"targets":["B","W","M"],"deps":["sdk/js/transport/response_limits.js"],"dependents":["adapters/wasm/lightweight/core_contract.js","sdk/js/runtime/frame_core.js"],"desc":"有界 NoData JSON 检查器（\u003c= 4096 B，支持 DataView 偏移），严格限定仅 DETAIL + patch_not_found 为局部无残差。"},{"id":"sdk/js/terrain/terrain_scene.js","name":"terrain_scene.js","dir":"sdk/js/terrain","layer":"L4","loc":443,"bytes":26860,"targets":["B","","M"],"deps":["sdk/js/camera/depth_encoding.js","sdk/js/camera/terra_camera_snapshot.js","sdk/js/imagery/terra_imagery_adapter.js","sdk/js/imagery/texture_bytes.js","sdk/js/runtime/frame_pipeline.js","sdk/js/terrain/ground_envelope.js","sdk/js/terrain/ground_grid.js","sdk/js/terrain/imagery_error.js","sdk/js/terrain/layout_assets.js","sdk/js/terrain/terrain_height_queries.js","sdk/js/terrain/terrain_navigation.js"],"dependents":["sdk/js/runtime/lightweight_viewer.js"],"desc":"核心场景编排：驱动 TerrainNavigation、布局构建、4×4 分箱投影误差配额分配、firstDetailTiles 首波聚焦与异步影像细化。"},{"id":"sdk/js/transport/hal_response.js","name":"hal_response.js","dir":"sdk/js/transport","layer":"L3","loc":68,"bytes":3872,"targets":["B","W","M"],"deps":["sdk/js/transport/response_limits.js"],"dependents":["adapters/browser/transport.js","adapters/miniprogram/transport.js","adapters/wasm/lightweight/core_facade.js","adapters/wasm/lightweight/core_worker_endpoint.js","adapters/wasm/lightweight/core_worker_facade.js","sdk/js/runtime/frame_core.js","sdk/js/runtime/frame_cpu_assets.js","sdk/js/runtime/frame_pipeline.js","sdk/js/runtime/frame_surfaces.js","sdk/js/terrain/terrain_height_queries.js","sdk/js/terrain/terrain_navigation.js","sdk/js/transport/viewer_request.js"],"desc":"标准化 TransportHAL 响应校验、最大字节上限截断与 AbortError 规范。"},{"id":"sdk/js/transport/response_limits.js","name":"response_limits.js","dir":"sdk/js/transport","layer":"L3","loc":24,"bytes":902,"targets":["B","W","M"],"deps":[],"dependents":["adapters/browser/browser_request.js","adapters/browser/transport.js","adapters/miniprogram/terra_cloudbase_transport.js","adapters/miniprogram/transport.js","adapters/miniprogram/wx_request.js","sdk/js/terrain/terrain_record.js","sdk/js/transport/hal_response.js","sdk/js/transport/viewer_request.js"],"desc":"轻量运行时支撑模块（工具/数据结构/边界校验）。"},{"id":"sdk/js/transport/viewer_request.js","name":"viewer_request.js","dir":"sdk/js/transport","layer":"L3","loc":23,"bytes":1189,"targets":["B","","M"],"deps":["sdk/js/transport/hal_response.js","sdk/js/transport/response_limits.js"],"dependents":["adapters/browser/lightweight_viewer.js","adapters/miniprogram/lightweight_viewer.js"],"desc":"面向用户自定义 request 钩子的兼容 TransportHAL 包装器。"}],"cppFiles":[{"file":"adapters/wasm/lightweight/terra.cpp","name":"terra.cpp","domain":"Wasm C ABI","loc":412,"bytes":26098,"opt":"-Oz -flto","desc":"ABI 52 C 接口实现（23 导出、static_assert 结构体布局校验、3 槽不可变切面租约与借用视图工作区）。"},{"file":"sdk/src/core/coordinate_transform.cpp","name":"coordinate_transform.cpp","domain":"几何与格网基础","loc":160,"bytes":4563,"opt":"-Oz -flto","desc":"EPSG:4326 球面地心笛卡尔三维坐标及局部坐标系变换。"},{"file":"sdk/src/core/grid.cpp","name":"grid.cpp","domain":"几何与格网基础","loc":219,"bytes":7475,"opt":"-Oz -flto","desc":"全球 4×2 柱面经纬度格网划分与菱形索引算术。"},{"file":"sdk/src/core/wmts.cpp","name":"wmts.cpp","domain":"几何与格网基础","loc":368,"bytes":13562,"opt":"-Oz -flto","desc":"Global Geodetic / TMS / WMTS 空间瓦片定位计算。"},{"file":"sdk/src/core/payload_budget.cpp","name":"payload_budget.cpp","domain":"几何与格网基础","loc":64,"bytes":2740,"opt":"-Oz -flto","desc":"C++14 轻量核心基础设施组件。"},{"file":"sdk/src/core/digest.cpp","name":"digest.cpp","domain":"几何与格网基础","loc":98,"bytes":4223,"opt":"-Oz -flto","desc":"C++14 轻量核心基础设施组件。"},{"file":"sdk/src/imagery/model.cpp","name":"model.cpp","domain":"影像锚点模型","loc":74,"bytes":2747,"opt":"-Oz -flto","desc":"CBDAM 菱形与影像瓦片锚点层级对应关系（patch.level/2 + levelOffset）。"},{"file":"sdk/src/codec/cbdam_height.cpp","name":"cbdam_height.cpp","domain":"CBDAM 编解码","loc":494,"bytes":16100,"opt":"-O2 (Hot Loop)","desc":"(-O2 热路径) CBDAM 整数小波高程解码与滤波重建，保留原始高程与边界数值精确性。"},{"file":"sdk/src/codec/cbdam_hierarchy.cpp","name":"cbdam_hierarchy.cpp","domain":"CBDAM 编解码","loc":391,"bytes":14155,"opt":"-O2 (Hot Loop)","desc":"(-O2 热路径) 4-8 菱形层次与拓扑边界不变提升算子。"},{"file":"sdk/src/frame/camera.cpp","name":"camera.cpp","domain":"增量 LOD 与高度查询","loc":417,"bytes":15552,"opt":"-Oz -flto","desc":"球面 Orbit/Eye 与平面相机矩阵、地球/平面视锥投影快照构建。"},{"file":"sdk/src/frame/input_identity.cpp","name":"input_identity.cpp","domain":"增量 LOD 与高度查询","loc":34,"bytes":1327,"opt":"-Oz -flto","desc":"C++14 轻量核心基础设施组件。"},{"file":"sdk/src/frame/lod.cpp","name":"lod.cpp","domain":"增量 LOD 与高度查询","loc":2313,"bytes":99391,"opt":"-Oz -flto","desc":"O(changes) 增量 CBDAM 菱形 LOD 控制器：槽位与稠密成员表维护、41 层有界请求游标、imagery_anchor_span 下限约束。"},{"file":"sdk/src/frame/mesh.cpp","name":"mesh.cpp","domain":"增量 LOD 与高度查询","loc":83,"bytes":2822,"opt":"-Oz -flto","desc":"C++14 轻量核心基础设施组件。"},{"file":"sdk/src/frame/surface_mesh.cpp","name":"surface_mesh.cpp","domain":"增量 LOD 与高度查询","loc":536,"bytes":24843,"opt":"-O2 (Hot Loop)","desc":"(-O2 热路径) 分块表面坐标采样、8 套柱面纹理网格模板与非模板局部 UV 生成。"},{"file":"sdk/src/frame/height_query.cpp","name":"height_query.cpp","domain":"增量 LOD 与高度查询","loc":116,"bytes":4987,"opt":"-Oz -flto","desc":"基于整数/重心坐标的高程片元精确双线性采样与覆盖判定。"},{"file":"sdk/src/frame/height_demand.cpp","name":"height_demand.cpp","domain":"增量 LOD 与高度查询","loc":280,"bytes":10687,"opt":"-Oz -flto","desc":"按地理位置与目标采样间距计算 CBDAM 遍历深度及需求优先级。"},{"file":"sdk/src/frame/height_session.cpp","name":"height_session.cpp","domain":"增量 LOD 与高度查询","loc":286,"bytes":14556,"opt":"-Oz -flto","desc":"独立 queryTerrain() 需求会话状态机（支持渐进请求高程记录并报告真实数据层与采样间距）。"},{"file":"sdk/src/frame/record_storage.cpp","name":"record_storage.cpp","domain":"增量 LOD 与高度查询","loc":42,"bytes":1962,"opt":"-Oz -flto","desc":"C++14 轻量核心基础设施组件。"},{"file":"sdk/src/frame/height_storage.cpp","name":"height_storage.cpp","domain":"增量 LOD 与高度查询","loc":112,"bytes":5799,"opt":"-Oz -flto","desc":"C++14 轻量核心基础设施组件。"},{"file":"sdk/src/frame/terrain_storage.cpp","name":"terrain_storage.cpp","domain":"增量 LOD 与高度查询","loc":372,"bytes":19431,"opt":"-Oz -flto","desc":"带物理字节配额的压缩记录/高程存储与 LRU 淘汰（被切面租约锁定的高程只解除后续Demand 不篡改切面数据）。"},{"file":"sdk/src/frame/terrain_model.cpp","name":"terrain_model.cpp","domain":"增量 LOD 与高度查询","loc":271,"bytes":13160,"opt":"-Oz -flto","desc":"组合存储与增量 LOD：每帧有界解码/高度重建与输入状态传播，保证拓扑在半成品输入下不撕裂。"}],"exportsList":["_terra_abi_version","_terra_layout","_terra_create","_terra_destroy","_terra_set_camera","_terra_get_camera_snapshot","_terra_step","_terra_get_pending_requests","_terra_submit_records","_terra_begin_cut","_terra_capture_cut","_terra_read_draws","_terra_sample_surface","_terra_query_height","_terra_height_begin","_terra_height_step","_terra_height_end","_terra_get_shared_buffer","_terra_release_cut","_terra_evict","_terra_get_stats","_terra_alloc","_terra_free"],"exportGroups":[{"group":"版本与 ABI 布局校验","color":"#8b5cf6","items":[["_terra_abi_version","返回固定 ABI 版本号 52，防止 JS/Wasm 错配。"],["_terra_layout","返回 16 个 C 结构体字节大小静态表，实例化时逐一校对。"]]},{"group":"上下文实例生命周期","color":"#8b5cf6","items":[["_terra_create","按 terra_config 配置最大节点、记录/高程预算与预计算 8 套共享 UV / Strip 索引表。"],["_terra_destroy","释放实例及全部分配堆内存（不缩小已增长的线性内存水位）。"]]},{"group":"相机与视图快照","color":"#06b6d4","items":[["_terra_set_camera","注入 Orbit 或 Eye 相机姿态并更新内部 3D 视锥与矩阵。"],["_terra_get_camera_snapshot","读回高精度眼点位置、VP 矩阵、distance 与 near/far 裁剪面。"]]},{"group":"有界增量步进与请求流","color":"#3b82f6","items":[["_terra_step","单次有界推进（限 height_ops\u003c=8, input_changes\u003c=512, priority\u003c=4096, topology\u003c=128）。"],["_terra_get_pending_requests","按 snapshot revision + 游标分批 读取优先级排序的缺失请求队列。"]]},{"group":"四态记录批提交与淘汰","color":"#10b981","items":[["_terra_submit_records","单批至多 2 条记录；严格区分 OK / NO_DATA(DETAIL patch_not_found) / FAILED / RETRY。"],["_terra_evict","按节点或记录批量解除 Wasm 存储占用（最多 128 项），配合外部 LRU。"]]},{"group":"3 槽不可变切面租约与采样","color":"#f59e0b","items":[["_terra_begin_cut","为当前已就绪闭合 revision 开启一个不可变切面捕获租约（最多同时 3 槽）。"],["_terra_capture_cut","分批将切面 patch 及关联高程视图锁定进不可变快照，不阻塞后续淘汰。"],["_terra_read_draws","按容量分批读取切面内有效 Fragment 的原点、高低程、data_level 与纹理锚点。"],["_terra_sample_surface","同步采样单片元最多 1024 顶点的局部坐标与非模板 UV 到复用工作区（调用后立即拷贝）。"],["_terra_get_shared_buffer","获取全局共享的 8 套静态 UV 与 1 套三角形 Strip UInt16 索引视图。"],["_terra_release_cut","释放切面捕获租约，解除对高程片元的锁定。"]]},{"group":"独立高程查询与内存统计","color":"#ec4899","items":[["_terra_query_height","分片扫描已捕获切面的几何槽位获取局部地面高程（用于近地网格）。"],["_terra_height_begin","创建独立于画面的按需 CBDAM 高程查询会话。"],["_terra_height_step","单步提交高程查询所需地形记录并输出最新估算高程与采样间距。"],["_terra_height_end","销毁高程查询会话。"],["_terra_get_stats","读出 nodes / recordBytes / heightBytes / captures 等详尽 Wasm 内部计数。"],["_terra_alloc","显式堆分配传参缓冲（ABORTING_MALLOC=0，超限返回 NULL）。"],["_terra_free","释放临时传参缓冲。"]]}],"legacyFiles":[{"file":"adapters/wasm/terra_globe_runtime.js","name":"terra_globe_runtime.js","loc":2969,"bytes":135550,"reason":"旧 ABI 49 单体桥接胶水（已被 abi/core_facade/worker_facade 拆分替代）"},{"file":"adapters/wasm/terra_wasm.js","name":"terra_wasm.js","loc":115,"bytes":3302,"reason":"旧 Wasm 加载器（已被 adapters/wasm/lightweight/terra_abi.js 替代）"},{"file":"adapters/webgl/terra_webgl_renderer.js","name":"terra_webgl_renderer.js","loc":2523,"bytes":121453,"reason":"旧复杂渲染器与 CPU PartitionTask（已被单 Pass 四象限 + RenderHAL 替代）"},{"file":"adapters/webgl/world_display_plan.js","name":"world_display_plan.js","loc":819,"bytes":43315,"reason":"旧展示切面状态机与同步对账器（已被 FramePipeline/frame_surfaces 替代）"},{"file":"sdk/js/resources/resource_ledger.js","name":"resource_ledger.js","loc":383,"bytes":17894,"reason":"旧分布式事件广播账本（已被单一所有权 FramePipeline 替代）"},{"file":"adapters/browser/terra_viewer.js","name":"terra_viewer.js","loc":33,"bytes":1323,"reason":"旧 Browser 入口（Web 已切至 lightweight_viewer.js）"},{"file":"adapters/miniprogram/terra_viewer.js","name":"terra_viewer.js","loc":21,"bytes":882,"reason":"旧 MiniProgram 入口（待 v0.4.0 彻底切至 lightweight_viewer.js）"}]}</script>
+<script>
+(function () {
+  'use strict';
+  const DATA = JSON.parse(document.getElementById('arch-data').textContent);
+  const modMap = new Map(DATA.modules.map(m => [m.id, m]));
+  const kb = b => (b / 1024).toFixed(1) + ' KiB';
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+  // Theme toggle
+  const themeBtn = document.getElementById('theme-toggle');
+  themeBtn.addEventListener('click', () => {
+    const html = document.documentElement;
+    html.setAttribute('data-theme', html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+  });
+
+  // KPI strip
+  const dropPct = (((DATA.assets.legacyAbi49.total - DATA.assets.lightweightAbi52.total) / DATA.assets.legacyAbi49.total) * 100).toFixed(1);
+  const kpis = [
+    ['C++14 地形核心', DATA.counts.cppFiles + ' 文件 / ' + DATA.counts.cppLoc.toLocaleString() + ' 行', 'lod.cpp 增量成员 + 3 个 -O2 热核'],
+    ['轻量 JS 模块图', DATA.counts.lightweightJsUnion + ' 文件 / ' + DATA.counts.lightweightJsLoc.toLocaleString() + ' 行', 'B:' + DATA.counts.browserJs + ' · W:' + DATA.counts.workerJs + ' · M:' + DATA.counts.miniJs + ' · 边:' + DATA.counts.edges],
+    ['Wasm ABI ' + DATA.abi, DATA.counts.wasmExports + ' 导出 / ' + kb(DATA.assets.lightweightAbi52.wasm), 'IMPORTED_MEMORY=1 硬上限'],
+    ['18766 Web 三件套', kb(DATA.assets.lightweightAbi52.total), '较 B1 ABI 49 (' + (DATA.assets.legacyAbi49.total/1048576).toFixed(2) + ' MiB) -' + dropPct + '%'],
+    ['小程序核心裕度', (DATA.assets.miniCore.total / 1024).toFixed(1) + ' KiB', '上限 350 KiB (余 ' + (DATA.assets.miniCore.limitBytes - DATA.assets.miniCore.total) + ' B)'],
+    ['旧 ABI 49 隔离', DATA.counts.legacyJsFiles + ' 文件 / ' + DATA.counts.legacyJsLoc.toLocaleString() + ' 行', '已移出桌面发行包，待 v0.3.0 清理']
+  ];
+  document.getElementById('kpi-strip').innerHTML = kpis.map(([l, v, m]) =>
+    '<div class="kpi"><div class="label">' + esc(l) + '</div><div class="val">' + esc(v) + '</div><div class="meta">' + esc(m) + '</div></div>'
+  ).join('');
+
+  // Tabs
+  const tabBtns = [...document.querySelectorAll('.tab-btn')];
+  const tabPanels = [...document.querySelectorAll('.tab-panel')];
+  tabBtns.forEach(btn => btn.addEventListener('click', () => {
+    tabBtns.forEach(b => b.classList.toggle('active', b === btn));
+    const target = 'panel-' + btn.dataset.tab;
+    tabPanels.forEach(p => p.classList.toggle('active', p.id === target));
+  }));
+
+  // Inspector drawer
+  const mainWrap = document.getElementById('main-wrap');
+  const inspector = document.getElementById('inspector');
+  const insName = document.getElementById('ins-name');
+  const insPath = document.getElementById('ins-path');
+  const insBody = document.getElementById('ins-body');
+  let selectedId = null;
+
+  document.getElementById('ins-close').addEventListener('click', () => {
+    selectedId = null;
+    inspector.classList.remove('open');
+    mainWrap.classList.remove('with-drawer');
+    document.querySelectorAll('.mod-chip.selected').forEach(el => el.classList.remove('selected'));
+    if (window.__resetGraphFocus) window.__resetGraphFocus();
+  });
+
+  function openInspector(id, kind) {
+    selectedId = id;
+    inspector.classList.add('open');
+    mainWrap.classList.add('with-drawer');
+    document.querySelectorAll('.mod-chip').forEach(el => el.classList.toggle('selected', el.dataset.id === id));
+
+    if (kind === 'cpp') {
+      const f = DATA.cppFiles.find(x => x.file === id);
+      if (!f) return;
+      insName.textContent = f.name;
+      insPath.textContent = f.file;
+      insBody.innerHTML =
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">' +
+        '<span class="b C">C++14 · L0</span><span class="b ' + (f.opt.includes('O2') ? 'O2' : '') + '">' + esc(f.opt) + '</span>' +
+        '<span class="pill">' + esc(f.domain) + '</span></div>' +
+        '<div style="font-family:var(--mono);font-size:12px;color:var(--text-dim);margin-bottom:10px;">代码行: ' + f.loc + ' LOC · 源码: ' + kb(f.bytes) + '</div>' +
+        '<p style="font-size:13px;margin:0;">' + esc(f.desc) + '</p>';
+      return;
+    }
+    if (kind === 'legacy') {
+      const f = DATA.legacyFiles.find(x => x.file === id);
+      if (!f) return;
+      insName.textContent = f.name;
+      insPath.textContent = f.file;
+      insBody.innerHTML =
+        '<div style="margin-bottom:8px;"><span class="pill warn">旧 ABI 49 遗留（待 v0.3.0 删除）</span></div>' +
+        '<div style="font-family:var(--mono);font-size:12px;color:var(--text-dim);margin-bottom:10px;">代码行: ' + f.loc + ' LOC · 源码: ' + kb(f.bytes) + '</div>' +
+        '<p style="font-size:13px;margin:0;">' + esc(f.reason) + '</p>';
+      return;
+    }
+
+    const m = modMap.get(id);
+    if (!m) return;
+    insName.textContent = m.name;
+    insPath.textContent = m.id;
+    const badges = m.targets.filter(Boolean).map(t => '<span class="b ' + t + '">' + ({B:'Browser',W:'Worker',M:'MiniProgram'}[t]) + '</span>').join(' ');
+    const mkList = (arr, emptyTxt) => arr.length
+      ? '<div class="dep-list">' + arr.map(depId => {
+          const dm = modMap.get(depId);
+          return '<button class="dep-link" data-jump="' + esc(depId) + '"><span>' + esc(depId) + '</span><span style="color:var(--text-muted)">' + (dm ? dm.layer : '') + '</span></button>';
+        }).join('') + '</div>'
+      : '<div style="font-size:12px;color:var(--text-muted)">' + emptyTxt + '</div>';
+
+    insBody.innerHTML =
+      '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">' +
+      '<span class="pill">' + esc(m.layer) + '</span>' + badges + '</div>' +
+      '<div style="font-family:var(--mono);font-size:12px;color:var(--text-dim);margin-bottom:10px;">' + m.loc + ' LOC · ' + kb(m.bytes) + ' · 出边 ' + m.deps.length + ' / 入边 ' + m.dependents.length + '</div>' +
+      '<p style="font-size:13px;margin:0 0 10px;">' + esc(m.desc) + '</p>' +
+      '<div class="drawer-sec"><h4>上游调用者 Dependents (' + m.dependents.length + ')</h4>' + mkList(m.dependents, '顶层入口文件（无内部 JS 调用者）') + '</div>' +
+      '<div class="drawer-sec"><h4>下游依赖 Dependencies (' + m.deps.length + ')</h4>' + mkList(m.deps, '叶子模块（零内部依赖）') + '</div>';
+
+    insBody.querySelectorAll('[data-jump]').forEach(el => {
+      el.addEventListener('click', () => {
+        openInspector(el.dataset.jump, 'js');
+        if (window.__focusGraphNode) window.__focusGraphNode(el.dataset.jump);
+      });
+    });
+  }
+
+  // TAB 1: Render 6 Layers + Legacy
+  const LAYERS = [
+    { key: 'L5', title: 'L5 · 公共 API 与平台入口组装层', desc: '仅暴露受控 TerraViewer API（不含内部 runtime 对象）；分别针对 Browser 与 MiniProgram 组装 HAL 注入轻量内核。', kind: 'js' },
+    { key: 'L4', title: 'L4 · 相机 / 交互 / 场景与地形编排层', desc: '负责 140 ms 滚轮防抖交互、增量 LOD 步进控制、4×4 分箱屏幕空间纹理误差配额、firstDetailTiles 首波聚焦、int8x4 梯度法线与近地安全包络。', kind: 'js' },
+    { key: 'L3', title: 'L3 · 单一所有权 FramePipeline 与任务调度核心', desc: '全局唯一网络输入、图像解码、共享 CPU 资产、Wasm Arena 与 GPU 资源准入者；双记账取消 + 2.5 ms 时间片 TaskRunner + 原子切面交换。', kind: 'js' },
+    { key: 'BOUNDARY' },
+    { key: 'L2', title: 'L2 · 四接口平台 HAL 适配层（Browser / WebGL / MiniProgram）', desc: '全部宿主差异（DOM/postTask/ReadableStream/createImageBitmap/wx.request/cloud.callContainer/WebGL1-2 着色器与 Fence）收敛在此层之下。', kind: 'js' },
+    { key: 'L1', title: 'L1 · Wasm ABI 52 桥接与 Worker 协议 v3 层', desc: '校验 ABI 52 布局与 IMPORTED_MEMORY 硬上限；支持 Direct 同步切片或 Worker 4 项合批零拷贝 ArrayBuffer 转移。', kind: 'js' },
+    { key: 'L0', title: 'L0 · C++14 CBDAM 无缝地形核心与 Wasm32 模块层', desc: '4-8 DAG 零 Skirt 无缝菱形、O(changes) 增量成员表、3 槽不可变切面租约、DETAIL+patch_not_found 判定与 -O2/-Oz 分层编译。', kind: 'cpp' },
+    { key: 'LEGACY', title: '隔离区 · 已从桌面 Web 发行包移除的旧 ABI 49 遗留代码（待 v0.3.0 清理）', desc: '保留供小程序旧测试基线比对；桌面 Web 构建已由 lightweight_host_boundary_test.js 校验绝不引入这些文件。', kind: 'legacy' }
+  ];
+
+  let activeLayerFilter = 'ALL';
+  let activeLayerQuery = '';
+  function renderLayers() {
+    const container = document.getElementById('layers-container');
+    const q = activeLayerQuery.trim().toLowerCase();
+    container.innerHTML = '';
+
+    for (const layer of LAYERS) {
+      if (layer.key === 'BOUNDARY') {
+        const line = document.createElement('div');
+        line.className = 'boundary-line';
+        line.textContent = '━━ AST 零宿主依赖边界 (lightweight_host_boundary_test.js): 以上核心层 (L3/L4/L5 sdk/js + L1 adapters/wasm/lightweight) 严禁直接引用 window / document / fetch / rAF / Worker / Image ━━';
+        container.appendChild(line);
+        continue;
+      }
+      let items = [];
+      if (layer.kind === 'js') items = DATA.modules.filter(m => m.layer === layer.key);
+      else if (layer.kind === 'cpp') items = DATA.cppFiles;
+      else items = DATA.legacyFiles;
+
+      const totalLoc = items.reduce((s, x) => s + x.loc, 0);
+      const band = document.createElement('div');
+      band.className = 'layer-band';
+      band.dataset.layer = layer.key;
+      band.innerHTML =
+        '<div class="layer-head"><div><div class="layer-title">' + esc(layer.title) + '</div><div class="layer-desc">' + esc(layer.desc) + '</div></div>' +
+        '<div class="layer-stat">' + items.length + ' 文件 · ' + totalLoc.toLocaleString() + ' LOC</div></div><div class="mod-grid"></div>';
+
+      const grid = band.querySelector('.mod-grid');
+      for (const item of items) {
+        const id = item.id || item.file;
+        const matchQuery = !q || id.toLowerCase().includes(q) || (item.desc || '').toLowerCase().includes(q);
+        let matchFilter = true;
+        if (activeLayerFilter === 'CPP') matchFilter = layer.kind === 'cpp';
+        else if (['B', 'W', 'M'].includes(activeLayerFilter)) {
+          matchFilter = layer.kind === 'js' && item.targets.includes(activeLayerFilter);
+        }
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mod-chip' + (matchQuery && matchFilter ? '' : ' dim') + (selectedId === id ? ' selected' : '');
+        btn.dataset.id = id;
+        const badges = layer.kind === 'js'
+          ? item.targets.filter(Boolean).map(t => '<span class="b ' + t + '">' + t + '</span>').join('')
+          : layer.kind === 'cpp'
+          ? '<span class="b C">C++</span>' + (item.opt.includes('O2') ? '<span class="b O2">-O2</span>' : '')
+          : '<span class="b C">Legacy</span>';
+        const subMeta = layer.kind === 'js'
+          ? (item.loc + ' LOC · 出' + item.deps.length + '/入' + item.dependents.length)
+          : (item.loc + ' LOC · ' + kb(item.bytes));
+        btn.innerHTML =
+          '<div class="top"><span class="name">' + esc(item.name) + '</span><span class="badges">' + badges + '</span></div>' +
+          '<div class="dir">' + esc(layer.kind === 'js' ? item.dir : (layer.kind === 'cpp' ? item.domain : item.file)) + '</div>' +
+          '<div class="meta"><span>' + esc(subMeta) + '</span><span>详情 ›</span></div>';
+        btn.addEventListener('click', () => openInspector(id, layer.kind));
+        grid.appendChild(btn);
+      }
+      container.appendChild(band);
+    }
+  }
+  document.querySelectorAll('[data-filter]').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-filter]').forEach(b => b.classList.toggle('active', b === btn));
+    activeLayerFilter = btn.dataset.filter;
+    renderLayers();
+  }));
+  document.getElementById('layer-search').addEventListener('input', e => {
+    activeLayerQuery = e.target.value;
+    renderLayers();
+  });
+  renderLayers();
+
+  // TAB 2: Pipeline & State Machine SVGs
+  function renderFlowSvg(mode) {
+    const isWorker = mode === 'worker';
+    const isDirect = mode === 'direct';
+    const isRestore = mode === 'restore';
+    const wrap = document.getElementById('flow-svg-wrap');
+    const nodes = isRestore ? [
+      { x: 20,  y: 70, w: 175, h: 110, c: '#ef4444', t: '1. webglcontextlost', s: ['GL 上下文丢失事件', 'RenderHAL.epoch++', '清空失效 GL 句柄表', '绝不调用无效 gl.delete*'] },
+      { x: 230, y: 70, w: 195, h: 110, c: '#f59e0b', t: '2. FramePipeline 清理', s: ['cancelSurfacePlan 全部计划', 'surfaceDisplayed/rootCut 置空', '保留有效源已下载响应缓存', '保留 TerrainNavigation 捕获租约'] },
+      { x: 460, y: 70, w: 195, h: 110, c: '#06b6d4', t: '3. webglcontextrestored', s: ['重新检测 WebGL2/EXT 扩展', 'lost = false，通知 TerrainScene', 'navigation.restore = true', '先提交 rootCut 16 个根块保底'] },
+      { x: 690, y: 70, w: 195, h: 110, c: '#10b981', t: '4. 零网络请求秒级重建', s: ['从 Wasm 不可变 capture 采样', '共享 8 套 UV / Strip IBO 重传', '重用已缓存编码瓦片重解码上传', 'atomic swap 新 epoch Cut 上屏'] }
+    ] : [
+      { x: 16,  y: 28,  w: 175, h: 92,  c: '#6366f1', t: '1. 输入与显示时钟', s: ['pointer/wheel (140 ms 防抖)', 'TerraInteractionController', 'FrameCoordinator rAF 提交', 'inputToApply / inputToSubmit'] },
+      { x: 220, y: 28,  w: 195, h: 92,  c: '#06b6d4', t: '2. 场景与 LOD 驱动', s: ['TerrainScene & Navigation', 'nativeMeshBudget 动态折算', 'jump 阶梯阈值 [0.02,0.006,tar]', 'firstDetailTiles 首波聚焦'] },
+      { x: 444, y: 28,  w: 205, h: 92,  c: '#f59e0b', t: '3. FramePipeline 单一账本', s: ['logicalDemand 排队即删', 'physicalInFlight Promise 结算', 'Wasm Arena + CPU 资产统一计费', 'scheduler.postTask (2.5 ms 片)'] },
+      { x: 678, y: 28,  w: 205, h: 92,  c: '#10b981', t: '4. Transport & Decode HAL', s: ['Browser fetch/stream 双限截断', 'ImageBitmap (Worker解) / WX 池', 'PNG CRC + JPEG 全扫描预检', 'detail/patch_not_found 严格判定'] },
+      { x: 16,  y: 178, w: 265, h: 98,  c: '#a855f7', t: isWorker ? '5A. Worker 桥接 (Protocol v3)' : '5B. Direct 主线程数值核', s: isWorker ? ['TerrainCoreWorkerFacade 最多 4 项合批', 'ArrayBuffer Transferable 零拷贝转移', '独立线程跑 terra.wasm 释放主线程', 'destroy() 等 stopped 凭证后 terminate'] : ['TerrainCoreFacade 串行控制任务', '主线程 TaskRunner 时间片交替采样', '复用同一套 3 槽 Capture 不可变快照', '作为小程序单线程保底一致行为'] },
+      { x: 315, y: 178, w: 260, h: 98,  c: '#f43f5e', t: '6. Wasm ABI 52 + C++14 核心', s: ['115,810 B Wasm / 23 导出 / -O2 热核', 'IMPORTED_MEMORY=1 硬上限 (160 MiB)', 'lod.cpp O(changes) + 41 层请求栈', 'terra_sample_surface + ground_grid'] },
+      { x: 608, y: 178, w: 275, h: 98,  c: '#10b981', t: '7. 几何后处理 & WebGL RenderHAL', s: ['quadrant_mesh 固定 a_cell 零 MSAA 缝', 'surface_normals int8x4 局部梯度法线', '4×4 分箱 projectedTexelBound 配额分配', 'WebGL1/2 0-discard + GL 状态去重 + Fence'] }
+    ];
+    const arrows = isRestore
+      ? [[195,125,230,125],[425,125,460,125],[655,125,690,125]]
+      : [[191,74,220,74],[415,74,444,74],[649,74,678,74],[546,120,445,178],[780,120,750,178],[281,227,315,227],[575,227,608,227]];
+    const svg = '<svg class="diagram" viewBox="0 0 900 ' + (isRestore ? 225 : 300) + '">' +
+      '<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"/></marker></defs>' +
+      arrows.map(([x1,y1,x2,y2]) => '<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="var(--accent)" stroke-width="2" marker-end="url(#arr)"/>').join('') +
+      nodes.map(n =>
+        '<g><rect x="'+n.x+'" y="'+n.y+'" width="'+n.w+'" height="'+n.h+'" rx="10" fill="var(--bg-elev)" stroke="'+n.c+'" stroke-width="2"/>' +
+        '<rect x="'+n.x+'" y="'+n.y+'" width="'+n.w+'" height="24" rx="10" fill="'+n.c+'" opacity="0.2"/>' +
+        '<text x="'+(n.x+10)+'" y="'+(n.y+17)+'" font-size="12" font-weight="700" fill="var(--text)">'+esc(n.t)+'</text>' +
+        n.s.map((line, i) => '<text x="'+(n.x+10)+'" y="'+(n.y+40+i*15)+'" font-size="11" fill="var(--text-dim)" font-family="var(--mono)">'+esc(line)+'</text>').join('') +
+        '</g>'
+      ).join('') + '</svg>';
+    wrap.innerHTML = svg;
+  }
+  document.querySelectorAll('[data-flow]').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-flow]').forEach(b => b.classList.toggle('active', b === btn));
+    renderFlowSvg(btn.dataset.flow);
+  }));
+  renderFlowSvg('worker');
+
+  function renderSmSvg(filter) {
+    const wrap = document.getElementById('sm-svg-wrap');
+    const dimH = filter === 'retire' ? '0.28' : '1';
+    const dimR = filter === 'handoff' ? '0.28' : '1';
+    wrap.innerHTML = '<svg class="diagram" viewBox="0 0 900 265">' +
+      '<defs><marker id="smarr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--l3)"/></marker></defs>' +
+      '<g opacity="' + dimH + '">' +
+        '<rect x="16" y="20" width="175" height="82" rx="10" fill="var(--bg-elev)" stroke="var(--l4)" stroke-width="2"/>' +
+        '<text x="26" y="42" font-size="12" font-weight="700" fill="var(--text)">stageCut() 审计准入</text>' +
+        '<text x="26" y="61" font-size="10.5" fill="var(--text-dim)">检查 root + target + display 并集</text>' +
+        '<text x="26" y="77" font-size="10.5" fill="var(--text-dim)">超限先删 idleGpuAssets 或桥接</text>' +
+        '<line x1="191" y1="61" x2="232" y2="61" stroke="var(--l3)" stroke-width="2" marker-end="url(#smarr)"/>' +
+        '<rect x="232" y="20" width="180" height="82" rx="10" fill="var(--bg-elev)" stroke="var(--l3)" stroke-width="2"/>' +
+        '<text x="242" y="42" font-size="12" font-weight="700" fill="var(--text)">surfaceStage 装配中</text>' +
+        '<text x="242" y="61" font-size="10.5" fill="var(--text-dim)">PINNED_STAGING 禁止被淘汰</text>' +
+        '<text x="242" y="77" font-size="10.5" fill="var(--text-dim)">分批上传 VBO + 并发解码纹理</text>' +
+        '<line x1="412" y1="61" x2="453" y2="61" stroke="var(--l3)" stroke-width="2" marker-end="url(#smarr)"/>' +
+        '<rect x="453" y="20" width="195" height="82" rx="10" fill="var(--bg-elev)" stroke="var(--l2)" stroke-width="2.5"/>' +
+        '<text x="463" y="42" font-size="12" font-weight="700" fill="var(--text)">displayedCut 原子呈现</text>' +
+        '<text x="463" y="61" font-size="10.5" fill="var(--text-dim)">100% 块就绪当帧首部原子切换</text>' +
+        '<text x="463" y="77" font-size="10.5" fill="var(--text-dim)">PINNED_DISPLAY + 150ms 淡变</text>' +
+        '<rect x="453" y="140" width="195" height="82" rx="10" fill="var(--bg-elev)" stroke="var(--l5)" stroke-width="2"/>' +
+        '<text x="463" y="162" font-size="12" font-weight="700" fill="var(--text)">rootCut 永久根桥接</text>' +
+        '<text x="463" y="181" font-size="10.5" fill="var(--text-dim)">16 个全球根块 + 根纹理永驻</text>' +
+        '<text x="463" y="197" font-size="10.5" fill="var(--text-dim)">新旧并集超限时短暂顶替上屏</text>' +
+        '<line x1="322" y1="102" x2="453" y2="175" stroke="var(--l5)" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#smarr)"/>' +
+        '<line x1="550" y1="140" x2="550" y2="102" stroke="var(--l5)" stroke-width="1.6" marker-end="url(#smarr)"/>' +
+      '</g>' +
+      '<g opacity="' + dimR + '">' +
+        '<line x1="648" y1="61" x2="695" y2="61" stroke="var(--l3)" stroke-width="2" marker-end="url(#smarr)"/>' +
+        '<rect x="695" y="20" width="190" height="82" rx="10" fill="var(--bg-elev)" stroke="var(--l1)" stroke-width="2"/>' +
+        '<text x="705" y="42" font-size="12" font-weight="700" fill="var(--text)">pins === 0 卸下归宿</text>' +
+        '<text x="705" y="61" font-size="10.5" fill="var(--text-dim)">desktop: retainGeometry/Tex=true</text>' +
+        '<text x="705" y="77" font-size="10.5" fill="var(--text-dim)">mini/mobile: 直入退役队列</text>' +
+        '<line x1="740" y1="102" x2="740" y2="140" stroke="var(--l3)" stroke-width="2" marker-end="url(#smarr)"/>' +
+        '<line x1="835" y1="102" x2="835" y2="140" stroke="var(--l3)" stroke-width="2" marker-end="url(#smarr)"/>' +
+        '<rect x="665" y="140" width="110" height="92" rx="10" fill="var(--bg-elev)" stroke="var(--ok)" stroke-width="2"/>' +
+        '<text x="673" y="162" font-size="11.5" font-weight="700" fill="var(--text)">idleGpuAssets</text>' +
+        '<text x="673" y="180" font-size="10" fill="var(--text-dim)">保持 GPU 句柄</text>' +
+        '<text x="673" y="195" font-size="10" fill="var(--text-dim)">折返飞行 0 上传命中</text>' +
+        '<text x="673" y="210" font-size="10" fill="var(--text-dim)">缺口时 LRU 弹出</text>' +
+        '<rect x="785" y="140" width="105" height="92" rx="10" fill="var(--bg-elev)" stroke="var(--l0)" stroke-width="2"/>' +
+        '<text x="793" y="162" font-size="11.5" font-weight="700" fill="var(--text)">Fence 等待退役</text>' +
+        '<text x="793" y="180" font-size="10" fill="var(--text-dim)">GL2: fenceSync</text>' +
+        '<text x="793" y="195" font-size="10" fill="var(--text-dim)">GL1: timerQuery</text>' +
+        '<text x="793" y="210" font-size="10" fill="var(--text-dim)">信号到达再 gl.delete</text>' +
+        '<line x1="775" y1="186" x2="785" y2="186" stroke="var(--l0)" stroke-width="1.8" marker-end="url(#smarr)"/>' +
+      '</g></svg>';
+  }
+  document.querySelectorAll('[data-sm]').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-sm]').forEach(b => b.classList.toggle('active', b === btn));
+    renderSmSvg(btn.dataset.sm);
+  }));
+  renderSmSvg('all');
+
+  // TAB 3: Interactive 69-node Dependency Graph
+  (function buildDepGraph() {
+    const svgWrap = document.getElementById('dep-svg-wrap');
+    const searchEl = document.getElementById('graph-search');
+    const targetEl = document.getElementById('graph-target');
+    const layerOrder = ['L5', 'L4', 'L3', 'L2', 'L1'];
+    const layerColors = { L5: '#6366f1', L4: '#06b6d4', L3: '#f59e0b', L2: '#10b981', L1: '#a855f7' };
+    const colW = 190, padX = 24, padY = 42, rowH = 38;
+    const byLayer = Object.fromEntries(layerOrder.map(k => [k, []]));
+    for (const m of DATA.modules) byLayer[m.layer].push(m);
+    const maxRows = Math.max(...layerOrder.map(k => byLayer[k].length));
+    const width = padX * 2 + layerOrder.length * colW;
+    const height = padY * 2 + maxRows * rowH + 20;
+
+    const pos = new Map();
+    layerOrder.forEach((l, li) => {
+      const list = byLayer[l].sort((a, b) => (b.dependents.length + b.deps.length) - (a.dependents.length + a.deps.length));
+      const offsetY = ((maxRows - list.length) * rowH) / 2;
+      list.forEach((m, idx) => {
+        pos.set(m.id, { x: padX + li * colW + 8, y: padY + offsetY + idx * rowH, w: 162, h: 28, m });
+      });
+    });
+
+    let svg = '<svg class="diagram" style="min-width:960px;" viewBox="0 0 ' + width + ' ' + height + '">';
+    svg += '<defs>' +
+      '<marker id="ga" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 1 L7 4 L0 7 z" fill="var(--border)"/></marker>' +
+      '<marker id="ga-in" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L7 4 L0 7 z" fill="var(--l2)"/></marker>' +
+      '<marker id="ga-out" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L7 4 L0 7 z" fill="var(--l3)"/></marker>' +
+    '</defs>';
+
+    layerOrder.forEach((l, li) => {
+      const x = padX + li * colW + 89;
+      svg += '<text x="' + x + '" y="22" text-anchor="middle" font-size="12" font-weight="700" fill="' + layerColors[l] + '">' + l + ' (' + byLayer[l].length + ')</text>';
+    });
+
+    for (const m of DATA.modules) {
+      const p1 = pos.get(m.id);
+      for (const d of m.deps) {
+        const p2 = pos.get(d);
+        if (!p1 || !p2) continue;
+        const x1 = p1.x + p1.w, y1 = p1.y + p1.h / 2, x2 = p2.x, y2 = p2.y + p2.h / 2;
+        const dx = Math.abs(x2 - x1) * 0.45 + 24;
+        const pathD = 'M' + x1 + ' ' + y1 + ' C ' + (x1 + dx) + ' ' + y1 + ', ' + (x2 - dx) + ' ' + y2 + ', ' + x2 + ' ' + y2;
+        svg += '<path class="edge-path" data-from="' + esc(m.id) + '" data-to="' + esc(d) + '" d="' + pathD + '" marker-end="url(#ga)"/>';
+      }
+    }
+
+    for (const [id, p] of pos.entries()) {
+      const color = layerColors[p.m.layer];
+      svg += '<g class="node-g" data-node="' + esc(id) + '">' +
+        '<rect x="' + p.x + '" y="' + p.y + '" width="' + p.w + '" height="' + p.h + '" rx="6" fill="var(--bg-elev)" stroke="' + color + '" stroke-width="1.5"/>' +
+        '<text x="' + (p.x + 7) + '" y="' + (p.y + 18) + '" font-size="10.5" font-family="var(--mono)" fill="var(--text)">' + esc(p.m.name.replace(/.js$/, '').slice(0, 21)) + '</text>' +
+      '</g>';
+    }
+    svg += '</svg>';
+    svgWrap.innerHTML = svg;
+
+    const nodesEls = [...svgWrap.querySelectorAll('.node-g')];
+    const edgesEls = [...svgWrap.querySelectorAll('.edge-path')];
+    let lockedId = null;
+
+    function applyFocus(focusId) {
+      const targetVal = targetEl.value;
+      const q = searchEl.value.trim().toLowerCase();
+      const m = focusId ? modMap.get(focusId) : null;
+      const related = m ? new Set([focusId, ...m.deps, ...m.dependents]) : null;
+
+      nodesEls.forEach(el => {
+        const id = el.dataset.node, mod = modMap.get(id);
+        const targetOk = targetVal === 'ALL' || mod.targets.includes(targetVal);
+        const queryOk = !q || id.toLowerCase().includes(q);
+        const focusOk = !related || related.has(id);
+        el.classList.toggle('dim', !(targetOk && queryOk && focusOk));
+        const rect = el.querySelector('rect');
+        rect.setAttribute('stroke-width', id === focusId ? '3' : '1.5');
+      });
+
+      edgesEls.forEach(el => {
+        const from = el.dataset.from, to = el.dataset.to;
+        if (focusId) {
+          const isOut = from === focusId, isIn = to === focusId;
+          el.classList.toggle('out', isOut);
+          el.classList.toggle('in', isIn);
+          el.classList.toggle('dim', !(isOut || isIn));
+          el.setAttribute('marker-end', isOut ? 'url(#ga-out)' : isIn ? 'url(#ga-in)' : 'url(#ga)');
+        } else {
+          const mFrom = modMap.get(from), mTo = modMap.get(to);
+          const vis = (targetVal === 'ALL' || (mFrom.targets.includes(targetVal) && mTo.targets.includes(targetVal))) &&
+                      (!q || from.toLowerCase().includes(q) || to.toLowerCase().includes(q));
+          el.classList.remove('out', 'in');
+          el.classList.toggle('dim', !vis);
+          el.setAttribute('marker-end', 'url(#ga)');
+        }
+      });
+    }
+
+    window.__focusGraphNode = id => { lockedId = id; applyFocus(id); };
+    window.__resetGraphFocus = () => { lockedId = null; applyFocus(null); };
+
+    nodesEls.forEach(el => {
+      el.addEventListener('mouseenter', () => { if (!lockedId) applyFocus(el.dataset.node); });
+      el.addEventListener('mouseleave', () => { if (!lockedId) applyFocus(null); });
+      el.addEventListener('click', () => {
+        const id = el.dataset.node;
+        lockedId = id;
+        applyFocus(id);
+        openInspector(id, 'js');
+      });
+    });
+    searchEl.addEventListener('input', () => applyFocus(lockedId));
+    targetEl.addEventListener('change', () => applyFocus(lockedId));
+    document.getElementById('graph-reset').addEventListener('click', () => {
+      searchEl.value = ''; targetEl.value = 'ALL'; lockedId = null; applyFocus(null);
+    });
+
+    const topIn = [...DATA.modules].sort((a, b) => b.dependents.length - a.dependents.length).slice(0, 8);
+    const topOut = [...DATA.modules].sort((a, b) => b.deps.length - a.deps.length).slice(0, 8);
+    document.getElementById('top-in').innerHTML = topIn.map(m =>
+      '<button class="dep-link" data-hub="' + esc(m.id) + '"><span>' + esc(m.name) + '</span><span>入 ' + m.dependents.length + '</span></button>'
+    ).join('');
+    document.getElementById('top-out').innerHTML = topOut.map(m =>
+      '<button class="dep-link" data-hub="' + esc(m.id) + '"><span>' + esc(m.name) + '</span><span>出 ' + m.deps.length + '</span></button>'
+    ).join('');
+    document.querySelectorAll('[data-hub]').forEach(b => b.addEventListener('click', () => {
+      const id = b.dataset.hub;
+      lockedId = id; applyFocus(id); openInspector(id, 'js');
+    }));
+  })();
+
+  // TAB 4: Memory & Footprint
+  (function buildMemory() {
+    const maxBudget = 416; // desktop 384 + 32 FBO
+    document.getElementById('profile-bars').innerHTML = DATA.profiles.map(p => {
+      const total = p.cpuTotal + p.geometry + p.textures + p.fb;
+      const pct = v => (v / maxBudget * 100).toFixed(2) + '%';
+      return '<div class="bar-row"><div><strong>' + esc(p.name) + '</strong><div style="font-size:10.5px;color:var(--text-muted)">SSE=' + p.sse + ' · DPR≤' + p.dpr + '</div></div>' +
+        '<div class="bar-track" title="Wasm + CPU其余 + 几何 + 纹理 + FBO">' +
+        '<div class="seg" style="width:' + pct(p.wasm) + ';background:#a855f7;" title="Wasm ' + p.wasm + 'MiB">' + p.wasm + '</div>' +
+        '<div class="seg" style="width:' + pct(p.cpuTotal - p.wasm) + ';background:#f59e0b;" title="输入/资产 ' + (p.cpuTotal-p.wasm) + 'MiB">' + (p.cpuTotal - p.wasm) + '</div>' +
+        '<div class="seg" style="width:' + pct(p.geometry) + ';background:#06b6d4;" title="VBO ' + p.geometry + 'MiB">' + p.geometry + '</div>' +
+        '<div class="seg" style="width:' + pct(p.textures) + ';background:#10b981;" title="纹理 ' + p.textures + 'MiB">' + p.textures + '</div>' +
+        '<div class="seg" style="width:' + pct(p.fb) + ';background:#64748b;" title="FBO ' + p.fb + 'MiB">' + p.fb + '</div></div>' +
+        '<div class="num" style="font-family:var(--mono)">' + (p.cpuTotal + p.geometry + p.textures) + '+' + p.fb + ' MiB</div></div>';
+    }).join('') + '<div style="font-size:11px;color:var(--text-dim);display:flex;flex-wrap:wrap;gap:12px;margin-top:4px;">' +
+      '<span>■ 紫: Wasm Arena</span><span>■ 橙: 输入与 CPU 资产</span><span>■ 青: GPU 几何 VBO</span><span>■ 绿: GPU 纹理</span><span>■ 灰: FBO 预留</span></div>';
+
+    document.getElementById('profile-table').innerHTML =
+      '<thead><tr><th>档位</th><th>DPR / SSE</th><th>瓦片目标 / 并发</th><th>Wasm / 高程 / 记录</th><th>桌面优化特性</th></tr></thead><tbody>' +
+      DATA.profiles.map(p =>
+        '<tr><td><strong>' + esc(p.name) + '</strong><br><span style="color:var(--text-muted);font-size:11px">' + esc(p.label) + '</span></td>' +
+        '<td class="num">' + p.dpr + ' / ' + p.sse + ' px</td>' +
+        '<td class="num">' + p.tiles + ' 张 / ' + p.conc + ' 并发</td>' +
+        '<td class="num">' + p.wasm + ' / ' + p.heights + ' / ' + p.records + ' MiB</td>' +
+        '<td>' + (p.retainTex ? 'preferVisible + retainGeom/Tex + Mipmap' : '基础淘汰策略（无 Mipmap）') + '</td></tr>'
+      ).join('') + '</tbody>';
+
+    const maxBytes = DATA.assets.legacyAbi49.total;
+    const bRow = (label, meta, obj) => {
+      const pct = v => (v / maxBytes * 100).toFixed(2) + '%';
+      return '<div class="bar-row"><div><strong>' + label + '</strong><div style="font-size:10.5px;color:var(--text-muted)">' + meta + '</div></div>' +
+        '<div class="bar-track">' +
+        '<div class="seg" style="width:' + pct(obj.bundle) + ';background:#38bdf8;" title="Browser JS">' + Math.round(obj.bundle/1024) + 'K</div>' +
+        '<div class="seg" style="width:' + pct(obj.worker) + ';background:#a855f7;" title="Worker JS">' + Math.round(obj.worker/1024) + 'K</div>' +
+        '<div class="seg" style="width:' + pct(obj.wasm) + ';background:#f43f5e;" title="Wasm">' + Math.round(obj.wasm/1024) + 'K</div></div>' +
+        '<div class="num" style="font-family:var(--mono)">' + kb(obj.total) + '</div></div>';
+    };
+    document.getElementById('bundle-bars').innerHTML =
+      bRow('旧版 B1 (ABI 49)', '2.30 MiB 原始基准', DATA.assets.legacyAbi49) +
+      bRow('现网 18766 (ABI 52)', '实测缩减 -' + dropPct + '%', DATA.assets.lightweightAbi52) +
+      '<div class="bar-row"><div><strong>小程序核心 (ABI 52)</strong><div style="font-size:10.5px;color:var(--warn)">限 350 KiB (余 ' + (DATA.assets.miniCore.limitBytes - DATA.assets.miniCore.total) + ' B)</div></div>' +
+      '<div class="bar-track"><div class="seg" style="width:' + (DATA.assets.miniCore.minifiedJs/maxBytes*100).toFixed(2) + '%;background:#10b981;">237K JS</div>' +
+      '<div class="seg" style="width:' + (DATA.assets.miniCore.wasm/maxBytes*100).toFixed(2) + '%;background:#f43f5e;">113K</div></div>' +
+      '<div class="num" style="font-family:var(--mono)">' + kb(DATA.assets.miniCore.total) + '</div></div>';
+
+    const maxLoc = Math.max(DATA.counts.lightweightJsLoc, DATA.counts.cppLoc, DATA.counts.legacyJsLoc);
+    document.getElementById('loc-bars').innerHTML = [
+      ['轻量 JS 模块图 (69 文件)', DATA.counts.lightweightJsLoc, '#06b6d4'],
+      ['C++14 核心源码 (21 文件)', DATA.counts.cppLoc, '#f43f5e'],
+      ['待退役旧 ABI 49 (7 文件)', DATA.counts.legacyJsLoc, '#ef4444']
+    ].map(([l, v, c]) =>
+      '<div class="bar-row"><div>' + esc(l) + '</div><div class="bar-track"><div class="seg" style="width:' + (v/maxLoc*100).toFixed(1) + '%;background:' + c + ';"></div></div><div class="num" style="font-family:var(--mono)">' + v.toLocaleString() + ' LOC</div></div>'
+    ).join('');
+  })();
+
+  // TAB 5: Wasm Exports & C++ Sources
+  (function buildWasmAndCpp() {
+    document.getElementById('export-groups').innerHTML = DATA.exportGroups.map(g =>
+      '<div class="export-group" style="border-top:3px solid ' + g.color + '">' +
+      '<h3 style="margin:0 0 8px;font-size:13.5px;">' + esc(g.group) + ' (' + g.items.length + ')</h3>' +
+      g.items.map(([fn, desc]) =>
+        '<div class="export-item"><div class="export-fn">' + esc(fn) + '</div><div style="color:var(--text-dim);margin-top:2px;">' + esc(desc) + '</div></div>'
+      ).join('') + '</div>'
+    ).join('');
+
+    const sortedCpp = [...DATA.cppFiles].sort((a, b) => b.loc - a.loc);
+    const maxCpp = sortedCpp[0].loc;
+    document.getElementById('cpp-bars').innerHTML = sortedCpp.map(f =>
+      '<div class="bar-row"><div><span style="font-family:var(--mono);font-weight:700">' + esc(f.name) + '</span>' +
+      '<div style="font-size:10.5px;color:var(--text-muted)">' + esc(f.opt) + ' · ' + esc(f.domain) + '</div></div>' +
+      '<div class="bar-track"><div class="seg" style="width:' + (f.loc/maxCpp*100).toFixed(1) + '%;background:' + (f.opt.includes('O2') ? '#f59e0b' : '#f43f5e') + ';"></div></div>' +
+      '<div class="num" style="font-family:var(--mono)">' + f.loc + ' LOC</div></div>'
+    ).join('');
+  })();
+
+  // TAB 6: Health & Evolution
+  (function buildHealth() {
+    const done = [
+      ['1. 零 DOM 硬边界与独立发行包落地', 'lightweight_host_boundary_test.js AST 校验通过，彻底移除相机时钟的全局引用；18766 部署包降至 695,031 B (-71.1%)，Wasm ABI 52 仅 23 个导出 (115,810 B)。'],
+      ['2. 单一所有权 FramePipeline + idleGpuAssets 复用', '取消分布式 ResourceLedger；frame_surfaces.js 为 desktop 档位增加非当前可用几何与纹理缓存复用，配合 4 态 Pin 与 contextEpoch 安全回收。'],
+      ['3. WebGL1/2 0-discard 单 Pass 渲染与状态去重', 'quadrant_mesh 预拆 a_cell 彻底根除 MSAA 边界杂色；WebGLRenderHAL 在同帧绘制批内跳过重复 UV/cell VBO 及已绑定纹理切换。'],
+      ['4. 精细化纹理配额与首波聚焦 (firstDetailTiles)', 'imagery_error.js 升级为每象限 4×4 (16 bin) 保守 Jacobian 上界；TerrainScene 先按聚焦距离完成首波细节上屏再异步全量细化。'],
+      ['5. scheduler.postTask 协助任务切片与内存对齐', 'Browser/Worker 均通过 task_timers.js 使用 postTask 规避 setTimeout(0) 4 ms 嵌套节流；desktop 档微调至 160 MiB Wasm / 64 MiB 几何 / 136 MiB 纹理 / 80 MiB 高程。'],
+      ['6. 地表梯度法线 + 解析大气与星空', 'surface_normals.js 局部原点差分输出 int8x4；viewer_environment.js 实现零贴图 Rayleigh/Mie 散射、距离雾、太阳盘与星空。']
+    ];
+    const todo = [
+      ['1. 收口 v0.2.0：2.5 ms 后台单步与 V8 GC 尾延迟', '根据 2026-12-01 京广冷/热缓存与滚轮追踪，部分采样仍偶发 V8 Young GC / C++ 数值步略超 2.5 ms（如 2.7 ms / 4.1 ms）及帧 P99 略超 12 ms；需继续联合矩阵收敛至全绿。'],
+      ['2. 收口 v0.2.0：影像解码 Worker 化与状态通知降噪', '把 Blob 复制与 createImageBitmap 移离主线程、合并跳过无订阅状态通知等改进持续合入主发布包并通过十轮硬件对照矩阵。'],
+      ['3. 计划 v0.3.0：物理删除 6,856 LOC 旧 ABI 49 遗留路径', '当前仓内仍保留 terra_webgl_renderer.js、world_display_plan.js、resource_ledger.js 等 7 个旧文件（微信小程序正式归档亦仍打包旧 ABI 49），待下阶段全面退役。'],
+      ['4. 计划 v0.4.0：小程序 350 KiB 余量拓展与真机标定', '当前小程序核心包 358,379 B 仅比 350 KiB 上限少 21 B；后续需瘦身并补齐双指转单指衔接、低端 GPU <8 纹理单元降级及 WX 真机 S1-S6 Jetsam 标定。']
+    ];
+    document.getElementById('health-done').innerHTML = done.map(([h, p]) => '<div class="status-box ok"><h3>' + esc(h) + '</h3><p>' + esc(p) + '</p></div>').join('');
+    document.getElementById('health-todo').innerHTML = todo.map(([h, p]) => '<div class="status-box warn"><h3>' + esc(h) + '</h3><p>' + esc(p) + '</p></div>').join('');
+  })();
+})();
+</script>
+</body>
+</html>

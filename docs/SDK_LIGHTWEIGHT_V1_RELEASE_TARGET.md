@@ -50,6 +50,8 @@
 
 功能门禁须记录实际页面、发行包 ID、浏览器与执行模式、目标视图和画面证据。实现基线的 S2 在相机进入 `idle` 后即可记录 `completed`。须按上表逐项断言。必验项缺失、相机未到达、超时、过期视图、错误图源、空白画面或清理失败都应写入 JSON，并使门禁以非零状态退出。[现有场景回放](../apps/miniprogram/utils/lightweight_scenarios.js#L62)
 
+连续真实交互还必须通过[常用交互产品验收契约（泰安专项）](SDK_LIGHTWEIGHT_WEB_INTERACTION_PRODUCT_CONTRACT.md)：平移/缩放/拉平/拉回/混合与中断恢复，不得仅凭单次操作或停手截图放行；独立性能门槛仍按第五节执行。
+
 ### 3.2 工程、发行与部署
 
 | 验收项 | 放行条件 | 实现基线 `703dc82` 的证据与缺口 |
@@ -86,7 +88,7 @@
 
 | 指标 | 性能目标 | `703dc82` 实测 |
 | --- | --- | --- |
-| B2 北京斜视同画质飞行 | Worker 和 Direct 均在 `1280×757`、`DPR=1`、地形与影像 SSE 均为 `1.25 px` 时保持覆盖，在桌面受管预算 `384 MiB` 内，停飞后 1.5 s 内同时达到两项目标。 | **未达标。** Direct 高程池峰值 `62,896,608 B`，比 `60 MiB` 少 `17,952 B`，接近上限时报告地形存储容量不足。Worker 的根与目标可见几何需 `55,156,456 B`，超过 `48 MiB` 配额 `4,824,808 B`。Worker 初始影像误差的投影上界为 52,273.77 px。B1 对照组的 Direct、Worker 分别用 23.067 s、19.782 s 收敛。[B2 实测与 B1 对照](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#b2-同画质复测与替换判断) |
+| B2 北京斜视同画质飞行 | Worker 和 Direct 均在 `1280×757`、`DPR=1`、地形与影像 SSE 均为 `1.25 px` 时保持覆盖，遵守 Web 发行清单声明的桌面受管预算，停飞后 1.5 s 内同时达到两项目标。 | **未达标。** Direct 高程池峰值 `62,896,608 B`，比 `60 MiB` 少 `17,952 B`，接近上限时报告地形存储容量不足。Worker 的根与目标可见几何需 `55,156,456 B`，超过 `48 MiB` 配额 `4,824,808 B`。Worker 初始影像误差的投影上界为 52,273.77 px。B1 对照组的 Direct、Worker 分别用 23.067 s、19.782 s 收敛。[B2 实测与 B1 对照](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#b2-同画质复测与替换判断) |
 | 60 Hz 可信输入 | `inputToSubmit` P95 ≤ 16.7 ms。 | **未达标。** 输入到应用 P95 为 29.0 ms，输入到提交 P95 为 30.0 ms，绘制提交本身 P95 为 1.6 ms。[可信输入报告](../viewer_verify_output/candidate-viewer.5AfBSM/suite/report.json) |
 | 主线程帧时与长任务 | P95 ≤ 8 ms、P99 ≤ 12 ms，Direct P95 ≤ 12 ms。连续交互与飞行期间 > 50 ms 长任务为 0 次。 | 达到相同画质后的 B2 与 S1–S5 全程数据待采集。 |
 | 后台原子步 | `TaskRunner` 常规原子步 ≤ 2.5 ms。 | **未达标。** 根场景最大值为 3.4–5.9 ms。B2 Direct 最大值为 11.8 ms，共 892 次超限。[浏览器回归汇总](../viewer_verify_output/candidate-gates.VwkX8R/web/summary.json) · [B2 报告](../viewer_verify_output/candidate-b2.UMt2eP/suite/report.json) |
