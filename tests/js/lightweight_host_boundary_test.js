@@ -6,7 +6,7 @@ const acorn = require('acorn')
 const assert = require('assert')
 
 const hostNames = new Set(['window', 'document', 'fetch', 'requestAnimationFrame', 'cancelAnimationFrame',
-  'HTMLElement', 'Image', 'Worker', 'globalThis', 'self'])
+  'HTMLElement', 'Image', 'OffscreenCanvas', 'Worker', 'globalThis', 'self'])
 
 function references(source) {
   const failures = []

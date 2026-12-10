@@ -89,4 +89,53 @@ const reentrantOptions = Object.assign({}, options, {onDiagnostics() { reentrant
 reentrant = status.observe(viewer, reentrantOptions)
 reentrant.setDebugVisible(true)
 assert.strictEqual(timers.size, 0, 'Diagnostic callback resurrected a destroyed observer')
+// A live readout must not replace a text node while native selection is
+// starting or held. Fake only DOM ownership here; the product browser gate
+// independently exercises actual mouse selection and clipboard commands.
+const listen = () => {
+  const events = new Map()
+  return {events, addEventListener(type, fn) { events.set(type, fn) },
+    removeEventListener(type, fn) { assert.strictEqual(events.get(type), fn); events.delete(type) }}
+}
+const doc = listen(), win = listen()
+doc.defaultView = win
+const releases = new Map()
+let releaseId = 0, content = 'initial', replacements = 0, selected = false
+Object.assign(win, {
+  setTimeout(fn) { const id=++releaseId; releases.set(id,fn); return id },
+  clearTimeout(id) { releases.delete(id) },
+  getSelection() { return {isCollapsed: !selected, rangeCount: selected ? 1 : 0,
+    getRangeAt() { return {intersectsNode: element => element === root} },
+    removeAllRanges() { selected=false }} }
+})
+const root = {ownerDocument:doc,isConnected:true,contains:target=>target===root,
+  get textContent() { return content },set textContent(value) { ++replacements; content=value }}
+const readout = status.preserveText([root])
+readout.write(root,'initial')
+assert.strictEqual(replacements,0,'Identical readout replaced its text node')
+doc.events.get('pointerdown')({button:0,target:root,pointerId:1})
+readout.write(root,'tick one');readout.write(root,'newest')
+assert.strictEqual(content,'initial','Pointerdown did not protect the future selection')
+selected=true
+win.events.get('pointerup')({pointerId:1})
+for (const fn of releases.values()) fn()
+releases.clear()
+assert.strictEqual(content,'initial','Pointerup erased the selected text')
+selected=false;doc.events.get('selectionchange')()
+assert.strictEqual(content,'newest')
+assert.strictEqual(replacements,1,'Queued updates were not coalesced')
+readout.setPaused(true);readout.write(root,'paused update')
+assert.strictEqual(content,'newest')
+readout.setPaused(false)
+assert.strictEqual(content,'paused update')
+selected=true;readout.write(root,'released')
+readout.release()
+assert(!selected && content==='released')
+doc.events.get('pointerdown')({button:0,target:root,pointerId:2})
+win.events.get('pointerup')({pointerId:2})
+readout.write(root,'must not apply')
+readout.destroy()
+assert.strictEqual(releases.size,0)
+assert.strictEqual(doc.events.size+win.events.size,0)
+assert.strictEqual(content,'released')
 console.log('Map status formatting, projection scale, invalidation, hidden HUD, pause and teardown passed')

@@ -17,9 +17,11 @@ def task_spans(events, markers):
         if len(matches) != 1:
             raise ValueError(f'Expected one user timing mark for {name}')
         event = matches[0]
-        anchors.append(((event['pid'], event['tid']), event['ts']/1000 - page_time, event['ts']))
-    thread, offset, _ = anchors[0]
+        navigation = event.get('args', {}).get('data', {}).get('navigationId')
+        anchors.append(((event['pid'], event['tid']), event['ts']/1000 - page_time, event['ts'], navigation))
+    thread, offset, _, navigation = anchors[0]
     if (anchors[1][0] != thread or abs(offset - anchors[1][1]) > .25 or
+            (navigation and anchors[1][3] and anchors[1][3] != navigation) or
             not any((e['pid'], e['tid']) == thread and e['name'] == 'thread_name'
                     and e.get('args', {}).get('name') == 'CrRendererMain' for e in events)):
         raise ValueError('Renderer thread or clock alignment changed during replay')
@@ -32,7 +34,7 @@ def task_spans(events, markers):
     merged = []
     for a, b in spans:
         # Some Chrome builds nest a second task label inside the same RunTask.
-        if merged and a <= merged[-1][1]:
+        if merged and a < merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], b)
         else:
             merged.append([a, b])
@@ -67,15 +69,17 @@ def frame_costs(times, spans, start, end):
             'frameIndices': indices, 'busyMs': occupied, 'distribution': metrics(occupied)}
 
 
-def summarize(folder):
-    data = json.loads((folder/'measurements.json').read_text())
+def load_trace(folder):
     markers = json.loads((folder/'renderer-clock.json').read_text())
     with gzip.open(folder/'renderer-tasks.json.gz') as stream:
         events = json.load(stream)['traceEvents']
-    spans, offset = task_spans(events, markers)
+    return markers, events
+
+
+def summarize_timeline(data, markers, spans, offset, *, use_flight_start=True):
     times = data['frameTimes']
     phases = {}
-    starts = [a for a, _ in spans]
+    ends = [b for _, b in spans]
     for phase in data['phases']:
         name = phase['name']
         if not name.startswith('measure-'):
@@ -85,6 +89,12 @@ def summarize(folder):
             start, end = min(i['time'] for i in inputs), max(i['submitted'] for i in inputs)
         else:
             start, end = data['motionStart'][name], phase['origin']
+            flight_starts = data.get('flightStarts', {})
+            if use_flight_start and name in flight_starts:
+                active_start = flight_starts[name]
+                if type(active_start) not in (int, float) or not start <= active_start < end:
+                    raise ValueError('Missing or invalid actual flight start for ' + name)
+                start = active_start
         if start < markers['terra-renderer-budget-begin'] or end > markers['terra-renderer-budget-end']:
             raise ValueError('Motion is outside the trace clock anchors')
         submissions = [f for f in data['frames'] if f['phase'] == name and start <= f['begin'] <= end]
@@ -93,15 +103,49 @@ def summarize(folder):
         for frame in submissions:
             # JS timestamps are quantized. A synchronous draw must belong to
             # one physical renderer task on the aligned clock.
-            j = bisect.bisect_right(starts, frame['begin'] + .25) - 1
-            if not any(i >= 0 and spans[i][0] <= frame['begin'] + .25 and
-                       frame['end'] <= spans[i][1] + .25 for i in (j, j-1)):
+            j = bisect.bisect_left(ends, frame['end'] - .25)
+            if j == len(spans) or spans[j][0] > frame['begin'] + .25:
                 raise ValueError('Submitted frame is outside renderer task coverage in ' + name)
         phases[name] = frame_costs(times, spans, start, end)
         phases[name]['verifiedSubmissions'] = len(submissions)
     if not phases:
         raise ValueError('Missing measured motion')
     return {'clockOffsetMs': offset, 'rendererTasks': len(spans), 'phases': phases}
+
+
+def summarize(folder):
+    data = json.loads((folder/'measurements.json').read_text())
+    markers, events = load_trace(folder)
+    spans, offset = task_spans(events, markers)
+    return summarize_timeline(data, markers, spans, offset)
+
+
+def summarize_b2(folder, cases):
+    markers, events = load_trace(folder)
+    spans, offset = task_spans(events, markers)
+    result = {}
+    for case in cases:
+        execution = case['execution']
+        if execution not in ('direct', 'worker') or execution in result:
+            raise ValueError('Invalid B2 trace execution mode')
+        trace = case['rendererTrace']
+        report = summarize_timeline({**trace, 'inputs': []}, markers, spans, offset)
+        flight_count = sum(phase['name'] == 'after-flight' for phase in case['phases'])
+        expected = {f'measure-b2-{index}' for index in range(flight_count)}
+        if set(report['phases']) != expected:
+            raise ValueError('B2 trace did not include every measured flight')
+        p95_limit = 12 if execution == 'direct' else 8
+        for phase in report['phases'].values():
+            start, end = phase['start'], phase['end']
+            phase['longTasks'] = sum(b - a > 50 and a < end and b > start for a, b in spans)
+            distribution = phase['distribution']
+            phase['accepted'] = (distribution['p95'] <= p95_limit and distribution['p99'] <= 12 and
+                                 phase['longTasks'] == 0)
+        report['accepted'] = all(phase['accepted'] for phase in report['phases'].values())
+        result[execution] = report
+    if set(result) != {'direct', 'worker'}:
+        raise ValueError('B2 trace must include Direct and Worker')
+    return result
 
 
 if __name__ == '__main__':

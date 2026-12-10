@@ -1,0 +1,251 @@
+'use strict'
+
+// Product negative cases for the two observed failures. The visual phase
+// uses real submitted buffers/texture identities and an untimed GPU
+// witness; the orbit phase measures trusted input with no pixel readback.
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+const viewer='window.__terraProductDemo?.viewer'
+const nearRange=1609.0307747332129, farRange=6791.229460335199
+const close=(a,b,t=.02)=>Math.abs(a-b)<=t
+module.exports=async({evaluate,call,deadline})=>{
+ const dir=process.env.TERRA_PRODUCT_CASE_DIR,kind=path.basename(dir).includes('outward')?'outward':'orbit'
+ const report={schema:'terra.web-interaction-visual.v1',kind,status:'failed',actions:[],visual:[]}
+ const save=()=>fs.writeFileSync(path.join(dir,'case.json'),JSON.stringify(report,null,2)+'\n')
+ const sample=()=>evaluate(`(()=>{
+  const v=${viewer};if(!v)return null
+  const r=v.runtime,s=r.scene,n=s.navigation,p=s.pipeline,c=p.displayedCut?.spec,st=v.getStatus()
+  return {at:performance.now(),view:v.camera.getView(),ground:r.cameraGround,intent:r.requestedCamera,
+   phase:n.phase,desired:n.version,presented:c?.viewVersion,preview:s.previewVersion,cut:c?.id,draws:p.lastDrawCount,
+   scene:st.scene,active:r.interactionActive,pending:!!r.cameraGround?.pending,sampling:!!r.eyeGround.sampling,
+   imageryWork:!!s.imageryWork,fade:!!p.fading,cover:p.flightCut?.zoomCover&&p.flightCut.spec.id,
+   coverFrames:p.surfaceMetrics.zoomCoverFrames||0,rootBridges:p.surfaceMetrics.rootBridges,
+   capacityStops:n.metrics.capacityStops,error:st.error}
+ })()`)
+ const current=s=>s.scene.coverage.current&&s.presented===s.desired&&s.preview===s.desired
+ const terminal=s=>current(s)&&s.phase==='settled'&&!s.pending&&!s.active&&!s.imageryWork&&!s.fade
+ async function until(label,predicate,ms=30000){
+  const end=Math.min(Date.now()+ms,deadline-13000);let s
+  do{s=await sample();if(s?.error)throw Error(s.error);if(s&&predicate(s))return s;await sleep(50)}while(Date.now()<end)
+  throw Error(label+' timeout: '+JSON.stringify(s))
+ }
+ const point=(x=.62,y=.69)=>evaluate(`(()=>{const b=document.querySelector('canvas').getBoundingClientRect();return{x:b.x+b.width*${x},y:b.y+b.height*${y}}})()`)
+ const label=name=>evaluate(`(()=>{window.__visualAudit.label=${JSON.stringify(name)};return performance.now()})()`)
+ async function wheel(delta,count){const p=await point();for(let i=0;i<count;i++){await call('Input.dispatchMouseEvent',{type:'mouseWheel',...p,deltaX:0,deltaY:delta});await sleep(30)}}
+ async function tilt(amount,steps=24,interval=12){
+  const p=await point(.55,.55)
+  await call('Input.dispatchMouseEvent',{type:'mousePressed',...p,button:'right',buttons:2,clickCount:1})
+  for(let i=1;i<=steps;i++){
+   await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:p.x,y:p.y-amount/.2*i/steps,button:'right',buttons:2})
+   await sleep(interval)
+  }
+  await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y-amount/.2,button:'right',buttons:0,clickCount:1})
+ }
+ async function act(name,fn,wait=75){
+  const before=await sample(),row={name,before,start:await label(name)}
+  report.actions.push(row);await fn();row.end=await evaluate('performance.now()')
+  await sleep(wait);row.after=await sample();save();return row
+ }
+ const setDelay=on=>evaluate(`fetch('/__interrupt-delay/${on?1:0}',{method:'POST'}).then(r=>r.ok)`)
+ async function inspectVisual(name,final){
+  return evaluate(`(()=>{
+   const a=window.__visualAudit,rows=a.pixels.filter(x=>x.label===${JSON.stringify(name)})
+   const target=rows.findLast(x=>x.current&&x.cut===${JSON.stringify(final.cut)})
+   if(!target)throw Error('Final actual pixel witness absent')
+   const result=rows.map(x=>{
+    const m=x.map,t=target.map,compare=x.current&&x.geometry===target.geometry&&
+     Math.abs(x.range-target.range)<.001
+    let over=0,wrongCap=0,compared=0
+    if(compare)for(let i=0;i<m.length;i+=4){
+     if(!m[i+3]||!t[i+3]||m[i]<=1||t[i]<=1)continue
+     ++compared
+     const actual=m[i+1]-1,wanted=t[i+1]-1
+     if(actual>wanted)++over
+     if(actual!==Math.min(wanted,x.cap??wanted))++wrongCap
+    }
+    return {cut:x.cut,current:x.current,range:x.range,step:x.step,cap:x.cap,cover:x.cover,target:x.target,
+     imagery:x.all.imagery,pixels:x.all.pixels,covered:x.all.covered,wrongSource:x.all.wrongSource,
+     rootTerrain:x.all.terrain['0']||0,rootImagery:x.all.imagery['0']||0,compared,over,wrongCap}
+   })
+   a.pixels=a.pixels.filter(x=>x.label!==${JSON.stringify(name)})
+   return result
+  })()`)
+ }
+ function verifyVisual(rows,warm){
+  assert(rows.length>=5,'Missing dynamic outward pixel witnesses')
+  for(const step of [1,4,8,12])assert(rows.some(x=>x.step===step),'No actual wheel step '+step)
+  for(const r of rows){
+   assert(r.covered>=r.pixels*.99&&r.wrongSource===0,'Lost ground / wrong source: '+JSON.stringify(r))
+   assert(r.rootTerrain<=r.covered*.05&&r.rootImagery<=r.covered*.05,'Global root in local outward preview: '+JSON.stringify(r))
+   if(r.compared){
+    assert(r.over<=Math.max(8,r.compared*.0001),'Old overfine interior survived: '+JSON.stringify(r))
+    assert(r.wrongCap<=Math.max(8,r.compared*.001),'Noncoherent ancestor publication: '+JSON.stringify(r))
+   }
+  }
+  assert(rows.some(x=>x.cover),'Prepared local cover never actually painted')
+  assert(rows.some(x=>x.current&&x.compared>0),'No same-geometry comparison')
+  assert(rows.some(x=>x.current&&x.target),'Exact target not published')
+  if(warm)assert(new Set(rows.filter(x=>x.current&&x.compared>0).map(x=>x.cut)).size===1,'Warm exact target passed through an avoidable intermediate')
+ }
+ function orbitMetrics(row,target,direction,limit=140){
+  const t=report.trace, lo=row.start, hi=row.end+80
+  const frames=t.frames.filter(f=>f.label===row.name&&f.at>=lo&&f.at<=hi)
+  const moves=t.events.filter(e=>e.label===row.name&&e.type==='pointermove')
+  assert(moves.length&&frames.length>3,'Missing trusted orbit sample')
+  const start=row.before.view.tiltDegrees
+  let last=start,changes=0,maxJump=0,longestHold=0,positionAt=moves[0].at,first=null
+  for(const f of frames){
+   assert(close(f.view.rangeMeters,row.before.view.rangeMeters,.02),'Orbit changed distance')
+   const delta=f.view.tiltDegrees-last
+   assert(delta*direction>=-.04,'Orbit changed in the wrong direction')
+   if(Math.abs(delta)>.05){changes++;maxJump=Math.max(maxJump,Math.abs(delta));longestHold=Math.max(longestHold,Math.max(0,f.at-positionAt));positionAt=f.at;if(first===null)first=f.at;last=f.view.tiltDegrees}
+  }
+  assert(first!==null&&first-moves[0].at<=limit,'Pose stayed frozen after input')
+  assert(changes>=Math.min(12,moves.length-1),'Too few actual pose changes: '+changes)
+  assert(longestHold<=limit&&maxJump<=8.5,'Pose hold/jump: '+longestHold+'/'+maxJump)
+  assert(close(row.after.view.tiltDegrees,target,.15),'Latest visible tilt not reached')
+  const gaps=frames.slice(1).map((f,i)=>f.at-frames[i].at)
+  const receipts=t.flushes.filter(f=>f.label===row.name).map(f=>t.frames.find(x=>x.at>=f.applied)?.at-f.input)
+  assert(gaps.every(x=>x<=120)&&receipts.every(x=>Number.isFinite(x)&&x<=120),'Input/display stalled')
+  const q=(a,p)=>a.slice().sort((x,y)=>x-y)[Math.ceil(a.length*p)-1]
+  return {changes,firstMs:first-moves[0].at,longestHoldMs:longestHold,maxJumpDegrees:maxJump,frameGapP95:q(gaps,.95),frameGapMax:Math.max(...gaps),
+   inputP95:q(receipts,.95),inputMax:Math.max(...receipts),triangleRange:[Math.min(...frames.map(x=>x.triangles)),Math.max(...frames.map(x=>x.triangles))]}
+ }
+ try{
+  await until('initial root',s=>s.draws>0)
+  await evaluate(fs.readFileSync(path.join(__dirname,'pan_quality_oracle.js'),'utf8')+'\ntrue')
+  await evaluate(`(()=>{
+   const v=${viewer},r=v.runtime,s=r.scene,p=s.pipeline,n=s.navigation,h=p.renderHAL
+   const a=window.__visualAudit={kind:${JSON.stringify(kind)},label:'initial',frames:[],guards:[],events:[],flushes:[],proofs:[],decisions:[],pixels:[],keys:new Set(),geometry:new Map(),delay:false,active:true}
+   const push=(k,v)=>{if(a.active&&a[k].length<6000)a[k].push({label:a.label,...v})}
+   const draw=h.drawBatch.bind(h),render=s.render.bind(s);let submission
+   const measure=h.measureImagery
+   if(measure)h.measureImagery=async(...args)=>{
+    if(!args[4]?.retainedSpec)return measure(...args)
+    const candidate=args[4].retainedSpec,old=p.flightCut?.spec
+    const row={label:a.label,kind:'retained-demand',candidate:candidate.id,old:old?.id,
+      candidateDraws:candidate.draws.length,oldDraws:old?.draws.length,preview:s.previewVersion,version:args[3]}
+    a.decisions.push(row)
+    const value=await measure(...args);row.measured=!!value;return value
+   }
+   const resident=p.hasResidentCutResources.bind(p)
+   p.hasResidentCutResources=function*(spec){
+    const result=yield* resident(spec)
+    if(a.label==='outward-warm')a.decisions.push({kind:'resident-target',id:spec.id,result,coherence:spec.imageryCoherence,
+      error:spec.imageryError,missing:spec.resources.filter(r=>!p.gpuEntries.get(spec.source.id+'/'+r.key)?.available).slice(0,8).map(r=>r.key)})
+    return result
+   }
+   h.drawBatch=(frame,offscreen)=>{const ok=draw(frame,offscreen);if(ok&&!offscreen)submission={...frame,draws:frame.draws.slice()};return ok}
+   a.read=()=>window.panQualityOracle(s,submission,true)
+   s.render=function(time){
+    const ok=render(time)
+    if(!ok||!a.active||!submission)return ok
+    const c=p.lastPaintedCut||p.displayedCut,spec=c?.spec,view=v.camera.getView()
+    push('frames',{at:performance.now(),view,draws:submission.draws.length,triangles:submission.draws.reduce((i,d)=>i+d.count/3,0),cut:spec?.id,root:c===p.rootCut})
+    if(a.kind!=='outward'||!a.label.startsWith('outward-')||!spec||c===p.rootCut)return ok
+    const current=c===p.displayedCut&&!spec.zoomOverview&&spec.viewVersion===n.version&&s.previewVersion===n.version
+    const step=Math.round(Math.log(view.rangeMeters/${nearRange})/.12)
+    let key
+    if([1,4,8,12].includes(step)&&!a.keys.has(a.label+'-step-'+step))key=a.label+'-step-'+step
+    else if(current&&Math.abs(view.rangeMeters-${farRange})<.01&&!p.fading)key=a.label+'-cut-'+spec.id
+    if(!key||a.keys.has(key)||a.pixels.length>=30)return ok
+    a.keys.add(key)
+    const g=JSON.stringify(spec.draws.map(d=>[d.positions,d.uv,d.cell,d.indices,d.origin]))
+    if(!a.geometry.has(g))a.geometry.set(g,a.geometry.size+1)
+    const witness=window.panQualityOracle(s,submission,true,true),{levelMap,...counts}=witness
+    a.pixels.push({label:a.label,cut:spec.id,current,range:view.rangeMeters,step,cap:spec.coherentCap,
+     cover:!!c.zoomCover,target:!!spec.coherentTarget,geometry:a.geometry.get(g),map:levelMap,...counts})
+    return ok
+   }
+   const guard=r.guardCamera.bind(r);r.guardCamera=function(c){const out=guard(c);if(!c||c===r.camera)push('guards',{at:performance.now(),view:v.camera.getView(),ground:{...r.cameraGround}});return out}
+   const ctrl=v.interactionController,flush=ctrl.flush.bind(ctrl)
+   ctrl.flush=function(){const input=ctrl.pending?.inputTimeMs;try{return flush()}finally{if(Number.isFinite(input))push('flushes',{input,applied:performance.now()})}}
+   for(const type of ['pointerdown','pointermove','pointerup','wheel'])document.querySelector('canvas').addEventListener(type,e=>{
+    if(type!=='pointermove'||e.buttons)push('events',{at:performance.now(),type,trusted:e.isTrusted})
+   },{capture:true,passive:true})
+   const exact=s.queryTerrain.bind(s);s.queryTerrain=(...args)=>{a.terminalQueries=(a.terminalQueries||0)+1;return exact(...args)}
+   const query=s.queryGround.bind(s)
+   s.queryGround=(x,y,o={})=>{
+    if(!a.delay)return query(x,y,o)
+    const signal=o?.signal;push('proofs',{type:'start',at:performance.now(),x,y})
+    const actual=query(x,y,o);let timer,abort
+    const delay=new Promise((resolve,reject)=>{
+     abort=()=>{clearTimeout(timer);reject(Object.assign(Error('cancelled resident sample delivery'),{name:'AbortError'}))}
+     if(signal?.aborted)abort();else {signal?.addEventListener('abort',abort);timer=setTimeout(resolve,550)}
+    })
+    return Promise.allSettled([actual,delay]).then(rows=>{const failed=rows.find(x=>x.status==='rejected');if(failed)throw failed.reason;return rows[0].value})
+     .then(value=>{push('proofs',{type:'end',at:performance.now()});return value},error=>{push('proofs',{type:error.name==='AbortError'?'cancel':'fail',at:performance.now()});throw error})
+     .finally(()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort)})
+   }
+   const coord=a.kind==='outward'?{longitudeDegrees:117.10241663871307,latitudeDegrees:36.202857536350905,heightMeters:0}:
+    {longitudeDegrees:117.09897222222222,latitudeDegrees:36.20588888888889,heightMeters:0}
+   v.camera.setView({...v.camera.getView(),target:coord,rangeMeters:a.kind==='outward'?${nearRange}:4202.3,tiltDegrees:45,headingDegrees:0})
+   return true
+  })()`)
+  report.initial=await until('initial precise view',s=>terminal(s)&&close(s.view.rangeMeters,kind==='outward'?nearRange:4202.3),45000)
+  if(kind==='outward'){
+   report.nearPixels=await evaluate('window.__visualAudit.read()')
+   assert((report.nearPixels.all.imagery['17']||0)>=report.nearPixels.all.covered*.999,'Starting surface not fully fine')
+   assert(await setDelay(true))
+   const initial=await act('outward-cold',()=>wheel(120,12))
+   assert(close(initial.after.view.rangeMeters,farRange,.03))
+   const cold=await until('cold current target',terminal,50000)
+   const rows=await inspectVisual('outward-cold',cold);report.visual.push({name:'cold',rows,final:cold});save();verifyVisual(rows,false)
+   assert(await setDelay(false))
+   await act('return-inward',()=>wheel(-120,12))
+   await until('revisit near',s=>terminal(s)&&close(s.view.rangeMeters,nearRange,.03),35000)
+   report.revisitPixels=await evaluate('window.__visualAudit.read()')
+   assert((report.revisitPixels.all.imagery['17']||0)>=report.revisitPixels.all.covered*.999,'Returned starting surface not fully fine')
+   assert(await setDelay(true))
+   await act('outward-warm',()=>wheel(120,12))
+   report.final=await until('warm current target',terminal,45000)
+   const warm=await inspectVisual('outward-warm',report.final);report.visual.push({name:'warm',rows:warm,final:report.final});save();verifyVisual(warm,true)
+  }else{
+   const cold=await act('cold-flatten',()=>tilt(40),150)
+   await until('cold flattened latest',s=>Math.abs(s.view.tiltDegrees-85)<.1,4000)
+   const back=await act('pullback',()=>tilt(-40),100)
+   await evaluate(`(()=>{
+    const v=${viewer},r=v.runtime,s=r.scene
+    v.camera.setView({...v.camera.getView(),target:{longitudeDegrees:117.09553350832016,latitudeDegrees:36.208915026810814,heightMeters:0},
+      rangeMeters:${farRange},tiltDegrees:45,headingDegrees:0});return true
+   })()`)
+   await until('new orbit accepted',s=>close(s.view.rangeMeters,farRange,.03)&&close(s.view.tiltDegrees,45),5000)
+   // Delay a genuine resident sample, then browse without waiting for it.
+   // The asynchronous sample may update a local floor, never replay input.
+   await evaluate(`(()=>{const r=${viewer}.runtime;window.__visualAudit.delay=true;
+     const v=${viewer}.camera.getView();window.__visualAudit.residentReceipt=r.scene.queryGround(v.target.longitudeDegrees,v.target.latitudeDegrees);return true})()`)
+   const blocked=await act('resident-sample-delayed-flatten',()=>tilt(40,8,22),30)
+   assert(Math.abs(blocked.after.view.tiltDegrees-85)<.15&&!blocked.after.ground.pending,
+     'Browse flatten waited for resident sample')
+   const pull=await act('new-pullback',()=>tilt(-blocked.after.view.tiltDegrees,18,12),100)
+   assert(pull.after.view.tiltDegrees<.1,'New pullback inherited stale requested tilt')
+   await sleep(650)
+   assert((await sample()).view.tiltDegrees<.1,'Late resident sample restored stale tilt')
+   await evaluate('window.__visualAudit.residentReceipt.then(()=>true)')
+   await evaluate('window.__visualAudit.delay=false;true')
+   report.final=await until('final accepted surface',terminal,35000)
+   report.trace=await evaluate('(({frames,guards,events,flushes,proofs,decisions})=>({frames,guards,events,flushes,proofs,decisions}))(window.__visualAudit)')
+   report.orbit={cold:orbitMetrics(cold,85,1),pullback:orbitMetrics(back,45,-1),newPullback:orbitMetrics(pull,0,-1)}
+   assert(report.trace.proofs.some(x=>x.type==='end'),'Delayed resident sample was not exercised')
+   for(const g of report.trace.guards)if(Number.isFinite(g.ground?.minimumEyeHeightMeters))
+    assert(g.ground.eyeHeightMeters+.01>=g.ground.minimumEyeHeightMeters,'Resident camera floor violated')
+  }
+  if(!report.trace)report.trace=await evaluate('(({frames,guards,events,flushes,proofs,decisions})=>({frames,guards,events,flushes,proofs,decisions}))(window.__visualAudit)')
+  assert(report.trace.events.length&&report.trace.events.every(e=>e.trusted))
+  if(kind==='outward')assert(report.trace.frames.every(f=>!f.label.startsWith('outward-')||!f.root),
+   'A submitted outward frame discarded the local surface')
+  assert(report.final.scene.coverage.current&&report.final.scene.terrain.targetMet)
+  assert(report.final.scene.imagery.targetMet||report.final.scene.limitationReasons.every(x=>x==='source-level'))
+  assert(report.initial.rootBridges===report.final.rootBridges&&report.initial.capacityStops===report.final.capacityStops)
+  assert.equal(await evaluate('window.__visualAudit.terminalQueries||0'),0,'Ordinary orbit invoked independent height proof')
+  report.status='passed'
+ }catch(e){report.error=String(e)}
+ finally{
+  try{if(!report.trace)report.trace=await evaluate('window.__visualAudit?(({frames,guards,events,flushes,proofs,decisions})=>({frames,guards,events,flushes,proofs,decisions}))(window.__visualAudit):null')}catch(e){report.traceError=String(e)}
+  try{report.cleanup=await evaluate(`(async()=>{const v=${viewer};if(window.__visualAudit)window.__visualAudit.active=false;window.__terraProductDemo.destroy();await v.destroy();
+   const p=v.diagnostics.snapshot().resources;return{cpu:p.cpuBytes,gpu:p.gpuBytes,requests:p.physicalInFlight,core:p.coreDrained}})()`)
+   assert.deepEqual(report.cleanup,{cpu:0,gpu:0,requests:0,core:true})
+  }catch(e){report.status='failed';report.cleanupError=String(e)}
+  save();await evaluate('document.documentElement.dataset.terraEvidenceStatus='+JSON.stringify(report.status))
+ }
+}

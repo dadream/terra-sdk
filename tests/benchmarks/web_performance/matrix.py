@@ -11,6 +11,7 @@ import sys
 from analyze import analyze
 from routes import PRIMARY_FLIGHT_ROUTE, ROUTES
 from run import OUTPUT, HERE, ROOT, harness_digest
+from working_set import release_desktop_budget
 
 
 def main():
@@ -40,14 +41,16 @@ def main():
     paths={'A':args.baseline.resolve()}
     if args.candidate:
         paths['B']=args.candidate.resolve()
-    releases={k:json.loads((v/'manifest.json').read_text())['id'] for k,v in paths.items()}
+    manifests = {key: json.loads((directory / 'manifest.json').read_text()) for key, directory in paths.items()}
+    releases = {key: doc['id'] for key, doc in manifests.items()}
+    budgets = {key: release_desktop_budget(directory, manifests[key]) for key, directory in paths.items()}
     harness=harness_digest()
     traces={route:hashlib.sha256((ROOT/'testdata/benchmarks'/(ROUTES[route]+'.json')).read_bytes()).hexdigest()
             for route in args.routes}
     cells=list(itertools.product(args.routes,args.groups,args.sources,args.executions,args.caches))
     spec={'inputs':inventory['sha256'],'packages':releases,'cells':[list(x) for x in cells],
           'warmups':2,'trials':10,'harnessSha256':harness,'browser':args.browser,'display':'headed-gpu-compositing',
-          'traceSha256':traces}
+          'traceSha256':traces,'desktopBudgetBytes':budgets}
     if args.wheel_default:
         spec['wheelDefault']=dict(zip('AB',args.wheel_default))
     manifest=args.output/'matrix.json'
@@ -79,7 +82,8 @@ def main():
                     run=analyze(out)
                     result.update(integrity=run['inputs']==inventory['sha256'] and run['release']==releases[version]
                                   and run['harness']==harness and run['hardwareComposited']
-                                  and run['traceSha256']==traces[route],measurement=run)
+                                  and run['traceSha256']==traces[route] and run['desktopBudgetBytes']==budgets[version],
+                                  measurement=run)
                 with path.open('a') as ledger: ledger.write(json.dumps(result)+'\n')
                 if not result['integrity']: raise SystemExit('Trial integrity failure; inspect '+str(out))
 

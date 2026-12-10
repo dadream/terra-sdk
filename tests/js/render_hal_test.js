@@ -2,6 +2,8 @@
 
 const assert = require('assert')
 const {WebGLRenderHAL} = require('../../adapters/webgl/render_hal')
+const {SurfaceVertexArrays, locations} = require('../../adapters/webgl/surface_vertex_arrays')
+const {validateAfterDraw} = require('../../adapters/browser/fenced_validation')
 
 function observe(promise) {
   const result = {settled: false}
@@ -144,8 +146,212 @@ async function completionModes() {
   const end = fair.hal.retire(first.handles.concat(second.handles)); fair.hal.finishPending('destroy'); await end; fair.hal.destroy()
 }
 
+async function quietUploadChecksOnlyLastDraw() {
+  let now = 0
+  const events = [], receipts = [], checks = []
+  const tasks = {
+    nowMs: () => now,
+    platform: {
+      setTimer(callback, delay) { events.push({at:now + delay, callback}) }
+    },
+    runBackground(iterator) { return {promise:Promise.resolve(iterator.next().value)} }
+  }
+  const hal = {
+    epoch:1, drawVersion:0, lastDrawAt:0, blendEnd:0, completions:new Set(),
+    canRetire: () => true,
+    startFence() {
+      const receipt = {mode:'sync', draw:this.drawVersion, at:now}
+      receipts.push(receipt)
+      this.completions.add(receipt)
+      return receipt
+    },
+    poll() {
+      for (const receipt of this.completions) if (now > receipt.at) this.complete(receipt)
+    },
+    complete(receipt) { this.completions.delete(receipt) }
+  }
+  for (let frame = 1; frame <= 8; ++frame) {
+    events.push({at:frame * 16, callback() {
+      hal.lastDrawAt = now
+      ++hal.drawVersion
+      hal.onValidationDraw?.()
+      assert.equal(checks.length,0,'An idle upload cannot validate amid fresh draws')
+    }})
+  }
+  const done = observe(validateAfterDraw(tasks, hal, () => checks.push(now), 0, 1, () => false, true))
+  for (let turn = 0; turn < 128 && !done.settled; ++turn) {
+    events.sort((a,b) => a.at - b.at)
+    const next = events.shift()
+    assert(next,'The receipt must schedule another check')
+    now = next.at
+    next.callback()
+    await flush()
+  }
+  assert.equal(done.value,1)
+  assert.equal(receipts.length,1)
+  assert.equal(receipts[0].draw,8)
+  assert(receipts[0].at >= hal.lastDrawAt + 34)
+  assert(checks[0] > receipts[0].at,'Query must follow the real draw receipt')
+  assert.equal(hal.completions.size,0)
+  assert.equal(hal.onValidationDraw,null)
+}
+
+async function uploadValidationFrameWindow({suspended = false, lateFrame = false,
+  interrupted = false, interruptedInteractive = false} = {}) {
+  const framePeriod = 1000 / 60
+  let now = 98.8, frameCount = 0
+  const events = [], probes = [], checks = []
+  const tasks = {
+    nowMs: () => now,
+    workPriority: 'background',
+    platform: {
+      displayTime: () => 84,
+      scheduleFrame(callback) {
+        const index = frameCount++, time = 100 + index * framePeriod
+        const at = suspended ? Infinity : time + (lateFrame && index === 1 ? 2.6 : 0)
+        const frame = {at, frame: true, callback: () => callback(time)}
+        events.push(frame)
+        return frame
+      },
+      cancelFrame(frame) { frame.cancelled = true },
+      setTimer(callback, delay) { events.push({at: now + delay, callback}) }
+    },
+    runUploadValidation(callback) { callback() },
+    runBackground(iterator) { return {promise: Promise.resolve(iterator.next().value)} }
+  }
+  const hal = {
+    epoch: 1, drawVersion: 7, lastDrawAt: lateFrame ? 95 : 84.8, blendEnd: 0, completions: new Set(),
+    canRetire: () => true,
+    startFence() {
+      const probe = {mode: 'sync'}
+      this.completions.add(probe)
+      probes.push(now)
+      return probe
+    },
+    poll() { if (!lateFrame || now >= 117) this.completions.clear() },
+    complete(probe) { this.completions.delete(probe) }
+  }
+  const done = observe(validateAfterDraw(tasks, hal, () => checks.push(now), 7, 1,
+    () => interrupted || interruptedInteractive, interrupted))
+  for (let turn = 0; turn < 24 && !done.settled; ++turn) {
+    events.sort((a, b) => a.at - b.at)
+    const event = events.shift()
+    assert(event && Number.isFinite(event.at), 'Validation stalled while browser frames were suspended')
+    now = event.at
+    event.callback()
+    await flush()
+  }
+  assert.strictEqual(done.value, 1)
+  if (suspended) {
+    assert(checks[0] >= hal.lastDrawAt + 34)
+    assert.strictEqual(probes.length, 0)
+  } else if (interruptedInteractive) {
+    assert.strictEqual(probes.length, 2)
+    assert(probes[0] >= 106 && probes[0] < 100 + framePeriod)
+    assert(probes[1] >= 106 + framePeriod)
+    assert(checks[0] >= probes[1] && checks[0] < hal.lastDrawAt + 34)
+  } else {
+    assert.strictEqual(probes.length, 1)
+    assert(probes[0] >= 103 && probes[0] < 106, 'The draw receipt must start before the validation window')
+    const opening = 106 + (lateFrame ? framePeriod : 0)
+    assert(checks[0] >= opening && checks[0] < hal.lastDrawAt + 34,
+      'Validation must complete within a current frame after the draw receipt')
+  }
+  assert.strictEqual(hal.completions.size, 0)
+  assert.strictEqual(hal.onValidationDraw, null)
+  assert(events.some(event => event.frame && event.cancelled))
+  assert(events.every(event => event.frame && event.cancelled))
+}
+
+function rebindIdleVertexArray() {
+  const resources = new Map(), deleted = []
+  let bound = null, vertexBuffer, created = 0, fail = false
+  const gl = {ARRAY_BUFFER:1, ELEMENT_ARRAY_BUFFER:2, FLOAT:3, BYTE:4, UNSIGNED_BYTE:5,
+    createVertexArray() { ++created; return {attributes: new Map()} },
+    bindVertexArray(vao) { bound = vao },
+    enableVertexAttribArray() {},
+    bindBuffer(target, buffer) {
+      if (target === this.ARRAY_BUFFER) vertexBuffer = buffer
+      else bound.indices = buffer
+    },
+    vertexAttribPointer(index, size, type, normalized, stride, offset) {
+      if (fail) throw Error('attribute rejected')
+      bound.attributes.set(index, {buffer:vertexBuffer, size, type, normalized, stride, offset})
+    },
+    deleteVertexArray(vao) { deleted.push(vao) }
+  }
+  function draw(shaded) {
+    const result = {shaded, cellType:'uint8'}
+    for (const name of ['positions', 'uv', 'cell', 'indices']) {
+      const handle = {}
+      resources.set(handle, {native:handle, state:'resident'})
+      result[name] = handle
+    }
+    return result
+  }
+  const arrays = new SurfaceVertexArrays(gl, resources, 1)
+  const first = draw(true), second = draw(true)
+  assert(arrays.prepare(first))
+  const vao = arrays.draws.get(first).vao
+  arrays.release(first)
+  assert(arrays.prepare(second))
+  assert.strictEqual(arrays.draws.get(second).vao, vao)
+  assert.strictEqual(arrays.meshes.has(first.positions), false)
+  assert.strictEqual(created, 1)
+  assert.strictEqual(arrays.rebindings, 1)
+  for (const [name, index] of Object.entries(locations))
+    assert.strictEqual(vao.attributes.get(index).buffer, name === 'normal' || name === 'position' ? second.positions : second[name])
+  assert.strictEqual(vao.attributes.get(locations.normal).offset, 12)
+  assert.strictEqual(vao.indices, second.indices)
+  assert.strictEqual(arrays.prepare({...second, uv:first.uv}), false, 'Cannot rebind an active array')
+  arrays.release(second)
+  assert(arrays.releaseRetiring(new Set(Object.keys(first).map(name=>first[name])), 0))
+  assert.strictEqual(deleted.length, 0)
+  assert.strictEqual(arrays.releaseRetiring(new Set([second.positions]), 0), false)
+  const unshaded = draw(false)
+  assert(arrays.prepare(unshaded))
+  assert.notStrictEqual(arrays.draws.get(unshaded).vao, vao)
+  assert.strictEqual(created, 2)
+  assert(arrays.releaseRetiring(new Set([second.positions]), 1))
+  assert.deepStrictEqual(deleted, [vao])
+  arrays.release(unshaded)
+  fail = true
+  assert.throws(()=>arrays.prepare(draw(false)), /attribute rejected/)
+  assert.strictEqual(arrays.meshes.size, 0)
+  assert.strictEqual(arrays.idle.size, 0)
+  assert.strictEqual(deleted.length, 2)
+  assert.strictEqual(bound, null)
+
+  fail = false
+  const protectedArrays = new SurfaceVertexArrays(gl, resources, 4)
+  const kept = draw(true), replaceable = draw(true), fresh = draw(true)
+  assert(protectedArrays.prepare(kept, 'kept'))
+  assert(protectedArrays.prepare(replaceable, 'replaceable'))
+  const replaced = protectedArrays.draws.get(replaceable).vao
+  protectedArrays.release(kept)
+  protectedArrays.release(replaceable)
+  const priorCreates = created
+  assert(protectedArrays.prepare(fresh, 'fresh', (name, handle) => name === 'kept' && handle === kept.positions))
+  assert.strictEqual(created, priorCreates, 'The cut can rebind an idle array before the cache is full')
+  assert.strictEqual(protectedArrays.draws.get(fresh).vao, replaced)
+  assert(protectedArrays.idle.has(kept.positions), 'The same cut needs the older idle array')
+  assert(protectedArrays.prepare(kept, 'kept'))
+  assert.strictEqual(created, priorCreates)
+  protectedArrays.release(kept)
+  protectedArrays.release(fresh)
+  assert(protectedArrays.releaseRetiring(new Set([kept.positions,fresh.positions]), 2))
+  assert.strictEqual(protectedArrays.meshes.size, 0)
+}
+
 async function main() {
+  rebindIdleVertexArray()
   await acceptedAndRetired(); await failedBatch(); await contextFence(); await completionModes()
+  await quietUploadChecksOnlyLastDraw()
+  await uploadValidationFrameWindow()
+  await uploadValidationFrameWindow({suspended: true})
+  await uploadValidationFrameWindow({interrupted: true})
+  await uploadValidationFrameWindow({lateFrame: true})
+  await uploadValidationFrameWindow({lateFrame: true, interruptedInteractive: true})
   console.log('RenderHAL: bounded validated uploads, retained failed batches, asynchronous GPU receipts, context epochs, query/fence modes and measured finish fallback passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -3,6 +3,7 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
+const diagnosticsCopy = require('./diagnostics_copy_contract')
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 module.exports = async function ({evaluate, call, deadline}) {
@@ -75,7 +76,10 @@ module.exports = async function ({evaluate, call, deadline}) {
       })()`)
       await screenshot('initial')
       await fullFrame('initial')
-      if (name === 'globe-worker' || name === 'deployed-globe') {
+      if (['globe-worker','globe-direct','planar'].includes(name)) {
+        report.copyContract = await diagnosticsCopy({evaluate,call})
+        report.hud = report.copyContract.hud
+      } else if (name === 'deployed-globe') {
         const panel = "document.getElementById('debug-panel')"
         assert(await evaluate(panel+'.hidden'), 'Diagnostics must start collapsed')
         await click('debug-toggle')

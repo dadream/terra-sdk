@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import run as benchmark
 from matrix_report import managed_memory
+from working_set import LEGACY_DESKTOP_BUDGET_BYTES
 
 
 def verify(parser, args):
@@ -44,7 +45,7 @@ def verify(parser, args):
             if path.suffix in ('.js', '.py'):
                 shutil.copyfile(path, harness/path.name)
         browser = harness/'browser.js'
-        entry = '  const binding = sdk.viewer.bindInteraction(viewer,canvas)'
+        entry = '  const binding = sdk.viewer.bindInteraction('
         source = browser.read_text()
         if source.count(entry) != 1:
             raise ValueError('Could not locate the benchmark scene before interaction')
@@ -58,22 +59,28 @@ def verify(parser, args):
         benchmark.LOADED_HARNESS = benchmark.harness_digest()
         args.route, args.group, args.source = 'W3', 'I', ref['source']
         args.acquire = args.headed = args.native_wheel = args.record_geometry = args.record_colors = args.profile_actions = False
+        args.wheel_default = args.wheel_phase_ms = None
         args.rtt_ms = args.kbps = 0
         args.variant, args.cache = 'standard', 'cold'
         before = set(output.glob('performance-W3-I-*'))
         benchmark.run(parser, args)
         run_dir, = set(output.glob('performance-W3-I-*')) - before
         measured = json.loads((run_dir/'measurements.json').read_text())
+        run = json.loads((run_dir/'run.json').read_text())
         checks = json.loads((run_dir/'reference.json').read_text())[ref['phase']]
         observed = measured['masks'][ref['phase']]['runtimeFeedback']
         phase = next(p for p in measured['phases'] if p['name'] == ref['phase'])
-        memory = managed_memory(phase)
-        if (not measured['completed'] or not memory['verified'] or not phase['stable'] or not checks['sameView'] or
+        memory = managed_memory(phase, run.get('desktopBudgetBytes', LEGACY_DESKTOP_BUDGET_BYTES))
+        cleanup = measured.get('cleanup')
+        if (not measured['completed'] or run['runnerExit'] or not run['profileRemoved'] or run['errors'] or
+                cleanup != {'cpu': 0, 'gpu': 0, 'requests': 0, 'core': True} or
+                not memory['verified'] or not phase['stable'] or not checks['sameView'] or
                 not checks['sameTopology'] or checks['missingPixels'] or
                 phase['topology']['sha256'] != ref['topologySha256'] or
                 not observed['maxPixelError'] <= observed['declaredPixelError'] <= fixture['target']):
             raise SystemExit(f'Runtime or geometric reference validation failed in {run_dir}')
-        result = dict(run=run_dir.name, reference=args.reference.name, checks=checks, managedMemory=memory, **observed)
+        result = dict(run=run_dir.name, reference=args.reference.name, checks=checks, cleanup=cleanup,
+                      managedMemory=memory, **observed)
         (probe/'report.json').write_text(json.dumps(result, indent=2) + '\n')
         print(probe/'report.json', flush=True)
 

@@ -5,7 +5,8 @@ import math
 from pathlib import Path
 from statistics import mean, stdev
 
-from routes import FLIGHT_ROUTES
+from routes import ATTAINABLE_BLUE_MARBLE_ROUTE, FLIGHT_ROUTES
+from working_set import LEGACY_DESKTOP_BUDGET_BYTES
 
 
 def percentile(values, fraction):
@@ -53,8 +54,22 @@ def hardware_webgl(data):
             not any(name in renderer.lower() for name in software))
 
 
+def has_detail(frame, cut, minimum_level):
+    if frame['fade'] or frame['desired'] != cut['presented']:
+        return False
+    if cut.get('imagerySSE') is not None:
+        return any(level.isascii() and level.isdecimal() and int(level) >= minimum_level for level in cut['levels'])
+    texture = frame.get('focusedDetailTexture')
+    if not isinstance(texture, str):
+        return False
+    parts = texture.split('/')
+    return (len(parts) == 5 and parts[0] == 'imagery' and
+            all(part.isascii() and part.isdecimal() for part in parts[1:]) and int(parts[2]) >= minimum_level)
+
+
 def analyze(folder):
     run=json.loads((folder/'run.json').read_text())
+    desktop_budget = run.get('desktopBudgetBytes', LEGACY_DESKTOP_BUDGET_BYTES)
     data=json.loads((folder/'measurements.json').read_text())
     reference=json.loads((folder/'reference.json').read_text()) if (folder/'reference.json').is_file() else {}
     gpu_file=folder/'gpu-features.json'
@@ -65,7 +80,8 @@ def analyze(folder):
     frames_file=folder/'renderer-frames.json'
     renderer_phases=json.loads(frames_file.read_text())['phases'] if frames_file.is_file() else {}
     rows=[]
-    names=[m.get('name','reverse-'+str(i)) for i,m in enumerate(run['trace'].get('motions') or [run['trace']['motion']])]
+    motions=run.get('replayMotions') or run['trace'].get('motions') or [run['trace']['motion']]
+    names=[m.get('name','reverse-'+str(i)) for i,m in enumerate(motions)]
     for name in names:
         label='measure-'+name
         phase=next((p for p in data.get('phases',[]) if p['name']==label),None)
@@ -82,10 +98,9 @@ def analyze(folder):
                          for priority in sorted({t['priority'] or 'default' for t in timers})}
         origin=phase['origin']
         cuts={c['id']:c for c in data['cuts']}
-        current=[f for f in frames if f['end']>=origin and f['desired']==cuts[f['cut']]['presented']]
         detail_level=4 if run['route'] in ('W1','W1X') and name.endswith('near') else 1
-        details=[f['end'] for f in current if not f['fade'] and cuts[f['cut']].get('imagerySSE') is not None and
-                 any(int(z)>=detail_level for z in cuts[f['cut']]['levels'])]
+        details=(f for f in frames if f['end']>=origin and has_detail(f,cuts[f['cut']],detail_level))
+        first_detail=min(details, key=lambda frame:frame['end'], default=None)
         jobs=[j for j in data['jobs'] if j['phase']==label]
         times={m:metrics([j['end']-j['start'] for j in jobs if j['method']==m and 'end' in j])
                for m in ('request','requestImage','stageCut')}
@@ -103,7 +118,7 @@ def analyze(folder):
         if inputs and (len(submitted)!=len(inputs) or len(skipped)!=len(inputs) or max(skipped,default=1)>0 or
                        latency['p95'] is None or latency['p95']>1000/60 or not all(i['trusted'] for i in inputs)):
             reasons.append('one-frame input')
-        first=min(details)-origin if details else None
+        first=first_detail['end']-origin if first_detail is not None else None
         if run['group']=='I' and (not data.get('geometry',{}).get('resident') or data['geometry'].get('geometryPreparations')!=0):
             reasons.append('geometry was prepared during imagery replay')
         if run['group']=='I' and data.get('geometry',{}).get('unfrozenPreparations')!=0:
@@ -111,7 +126,7 @@ def analyze(folder):
         if run['group']=='I' and (first is None or first>(500 if run['cache']=='cold' else 250)): reasons.append('first detail')
         limit_ms=1500 if run['group']=='J' else 1000
         levels=data.get('masks',{}).get(label,{}).get('histogram',{})
-        cap_expected=(run['group']!='T' and run['source']=='blue-marble' and
+        cap_expected=(run['group']!='T' and run['source']=='blue-marble' and run['route'] != ATTAINABLE_BLUE_MARBLE_ROUTE and
                       (run['route'] in ('W1','W1X') and name.endswith('near') or
                        final.get('sourceLimited') and set(levels)=={'7'}))
         if cap_expected:
@@ -122,7 +137,8 @@ def analyze(folder):
                     or phase['finished']-origin-since<250):
                 reasons.append('source ceiling unverified')
             elif since>limit_ms: reasons.append('convergence')
-        elif not phase['stable'] or phase['stableFromMs'] is None or phase['stableFromMs']>limit_ms:
+        elif not phase['stable'] or phase['stableFromMs'] is None or phase['stableFromMs']>limit_ms or (
+                run['route'] == ATTAINABLE_BLUE_MARBLE_ROUTE and final.get('sourceLimited')):
             reasons.append('convergence')
         start=min([i['time'] for i in inputs]+[f['begin'] for f in frames],default=origin)
         long=[t for t in data['longTasks'] if t['at']<phase['finished'] and t['at']+t['ms']>start]
@@ -135,7 +151,7 @@ def analyze(folder):
         elif renderer_ms['p95']>(12 if run['execution']=='direct' else 8) or renderer_ms['p99']>12:
             reasons.append('main thread frame')
         if d['tasks']['maximumAtomicMs']>2.5: reasons.append('atomic work')
-        if phase.get('memoryBudget')!=384*1024**2: reasons.append('working-set budget')
+        if phase.get('memoryBudget') != sum(desktop_budget.values()): reasons.append('working-set budget')
         check=reference.get(label)
         if not check: reasons.append('reference missing')
         elif not check['sameView'] or not check['sameTopology'] or check['missingPixels']:
@@ -151,7 +167,7 @@ def analyze(folder):
         if run.get('variant')=='switch-source' and (data.get('wrongSource') or data.get('firstNewSourceMs') is None):
             reasons.append('source switch')
         if run['route'] in FLIGHT_ROUTES:
-            target=next(m['coordinate'] for m in run['trace']['motions'] if m['name']==name)
+            target=next(m['coordinate'] for m in motions if m['name']==name)
             if run.get('variant')=='reverse-flight' and name==names[0]:
                 start=run['trace']['view']['target'];target=[start['longitudeDegrees'],start['latitudeDegrees']]
                 if not data.get('reversedAt'): reasons.append('flight reversal')
@@ -168,11 +184,13 @@ def analyze(folder):
             'inputToSubmit':latency,'inputToDelivery':delivery,'deliveryToSubmit':app,
             'missedNextFrame':sum(n>0 for n in skipped) if skipped else None,
             'mainFrameMs':renderer_ms,'frameClockTickMs':ticks,'frameCount':len(frames),'longTasks':len(long),'firstDetailedFrameMs':first,
+            'firstDetailedFrameTexture':first_detail.get('focusedDetailTexture') if first_detail is not None else None,
             'fullMs':phase['stableFromMs'] if phase['stable'] else None,'terminal':final,'reference':check,'sourceCeilingMs':phase.get('limitedFromMs'),
             'stageMs':times,'atomicMaxMs':d['tasks']['maximumAtomicMs'],'coordinator':d['frameCoordinator']['frame']})
     return {'hardwareComposited':hardware_composited,'gpuFeatures':features,'run':str(folder),'mode':[run[k] for k in ('group','route','source','execution','cache')]+[run.get('variant','standard')],
             'inputs':run['inputsSha256'],'release':run['release'],'harness':run['harnessSha256'],'traceSha256':run['traceSha256'],
-            'wheelDefault':run.get('wheelDefault'),'wheelPhaseMs':run.get('wheelPhaseMs'),'rows':rows}
+            'wheelDefault':run.get('wheelDefault'),'wheelPhaseMs':run.get('wheelPhaseMs'),
+            'desktopBudgetBytes':desktop_budget,'rows':rows}
 
 
 def main():

@@ -68,6 +68,7 @@ async function priorityAndLateReuse() {
   a.cancel(); b.cancel(); c.cancel(); await flush()
   assert.strictEqual(p.stats().logicalDemand, 0); assert.strictEqual(p.stats().queued, 0)
   assert.strictEqual(p.stats().physicalInFlight, 2); assert.strictEqual(p.stats().physicalBytes, 64)
+  assert.deepStrictEqual(p.inputCounts(test.source), {active:2,queued:0})
   assert(a.completion.settled); assert(!b.completion.settled); assert(!c.completion.settled)
   const d = request(p, s, 'd', {priority: 4}); await time.drain()
   assert.strictEqual(t.calls.length, 2); assert(p.stats().admissionLimited)

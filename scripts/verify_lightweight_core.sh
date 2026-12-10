@@ -40,7 +40,14 @@ cp "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm" "${RUN_DIR}/reference.w
       timeout 90s node tests/js/terrain_core_memory_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       node tests/js/lightweight_host_boundary_test.js
       node tests/js/lightweight_surface_quality_test.js
+      node tests/js/frame_surface_pipeline_test.js
+      node tests/js/frame_core_pipeline_test.js
+      node tests/js/terra_interaction_controller_test.js
       node tests/js/ground_envelope_test.js
+      node tests/js/camera_clearance_test.js
+      node tests/js/camera_clearance_query_test.js
+      node tests/js/coherent_overview_test.js
+      node tests/js/progressive_imagery_test.js
       timeout 240s node tests/js/lightweight_release_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm "'"${RUN_REL}"'/sdk"
       timeout 90s node tests/js/terrain_core_fatal_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       timeout 90s node tests/js/terrain_core_worker_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm

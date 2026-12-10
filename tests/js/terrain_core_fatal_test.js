@@ -34,7 +34,8 @@ async function exhaust(facade) {
   const records = JSON.parse(fs.readFileSync(path.join(dir, 'terrain-records.json'))).records
   const binary = fs.readFileSync(path.join(dir, 'terrain-records.bin'))
   const input = (row, stored) => ({...row, data: binary.subarray(stored.offset, stored.offset + stored.bytes)})
-  const roots = (await facade.exchange({...base, camera}).promise).requests.filter(row => row.kind === 1)
+  const initial = await facade.exchange({...base, camera}).promise
+  const roots = Array.from(initial.requests).filter(row => row.kind === 1)
   assert.strictEqual(roots.length, 8)
   for (let first = 0; first < roots.length; first += 2) {
     const batch = roots.slice(first, first + 2).map(row => input(row,
@@ -70,7 +71,8 @@ async function main() {
     await exhaust(direct); await exhaust(remote)
     assert.strictEqual(remote.stats().stopReceipt, 'drain')
     assert.strictEqual(worker.threadId, -1)
-    assert.strictEqual((await healthy.exchange({...base, camera}).promise).requests.filter(row => row.kind === 1).length, 8)
+    const recovered = await healthy.exchange({...base, camera}).promise
+    assert.strictEqual(Array.from(recovered.requests).filter(row => row.kind === 1).length, 8)
   } finally {
     await Promise.all([direct.destroy(), remote.destroy(), healthy.destroy()])
     await worker.terminate(); await tasks.destroy()

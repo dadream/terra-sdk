@@ -16,12 +16,13 @@ function runner() {
 }
 const base = {threshold: .1, budget: {topologyChanges: 0}}
 const camera = {width: 640, height: 360, longitude: 0, latitude: 0, range: 12756000}
-const config = {radius: 6378000, heightScale: .015625}
+const config = {radius: 6378000, heightScale: .015625, maximumDataLevel: 2}
 const limits = {maximumControlJobs: 4, maximumGeometryJobs: 8}
 
 async function exercise(facade, tasks, worker) {
   const initial = await facade.exchange({...base, camera}).promise
-  const roots = initial.requests.filter(row => row.kind === 1)
+  assert.strictEqual(typeof initial.requests.visitBorrowedRows, 'function')
+  const roots = Array.from(initial.requests).filter(row => row.kind === 1)
   assert.strictEqual(roots.length, 8)
   const directory = path.resolve(__dirname, '../../testdata/miniprogram/navigation_terrain')
   const catalogue = JSON.parse(fs.readFileSync(path.join(directory, 'terrain-records.json')))
@@ -37,9 +38,58 @@ async function exercise(facade, tasks, worker) {
     assert.deepStrictEqual((await facade.exchange(request).promise).statuses, [0, 0])
   }
   assert.deepStrictEqual(binary, frozen, 'Worker detached or modified borrowed input bytes')
+  assert.deepStrictEqual(Array.from(initial.requests).filter(row => row.kind === 1), roots)
   let capture
   for (let i = 0; i < 20 && !capture; ++i) capture = (await facade.exchange({...base, capture: true}).promise).capture
   assert(capture && capture.draws.length === 16)
+  assert(Object.isFrozen(capture.draws))
+  let sharedIds = 0
+  for (const [index, draw] of capture.draws.entries()) {
+    assert(Object.isFrozen(draw))
+    assert(Object.isFrozen(draw.id) && Object.isFrozen(draw.anchor) && Object.isFrozen(draw.origin))
+    if (!index) continue
+    const previous = capture.draws[index - 1]
+    for (const key of ['id', 'anchor', 'origin']) {
+      const equal = draw[key].every((value, i) => Object.is(value, previous[key][i]))
+      if (equal) {
+        assert.strictEqual(draw[key], previous[key])
+        if (key === 'id') ++sharedIds
+      }
+    }
+  }
+  assert(sharedIds > 0, 'Root fragments did not share immutable patch IDs')
+  // A terminal height query can run while the terrain cut is retained.
+  // Both successful and failed query exchanges must carry valid memory
+  // statistics, or the following fine imagery layout quote loses its credit.
+  for (const fail of [false, true]) {
+    const id = fail ? 2 : 1, height = {action:'begin', id, u:116.56, v:40.75,
+      sampleSpacingMeters:1, maximumLevel:2, maximumBytes:2*1024*1024}
+    let reply = await facade.exchange({threshold:1, height}).promise, peakBatch=0
+    for (let steps=0; reply.height.state<4 && steps<200; ++steps) {
+      const rows=reply.height.state===3||reply.height.requests.length>=4?reply.height.requests.slice(0,4):[]
+      const records=rows.map(row=>{
+        const input=catalogue.records.find(item=>item.key.join('/')===[row.kind,...row.id].join('/'))
+        assert(row.kind===2||input&&input.status===200)
+        if(fail)return {...row,status:2}
+        if(!input||input.status===404)return {...row,status:1}
+        assert.equal(input.status,200)
+        return {...row,data:new DataView(binary.buffer,binary.byteOffset+input.offset,input.bytes)}
+      })
+      peakBatch=Math.max(peakBatch,records.length)
+      reply=await facade.exchange({threshold:1,height:{action:'step',id},records}).promise
+      assert(Number.isFinite(reply.stats.sharedBytes), 'Height exchange erased native accounting')
+    }
+    assert(reply.height.state>=4)
+    if (fail) assert.strictEqual(reply.height.terminalRegion,null)
+    else {
+      assert(reply.height.available && reply.height.terminalRegion)
+      assert(peakBatch>1,'Independent height frontier never batched requests')
+      assert(reply.height.terminalRegion.maximumMeters>=reply.height.heightMeters)
+      assert.strictEqual(reply.height.terminalRegion.corners.length,3)
+    }
+    const end=await facade.exchange({threshold:1,height:{action:'end',id}}).promise
+    assert(Number.isFinite(end.stats.sharedBytes))
+  }
   const patterns = [0, 1, 2, 3, 4, 5, 6, 7, 0xffffffff], quote = facade.sharedQuote(patterns)
   const arrays = new Map((await facade.sharedBuffers(patterns, quote.workspaceBytes).promise).map(row => [row.pattern, row.data]))
   const layouts = new Map()
@@ -61,6 +111,20 @@ async function exercise(facade, tasks, worker) {
   leases[1].release()
   const replacement = (await facade.exchange({...base, capture: true}).promise).capture
   assert(replacement)
+  if (worker) {
+    const table = replacement.drawTable
+    assert(table && table.length === 16)
+    const before = facade.stats().decodedCaptureRows
+    const visible = []
+    for (let i = 0; i < table.length; ++i) {
+      const draw = table.drawAt(i, true)
+      if (draw) visible.push(draw)
+    }
+    assert.strictEqual(facade.stats().decodedCaptureRows - before, table.visibleCount)
+    assert.deepStrictEqual(visible, replacement.draws.filter(draw => draw.visible))
+    assert.strictEqual(facade.stats().decodedCaptureRows - before, table.length)
+    assert.strictEqual(replacement.draws, replacement.draws)
+  }
   const cancelled = facade.prepareGeometry(replacement, replacement.draws[0].slot, layouts.get(replacement.draws[0].uvPattern))
   const aborted = assert.rejects(cancelled.promise, error => error.name === 'AbortError')
   cancelled.cancel(); await aborted
@@ -83,7 +147,7 @@ async function main() {
   try {
     direct = new TerrainCoreFacade({core: await instantiate(fs.readFileSync(wasmPath), config), tasks: directTasks, ...limits})
     worker = new Worker(__filename, {workerData: {wasmPath}})
-    remote = new TerrainCoreWorkerFacade({worker, tasks: hostTasks, ...limits})
+    remote = new TerrainCoreWorkerFacade({worker, tasks: hostTasks, packedCaptures: true, ...limits})
     await remote.ready
     const [a, b] = await Promise.all([exercise(direct, directTasks, false), exercise(remote, hostTasks, true)])
     assert.deepStrictEqual(b.draws, a.draws)
@@ -95,6 +159,7 @@ async function main() {
     await remote.destroy(); await rejected
     assert(remote.stats().closed && remote.stats().remoteStopped && remote.stats().terminated)
     assert.strictEqual(remote.stats().jobs, 0); assert.strictEqual(remote.stats().captures, 0)
+    assert.strictEqual(remote.stats().packedCaptureBytes, 0)
     assert.strictEqual(remote.stats().remoteStats.jobs, 0); assert.strictEqual(remote.stats().remoteStats.captures, 0)
     assert.strictEqual(worker.threadId, -1, 'Worker thread did not exit')
     await direct.destroy()

@@ -6,19 +6,20 @@ import json
 from pathlib import Path
 
 from matrix_report import summarize
-from routes import PRIMARY_FLIGHT_ROUTE
+from routes import ISOLATED_SCENARIOS
 from run import harness_digest
+from working_set import LEGACY_DESKTOP_BUDGET_BYTES, release_desktop_budget
 
 
 def release_report(release, matrices):
-    package = json.loads((release / 'manifest.json').read_text())['id']
+    manifest = json.loads((release / 'manifest.json').read_text())
+    package = manifest['id']
+    budget = release_desktop_budget(release, manifest)
     harness = harness_digest()
     cells = {}
-    for route, execution, cache in itertools.product(('W1X', PRIMARY_FLIGHT_ROUTE, 'W3'), ('direct', 'worker'), ('cold', 'warm')):
-        # Terrain uses resident L0 imagery. Qualify each real imagery source separately.
-        for group, source in (('T', 'tianditu-img-c'), ('I', 'tianditu-img-c'), ('I', 'blue-marble')):
-            key = (route, group, source, execution, cache)
-            cells[key] = {'cell': key, 'state': 'unmeasured', 'phases': [], 'controlPhases': []}
+    for (route, (group, source)), execution, cache in itertools.product(ISOLATED_SCENARIOS, ('direct', 'worker'), ('cold', 'warm')):
+        key = (route, group, source, execution, cache)
+        cells[key] = {'cell': key, 'state': 'unmeasured', 'phases': [], 'controlPhases': []}
 
     browser = None
     for matrix in matrices:
@@ -26,6 +27,8 @@ def release_report(release, matrices):
         variants = [v for v, digest in spec['packages'].items() if digest == package]
         if len(variants) != 1 or spec['harnessSha256'] != harness:
             raise ValueError(f'Release or current measurement harness mismatch in {matrix}')
+        if spec.get('desktopBudgetBytes', {}).get(variants[0], LEGACY_DESKTOP_BUDGET_BYTES) != budget:
+            raise ValueError(f'Desktop resource budget differs from the Web release in {matrix}')
         if spec['warmups'] != 2 or spec['trials'] != 10 or browser not in (None, spec['browser']):
             raise ValueError(f'Incompatible browser or trial counts in {matrix}')
         if spec.get('display') != 'headed-gpu-compositing':
@@ -72,7 +75,7 @@ def release_report(release, matrices):
             row['state'] = 'measuring'
     states = Counter(row['state'] for row in cells.values())
     qualified = states['qualified-target'] + states['qualified-source-ceiling']
-    return {'release': package, 'harness': harness, 'browser': browser, 'total': len(cells),
+    return {'release': package, 'harness': harness, 'browser': browser, 'total': len(cells), 'desktopBudgetBytes': budget,
             'qualified': qualified, 'remaining': len(cells) - qualified, 'states': states,
             'cells': list(cells.values())}
 

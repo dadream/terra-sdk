@@ -3,6 +3,83 @@ const {TaskRunner}=require('../../sdk/js/runtime/task_runner')
 const {createBrowserTaskRunner}=require('../../adapters/browser/task_runner')
 const {createMiniProgramTaskRunner}=require('../../adapters/miniprogram/task_runner')
 
+async function verifyBrowserFlightTurns() {
+  let serial = 0, time = 8
+  const timeline = {currentTime: time}, frames = new Map(), timers = new Map()
+  const view = {
+    performance: {now: () => time},
+    requestAnimationFrame(callback) {const id = ++serial; frames.set(id, callback); return id},
+    cancelAnimationFrame(id) {frames.delete(id)},
+    setTimeout(callback, delay) {const id = ++serial; timers.set(id, {callback, delay}); return id},
+    clearTimeout(id) {timers.delete(id)}
+  }
+  const runner = createBrowserTaskRunner({ownerDocument: {defaultView: view, timeline}},
+    {frameWorkBudgetMs: 8, maximumSteps: 1, landingCredit: true})
+  function drainReady() {
+    let turn, count = 0
+    while ((turn = [...timers].find(([, timer]) => timer.delay === 0))) {
+      assert(++count < 20, 'The browser task queue did not drain')
+      const [id, {callback}] = turn
+      timers.delete(id)
+      callback()
+    }
+  }
+  function nextFrame() {
+    timeline.currentTime += 16.7
+    time = timeline.currentTime
+    const callbacks = [...frames.values()]
+    frames.clear()
+    for (const callback of callbacks) callback(timeline.currentTime)
+  }
+  function* work() {
+    for (let i = 0; i < 7; ++i) yield
+  }
+
+  runner.setInteractionActive(true, true)
+  const flight = runner.runBackground(work())
+  drainReady()
+  assert.strictEqual(runner.stats().steps, 4, 'Flight callbacks exhausted a display interval')
+  assert.strictEqual(frames.size, 1)
+  nextFrame()
+  drainReady()
+  assert.strictEqual(runner.stats().pendingTasks, 0, 'A new display frame did not resume flight work')
+  await flight.promise
+  runner.setLandingPreparation(true)
+  const preparation = runner.runBackground(work())
+  drainReady()
+  assert.strictEqual(runner.stats().pendingTasks, 0, 'Arrival preparation used the transit turn limit')
+  await preparation.promise
+
+  runner.setLandingPreparation(false)
+  runner.setInteractionActive(true)
+  const gesture = runner.runBackground(work())
+  drainReady()
+  assert.strictEqual(runner.stats().pendingTasks, 0, 'A native gesture inherited the flight turn limit')
+  await gesture.promise
+
+  nextFrame()
+  runner.setInteractionActive(true, true)
+  runner.setLandingPreparation(true)
+  let landingSteps = 0
+  const measuredPreparation = runner.runBackground((function* () {
+    for (let i = 0; i < 12; ++i) {
+      ++landingSteps
+      time += .5
+      yield
+    }
+  })())
+  drainReady()
+  assert.strictEqual(landingSteps, 10, 'Landing did not use the available second time slice')
+  assert(runner.stats().maximumAtomicMs <= .51)
+  nextFrame()
+  drainReady()
+  assert.strictEqual(runner.stats().pendingTasks, 0)
+  await measuredPreparation.promise
+
+  await runner.destroy()
+  assert.strictEqual(frames.size + timers.size, 0)
+}
+
 async function main(){
   let clock=0,serial=0
   const callbacks=new Map(),frames=new Map()
@@ -67,6 +144,7 @@ async function main(){
   assert.strictEqual(await miniWork.promise,11);assert.strictEqual(mini.nowMs(),17)
   await mini.destroy();assert.strictEqual(frames.size,0);assert.strictEqual(mini.stats().pendingTasks,0)
   assert.throws(()=>createMiniProgramTaskRunner({}),/canvas frame clock/)
+  await verifyBrowserFlightTurns()
   console.log('TaskRunner: bounded fair turns, stopped/backward clocks, reentrant destroy, yielding cleanup and atomic overrun telemetry passed')
 }
 main().catch(error=>{console.error(error);process.exitCode=1})

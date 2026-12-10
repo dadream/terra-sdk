@@ -2,9 +2,10 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from renderer_frames import frame_costs, task_spans
+from renderer_frames import frame_costs, summarize_b2, task_spans
 
 
 class RendererFramesTest(unittest.TestCase):
@@ -36,6 +37,17 @@ class RendererFramesTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             frame_costs([0,10,20],[],0,21)
 
+    def test_navigation_change_rejects_same_thread_and_clock(self):
+        self.events[1]['args'] = {'data': {'navigationId': 'old-document'}}
+        self.events[2]['args'] = {'data': {'navigationId': 'replay-document'}}
+        with self.assertRaisesRegex(ValueError,'thread or clock alignment'):
+            task_spans(self.events,self.markers)
+
+    def test_adjacent_tasks_keep_separate_long_task_boundaries(self):
+        self.events.append(dict(self.events[3],ts=1008000,dur=6000))
+        spans, _ = task_spans(self.events,self.markers)
+        self.assertEqual(spans[:3],[(0,8),(8,14),(14,26)])
+
     def test_repeated_callback_timestamp_is_one_display_boundary(self):
         spans, _ = task_spans(self.events,self.markers)
         row = frame_costs([0,0,10,10,20,30,40],spans,1,31)
@@ -45,6 +57,24 @@ class RendererFramesTest(unittest.TestCase):
             frame_costs([0,10,9,20],spans,1,19)
         with self.assertRaises(ValueError):
             frame_costs([0,float('nan'),20],spans,1,19)
+
+    def test_b2_submission_and_budget_are_verified_for_both_modes(self):
+        name = 'measure-b2-0'
+        trace = dict(frameTimes=[0,10,20,30,40], motionStart={name:1},
+                     phases=[dict(name=name,origin=31)], frames=[dict(phase=name,begin=2,end=5)])
+        cases = [dict(execution=mode,rendererTrace=trace,phases=[dict(name='after-flight')])
+                 for mode in ('direct','worker')]
+        with patch('renderer_frames.load_trace', return_value=(self.markers,self.events)):
+            report = summarize_b2(None,cases)
+            self.assertTrue(all(case['accepted'] for case in report.values()))
+            self.assertEqual(report['worker']['phases'][name]['verifiedSubmissions'],1)
+            cases[0]['phases'].append(dict(name='after-flight'))
+            with self.assertRaisesRegex(ValueError,'every measured flight'):
+                summarize_b2(None,cases)
+            cases[0]['phases'].pop()
+            trace['frames'][0].update(begin=9,end=10)
+            with self.assertRaisesRegex(ValueError,'outside renderer task coverage'):
+                summarize_b2(None,cases)
 
 
 if __name__ == '__main__':

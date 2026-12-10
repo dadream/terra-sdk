@@ -22,6 +22,7 @@ function host() {
 async function main() {
   await require('./cooperative_turn_contract')()
   await require('./browser_task_turn_contract')()
+  await require('./resident_surface_submit_contract')()
   require('./cooperative_stages_contract')()
   testSharedWorkDeadline()
   testIndependentWork()

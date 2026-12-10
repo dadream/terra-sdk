@@ -75,6 +75,8 @@ void (async () => {
   let arrivedAt
   const motionListener=viewer.on('cameramotion', event=>{
     if(event.mode==='idle' && event.progress===1) arrivedAt=now()
+    if (event.mode === 'flying' && event.reason === 'started' && !event.waitingForSurface &&
+        report.flightStarts?.[phase] === null) report.flightStarts[phase] = now()
   })
   report.backgroundTimers=[]
   traceTaskTimers(runtime.tasks.platform, report.backgroundTimers, () => phase, now)
@@ -100,7 +102,7 @@ void (async () => {
   if (config.wheelDefault) canvas.addEventListener('wheel',policyReceipt,{passive:true})
   const recorder = config.recordGeometry ? window.geometryFixture.recorder(scene) : null
   let switchedAt,firstNewSourceCut
-  let previousGeometry
+  let previousGeometry, focusSpec, focusFrame, focusMinimum, focusTexture
   const render = scene.render.bind(scene)
   scene.render = time => {
     const begin = now(), submitted = render(time), end = now()
@@ -135,8 +137,22 @@ void (async () => {
         terrainThreshold:spec.achievedError,sourceLimited:spec.sourceLimited,tileLimited:spec.tileLimited})
       lastSpec = spec
     }
+    let focusedDetailTexture
+    if ((config.group === 'I' || config.group === 'J') && phase.startsWith('measure-') &&
+        spec.imageryError === null && !pipeline.fading &&
+        spec.viewVersion === nav.version && scene.previewVersion === nav.version) {
+      const minimum = (config.route === 'W1' || config.route === 'W1X') && phase.endsWith('near') ? 4 : 1
+      if (spec !== focusSpec || scene.frame !== focusFrame || minimum !== focusMinimum) {
+        focusSpec = spec
+        focusFrame = scene.frame
+        focusMinimum = minimum
+        focusTexture = window.focusedDetailTexture(scene, minimum)
+      }
+      focusedDetailTexture = focusTexture || undefined
+    }
     report.frames.push({phase,begin,end,frameNumber,desired:nav.version,cut:spec.id,range:view.distance,
-      longitude:view.longitudeDegrees,latitude:view.latitudeDegrees,yaw:view.yawRadians,fade:pipeline.fading})
+      longitude:view.longitudeDegrees,latitude:view.latitudeDegrees,yaw:view.yawRadians,fade:pipeline.fading,
+      focusedDetailTexture})
     if (lastChange !== scene.snapshot) { lastMotionAt=end;lastChange=scene.snapshot }
     return true
   }
@@ -260,6 +276,8 @@ void (async () => {
       if (!report.motionStart) report.motionStart = {}
       report.motionStart[name] = start
       if(motion.kind==='flight') {
+        if (!report.flightStarts) report.flightStarts = {}
+        report.flightStarts[name] = null
         const base=trace.view
         viewer.camera.flyTo(motion.coordinate,{path:motion.path,durationMs:motion.durationMs,
           rangeMeters:base.rangeMeters,tiltDegrees:base.tiltDegrees,headingDegrees:base.headingDegrees})

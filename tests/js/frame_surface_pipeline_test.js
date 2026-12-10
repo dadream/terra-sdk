@@ -17,8 +17,8 @@ function observe(promise) {
   return state
 }
 async function flush() { for (let i = 0; i < 32; ++i) await Promise.resolve() }
-function setup({maximumGpuBytes = 220, maximumInputBytes = 160, maximumCompletions = 8,
-  maximumSurfaceEntries = 8192, maximumTextureBytes = maximumGpuBytes, retainGeometry = false, retainTextures = false, fallback = false, imageDecoder = null,
+function setup({maximumGpuBytes = 220, maximumSurfaceGpuBytes = maximumGpuBytes, maximumGeometryBytes = maximumSurfaceGpuBytes, maximumInputBytes = 160, maximumCompletions = 8,
+  maximumSurfaceEntries = 8192, maximumTextureBytes = maximumSurfaceGpuBytes, retainGeometry = false, retainTextures = false, fallback = false, imageDecoder = null,
   transport = {fetch() { throw Error('Unexpected request') }}} = {}) {
   const timers = new Map(), frames = new Map(); let serial = 0
   const clock = {nowMs: () => 0, setTimer(fn) { const id = ++serial; timers.set(id, fn); return id }, clearTimer(id) { timers.delete(id) },
@@ -78,7 +78,8 @@ function setup({maximumGpuBytes = 220, maximumInputBytes = 160, maximumCompletio
   }
   const tasks = new TaskRunner(clock, {maximumSteps: 3})
   const p = new FramePipeline({tasks, transport, imageDecoder, renderHAL: hal,
-    maximumGpuBytes, maximumTextureBytes, maximumInputBytes, maximumSurfaceEntries, retainGeometry, retainTextures, maximumUploadBatch: 2, validateCut: cut => {
+    maximumGpuBytes, maximumSurfaceGpuBytes, maximumGeometryBytes, maximumTextureBytes, maximumInputBytes, maximumSurfaceEntries,
+    retainGeometry, retainTextures, maximumUploadBatch: 2, validateCut: cut => {
       const ordered = cut.draws.slice().sort((a, b) => a.interval[0] - b.interval[0])
       return ordered.length === cut.fragments && ordered[0].interval[0] === 0 && ordered[ordered.length - 1].interval[1] === 1 &&
         ordered.every((draw, index) => index === 0 || ordered[index - 1].interval[1] === draw.interval[0])
@@ -128,10 +129,13 @@ function setup({maximumGpuBytes = 220, maximumInputBytes = 160, maximumCompletio
   return {p, hal, jobs, frames, handles, released, submitted, cut, drain, gpu, ready, draw, clean}
 }
 
-async function closedHandoffAndBridge() {
-  const t = setup(), root = t.cut('root', 1).start(true)
+async function closedHandoffAndBridge(reserve = 0, feedback = 0) {
+  const t = setup({maximumGpuBytes:220+reserve,maximumSurfaceGpuBytes:220}), root = t.cut('root', 1).start(true)
   await t.ready(); assert(!root.result.settled); assert.strictEqual(t.p.stats().displayedCut, null)
   t.draw(); await t.drain(); assert.strictEqual(root.result.value, 'root')
+  // Real scratch is charged to total GPU, never the geometry/texture or
+  // surface quota. Unused scratch cannot be borrowed by a cut either.
+  t.p.gpuBytes += feedback; t.p.gpuFeedbackBytes += feedback
   root.cancel(); assert.strictEqual(t.p.stats().displayedCut, 'root', 'A published handle cancelled displayed ownership')
   const fine = t.cut('fine', 2).start()
   await t.drain(); t.draw(); assert.strictEqual(t.submitted[t.submitted.length - 1], 1, 'Partial staging appeared')
@@ -141,7 +145,24 @@ async function closedHandoffAndBridge() {
   assert.strictEqual(t.p.stats().displayedCut, 'root'); assert.strictEqual(t.p.stats().rootBridges, 1)
   await t.ready(); t.draw(); await t.drain(); assert.strictEqual(target.result.value, 'target')
   assert.deepStrictEqual(t.submitted, [1, 1, 2, 1, 3])
+  assert(t.p.gpuBytes <= 220+reserve)
+  assert(t.p.gpuBytes-t.p.gpuFeedbackBytes <= 220)
+  t.p.gpuBytes -= feedback; t.p.gpuFeedbackBytes -= feedback
   await t.clean(); assert.deepStrictEqual(t.released.slice().sort(), ['fine', 'root', 'target'])
+}
+
+async function localHandoffRetainsCoverage() {
+  const t=setup({maximumGpuBytes:220})
+  try {
+    t.cut('local-root',1).start(true);await t.ready();t.draw();await t.drain()
+    t.cut('local-shown',2).start();await t.ready();t.draw();await t.drain()
+    const next=t.cut('local-target',3,{preserveCoverage:true}).start()
+    await t.drain()
+    assert.equal(next.result.error?.code,'gpu_capacity')
+    assert.equal(t.p.stats().displayedCut,'local-shown')
+    assert.equal(t.p.stats().rootBridges,0)
+    t.draw();assert.equal(t.submitted.at(-1),2)
+  } finally {await t.clean()}
 }
 
 async function failureAndCancellation() {
@@ -163,22 +184,70 @@ async function failureAndCancellation() {
 }
 
 async function projectedZoomCoverage() {
-  const t=setup()
+  const t=setup(), prefixes=[]
+  const drawBatch=t.hal.drawBatch
+  t.hal.drawBatch=function(frame) {
+    prefixes.push(frame.rootDepthPrefix)
+    return drawBatch.call(this,frame)
+  }
   t.cut('world',1).start(true);await t.ready();t.draw()
   t.cut('visible',2,{viewRestricted:true,viewVersion:1}).start()
   await t.ready();t.p.renderFrame({viewVersion:1})
-  assert.strictEqual(t.p.lastDrawCount,2)
+  assert.strictEqual(t.p.lastDrawCount,3)
+  assert.deepStrictEqual(prefixes,[0,1])
   t.p.renderFrame({viewVersion:2,reusesProjection:()=>true})
   assert.strictEqual(t.p.lastDrawCount,3)
   assert.strictEqual(t.p.displayedCut.spec.id,'visible')
   t.p.renderFrame({viewVersion:3,reusesProjection:()=>false,visible:()=>false})
   assert.strictEqual(t.p.lastDrawCount,1)
   assert.strictEqual(t.p.displayedCut,t.p.rootCut)
+  assert.deepStrictEqual(prefixes,[0,1,0,0])
+  // During a source switch the new cut may never expose old root imagery.
+  t.cut('new-source',2,{viewRestricted:true,viewVersion:4,images:{}}).start()
+  await t.ready();t.p.renderFrame({viewVersion:4})
+  assert.strictEqual(t.p.lastDrawCount,2)
+  assert.strictEqual(prefixes.at(-1),0)
+  await t.clean()
+}
+
+async function projectedPanCoverage() {
+  const t=setup({maximumGpuBytes:1024,maximumInputBytes:512}), submissions=[]
+  const drawBatch=t.hal.drawBatch
+  t.hal.drawBatch=function(frame) {
+    submissions.push({prefix:frame.rootDepthPrefix,draws:frame.draws.slice()})
+    return drawBatch.call(this,frame)
+  }
+  t.cut('world',1).start(true);await t.ready();t.draw()
+  t.cut('detail',2,{viewRestricted:true,viewVersion:1}).start();await t.ready()
+  t.p.renderFrame({viewVersion:1})
+  const original=t.p.displayedCut
+  const pan={viewVersion:null,reusesProjection:()=>true,reprojectsPan:()=>true,
+    visible:draw=>draw!==original.resolved[1]}
+  t.p.renderFrame(pan)
+  assert.strictEqual(t.p.displayedCut, original)
+  assert.strictEqual(submissions.at(-1).prefix,1,'Root depth masked retained pan relief')
+  assert.deepStrictEqual(submissions.at(-1).draws,[...t.p.rootCut.resolved,original.resolved[0]])
+  assert.strictEqual(t.p.stats().projectionFallbacks,0)
+  const next=t.cut('neighbor',2,{viewRestricted:true,viewVersion:2}).start()
+  await t.ready()
+  t.p.renderFrame(pan);await t.drain()
+  assert.strictEqual(next.result.value,'neighbor','An admitted neighboring pan cut never published')
+  assert.strictEqual(t.p.stats().projectedPanPublications,1)
+  assert.strictEqual(t.p.stats().projectedPanFrames,2)
+  assert.strictEqual(t.p.stats().obsoleteProjectionStages,0)
+  t.p.renderFrame({viewVersion:3,reusesProjection:()=>false})
+  assert.strictEqual(t.p.displayedCut,t.p.rootCut)
+  assert.strictEqual(t.p.stats().projectionFallbacks,1)
   await t.clean()
 }
 
 async function reuseIdleGeometry() {
   const t = setup({retainGeometry:true, maximumGpuBytes:220, maximumInputBytes:512})
+  t.hal.prepareDraw = (draw, key, usesPosition) => {
+    assert(usesPosition(key, draw.positions), 'Resolution must protect all position buffers pinned by this cut')
+    assert(!usesPosition(key, {}), 'A name alone does not establish a live position buffer')
+    return false
+  }
   async function show(id, count, root=false) {
     const cut=t.cut(id,count).start(root)
     await t.ready(); t.draw(); await t.drain()
@@ -188,15 +257,42 @@ async function reuseIdleGeometry() {
   await show('a',1)
   const handle=[...t.p.gpuEntries.values()].find(e=>e.descriptor.key==='a/0').handle
   await show('b',1)
+  const retained = [...t.p.idleGpuAssets].find(entry => entry.descriptor.key === 'a/0')
+  const descriptor = retained.descriptor
+  assert.strictEqual(descriptor.prepare, null)
   assert(t.handles.has(handle))
   await show('a',1)
   assert.strictEqual([...t.p.gpuEntries.values()].find(e=>e.descriptor.key==='a/0').handle,handle)
+  await show('b',1)
+  assert(t.p.idleGpuAssets.has(retained))
+  assert.strictEqual(retained.descriptor, descriptor)
   // The target and permanent root fit, while retaining a and b would exceed
   // the existing GPU budget. The root bridge and idle eviction must cooperate.
   const target=t.cut('c',3).start()
   await t.drain(); t.draw(); await t.ready(); t.draw(); await t.drain()
   assert.strictEqual(target.result.value,'c')
   assert(t.p.stats().geometryCacheHits>0 && t.p.stats().geometryCacheEvictions>0)
+  await t.clean()
+}
+
+async function retainSettledGeometryDuringTurn() {
+  const t = setup({retainGeometry:true, maximumGpuBytes:512, maximumGeometryBytes:198, maximumInputBytes:512})
+  async function show(id, options = {}, root = false) {
+    const stage = t.cut(id, 1, options).start(root)
+    await t.ready(); t.draw(); await t.drain()
+    assert.strictEqual(stage.result.value, id)
+    return t.p.displayedCut.pinnedByName.get(id + '/0').handle
+  }
+  await show('root', {}, true)
+  const settled = await show('settled', {restingPose:'start'})
+  const firstTurn = await show('turn-a')
+  await show('turn-b')
+  await show('turn-c')
+  assert(t.handles.has(settled))
+  assert(!t.handles.has(firstTurn))
+  assert.strictEqual(await show('settled', {restingPose:'start'}), settled)
+  assert.strictEqual(t.p.stats().geometryCacheEvictions, 1)
+  assert(t.p.stats().gpuGeometryBytes <= 198)
   await t.clean()
 }
 
@@ -293,8 +389,18 @@ async function admissionAndFallback() {
 
   const storm = setup()
   for (let i = 0; i < 8; ++i) storm.cut('cancel-' + i, 1).start()
-  assert.throws(() => storm.cut('overflow', 1).start(), /metadata capacity/)
-  await storm.drain(); assert.strictEqual(storm.p.stats().surfacePlans, 1, 'Cancelled cut metadata did not drain')
+  assert.throws(() => storm.cut('overflow', 1).start(), error=>error.code==='surface_plan_pending')
+  const slot=storm.p.waitForSurfaceSlot(), waited=observe(slot.promise)
+  const superseded=storm.p.waitForSurfaceSlot(), cancelled=observe(superseded.promise)
+  superseded.cancel()
+  await storm.drain()
+  assert(waited.settled && !waited.error,'Physical cut release did not wake latest publication')
+  assert(cancelled.error?.name==='AbortError')
+  assert.strictEqual(storm.p.stats().surfacePlans,0,'Cancelled cut metadata did not drain')
+  const latest=storm.cut('latest',1).start()
+  await storm.ready();storm.draw();await storm.drain()
+  assert.strictEqual(latest.result.value,'latest')
+  assert.strictEqual(storm.p.stats().surfacePlans,1)
   await storm.clean()
 }
 
@@ -334,6 +440,100 @@ async function imageUploadOwnership() {
   }
 }
 
+async function nestedImageContinuation() {
+  const png=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=','base64'))
+  let requests=0
+  const decoder=createBrowserImageDecoder({Blob:class {},createImageBitmap:async()=>({width:1,height:1,close(){}})})
+  const limits={maximumBytes:96,maximumDimension:1,maximumPixels:1,expectedWidth:1,expectedHeight:1}
+  const nested=192+decoder.maximumQuote(limits).workBytes
+  // Without the downstream quote, four 128-byte atlas workspaces can
+  // occupy the entire remaining input budget and strand every child.
+  const t=setup({maximumGpuBytes:4096,maximumInputBytes:nested+144,imageDecoder:decoder,transport:{fetch(){
+    ++requests;return {promise:Promise.resolve({status:200,data:png,headers:{}}),supportsPhysicalAbort:false,abort(){return false}}
+  }}})
+  const source=t.p.createSource('nested-atlas-images'),root=t.cut('root',1).start(true)
+  await t.ready();t.draw();await t.drain();assert(root.result.value)
+  const target=t.cut('atlas-target',4)
+  for(let i=0;i<4;++i){
+    const key='atlas/'+i,child={source,key:'child/'+i,url:'/child/'+i,maxBytes:96,limits}
+    target.spec.resources.push({key,kind:'texture',bytes:64,width:4,height:4,imageSource:source,nestedImageBytes:nested,
+      prepare(){
+        const handle=t.p.requestImage(child,true)
+        const promise=handle.promise.then(image=>{image.release();return {pixels:new Uint8Array(64)}})
+        return {promise,cancel:()=>handle.cancel()}
+      }})
+    target.spec.draws[i].bindings=Array.from({length:4},()=>({texture:key,rect:[1,1,0,0]}))
+  }
+  const ticket=target.start();await t.ready();t.draw();await t.drain()
+  assert(ticket.result.value==='atlas-target'&&requests===4,'Composite children did not drain')
+  await t.clean()
+}
+
+async function landingTexturePreloading() {
+  const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=', 'base64'))
+  let requests = 0, closed = 0
+  const lateResponse = deferred()
+  const response = {status: 200, data: png, headers: {}}
+  const decoder = createBrowserImageDecoder({Blob: class {}, createImageBitmap: async () =>
+    ({width: 1, height: 1, close() { ++closed }})})
+  const t = setup({maximumInputBytes: 384, maximumTextureBytes: 8, retainTextures: true, imageDecoder: decoder, transport: {fetch(url) {
+    ++requests
+    const promise = url === '/old-source' ? lateResponse.promise : Promise.resolve(response)
+    return {promise, supportsPhysicalAbort: false, abort() { return false }}
+  }}})
+  const images = t.p.createSource('landing-images'), root = t.cut('root', 1)
+  root.start(true); await t.ready(); t.draw(); await t.drain()
+  while (t.jobs.length) await t.gpu()
+  const resource = (key, source = images) => ({key, kind: 'texture', bytes: 4, width: 1, height: 1,
+    imageRequest: {source, key, url: '/' + key, maxBytes: 96,
+      limits: {maximumBytes: 96, maximumDimension: 1, maximumPixels: 1, expectedWidth: 1, expectedHeight: 1}}})
+
+  const cancelled = t.p.primeTexture(root.spec.source, resource('cancelled'))
+  const abort = observe(cancelled.promise)
+  cancelled.cancel(); await t.drain()
+  assert(abort.error && abort.error.name === 'AbortError')
+  assert.strictEqual(requests, 0)
+
+  const old = t.p.createSource('superseded-landing-images')
+  const stopping = observe(t.p.primeTexture(root.spec.source, resource('old-source', old)).promise)
+  await t.drain()
+  assert.strictEqual(t.p.stats().physicalInFlight, 1)
+  t.p.releaseSource(old); await t.drain()
+  assert(stopping.error && stopping.error.name === 'AbortError')
+  assert.strictEqual(t.p.stats().physicalInFlight, 1)
+  lateResponse.resolve(response); await t.drain()
+  assert.strictEqual(t.p.stats().physicalInFlight, 0)
+  assert.strictEqual(t.p.stats().gpuTextureBytes, 4)
+  assert.strictEqual(t.p.displayedCut.spec.id, 'root')
+  assert.strictEqual(closed, 0)
+
+  const descriptor = resource('landing'), warm = t.p.primeTexture(root.spec.source, descriptor)
+  await t.drain(); assert.strictEqual(await warm.promise, 'landing')
+  while (t.jobs.length) await t.gpu()
+  const entry = [...t.p.idleGpuAssets].find(asset => asset.descriptor.key === 'landing')
+  assert(entry && entry.available && entry.state === 'resident')
+  assert(t.p.idleGpuTextures.has(entry))
+  assert.strictEqual(t.p.displayedCut.spec.id, 'root')
+  assert.strictEqual(t.p.surfaceStage, null)
+  assert.strictEqual(requests, 2); assert.strictEqual(closed, 1)
+
+  const overflow = t.p.primeTexture(root.spec.source, resource('overflow'))
+  await t.drain(); assert.strictEqual(await overflow.promise, null)
+  assert.strictEqual(requests, 2)
+  assert.strictEqual(t.p.stats().textureCacheEvictions, 0)
+
+  const next = t.cut('arrival', 1)
+  next.spec.resources[next.spec.resources.findIndex(row => row.kind === 'texture')] = descriptor
+  for (const binding of next.spec.draws[0].bindings) binding.texture = descriptor.key
+  const shown = next.start()
+  await t.ready(); t.draw(); await t.drain()
+  assert.strictEqual(shown.result.value, 'arrival')
+  assert.strictEqual(t.p.displayedCut.pinnedByName.get('landing').handle, entry.handle)
+  assert(!t.p.idleGpuTextures.has(entry))
+  assert.strictEqual(requests, 2)
+  await t.clean()
+}
+
 async function physicalGeometryPreparation() {
   for (const destroy of [false, true]) {
     const t = setup({maximumGpuBytes: 1024, maximumInputBytes: 1024}), native = deferred()
@@ -369,10 +569,38 @@ async function physicalGeometryPreparation() {
   }
 }
 
+async function retainOrbitProjection() {
+  const t=setup({maximumGpuBytes:180,maximumInputBytes:1024,retainGeometry:true,retainTextures:true})
+  const camera={longitude:117,latitude:36,targetHeight:0,range:10783.4,tilt:-Math.PI/4,yaw:0,model:0,width:1919,height:936,verticalFov:.523}
+  const frame=viewVersion=>({viewVersion,projection:new Float32Array(16),reusesProjection:()=>true,reprojectsPan:()=>true,visible:()=>true})
+  const options=(yaw,version,tilt=camera.tilt)=>({camera:{...camera,yaw,tilt},viewVersion:version,viewRestricted:true,orbitDetail:true,localOrbit:true})
+  try {
+    const root=t.cut('orbit-root',1);root.start(true);await t.ready();t.p.renderFrame(frame(0));await t.drain()
+    const a=t.cut('orbit-a',1,options(0,1));a.start();await t.ready();t.p.renderFrame(frame(1));await t.drain()
+    const prior=t.p.displayedCut
+    // Pure pitch is an orientation change of the same world-space orbit.
+    const b=t.cut('orbit-b',1,options(0,2,-1.25));b.start();await t.ready();t.p.renderFrame(frame(2));await t.drain()
+    assert.strictEqual(t.p.orbitCuts[0],prior)
+    assert(t.p.renderFrame({...frame(3),orbitCover:()=>true}))
+    assert.strictEqual(t.p.lastPaintedCut,prior,'Warm turn did not draw its pinned prior coverage')
+    // The optional third view is not allowed to starve a feasible handoff.
+    const c=t.cut('orbit-c',1,options(2,3));const ticket=c.start();await t.ready();t.p.renderFrame(frame(3));await t.drain()
+    assert.equal(ticket.result.value,'orbit-c')
+    assert.equal(t.p.surfaceMetrics.rootBridges,0)
+    assert.equal(t.p.orbitCuts[0].spec.id,'orbit-b')
+    assert(t.p.gpuBytes<=180)
+  } finally {await t.clean()}
+}
+
 async function main() {
-  await closedHandoffAndBridge(); await failureAndCancellation(); await contextAndCompletionPressure(); await immediateContextRestore()
-  await admissionAndFallback(); await imageUploadOwnership()
-  await physicalGeometryPreparation(); await retirementBeforeUploadReceipt(); await projectedZoomCoverage(); await reuseIdleGeometry(); await reuseIdleTextures()
+  await closedHandoffAndBridge(); await closedHandoffAndBridge(100); await closedHandoffAndBridge(100,100)
+  await localHandoffRetainsCoverage()
+  await failureAndCancellation(); await contextAndCompletionPressure(); await immediateContextRestore()
+  await admissionAndFallback(); await imageUploadOwnership(); await nestedImageContinuation(); await landingTexturePreloading()
+  await physicalGeometryPreparation(); await retirementBeforeUploadReceipt(); await projectedZoomCoverage(); await reuseIdleGeometry()
+  await projectedPanCoverage()
+  await retainSettledGeometryDuringTurn(); await reuseIdleTextures()
+  await retainOrbitProjection()
   console.log('FramePipeline surfaces: whole-cut admission, no partial publication, root bridge, failed upload retention, context fencing and drained ownership passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

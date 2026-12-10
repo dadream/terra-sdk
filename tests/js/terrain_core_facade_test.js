@@ -41,7 +41,7 @@ async function main() {
     const first = facade.exchange({...base, camera}), cancelled = facade.exchange(base), cancellation = observe(cancelled.promise)
     assert.throws(() => facade.exchange(base), error => error.code === 'core_capacity')
     cancelled.cancel(); await flush(); assert(cancellation.error && cancellation.error.name === 'AbortError')
-    const initial = await result(first), roots = initial.requests.filter(row => row.kind === 1)
+    const initial = await result(first), roots = Array.from(initial.requests).filter(row => row.kind === 1)
     assert.strictEqual(roots.length, 8)
     const directory = path.resolve(__dirname, '../../testdata/miniprogram/navigation_terrain')
     const catalogue = JSON.parse(fs.readFileSync(path.join(directory, 'terrain-records.json')))

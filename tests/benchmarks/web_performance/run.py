@@ -20,7 +20,8 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageChops
 from replay_store import ReplayStore
-from routes import FLIGHT_ROUTES, ROUTES
+from routes import FLIGHT_ROUTES, ROUTES, replay_motions
+from working_set import release_desktop_budget
 import reference_pixels
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -143,7 +144,7 @@ def run(parser, args):
         parser.error('Native wheel requires a headed W1X run or a headed input calibration')
     if args.route=='W1X' and not args.native_wheel: parser.error('W1X requires --native-wheel --headed')
     if args.variant!='standard' and args.group!='J': parser.error('Product variations require a joint run')
-    if args.variant=='switch-source' and args.route!='W1': parser.error('Switch sources on the wheel route')
+    if args.variant=='switch-source' and args.route not in ('W1','W1X'): parser.error('Switch sources on a wheel route')
     if args.variant in ('cold-flight','reverse-flight') and args.route not in FLIGHT_ROUTES: parser.error('Select a flight route')
     if args.variant=='cold-flight' and args.cache!='cold': parser.error('Cold flight requires a new cache')
     if args.record_colors and (args.group!='I' or args.acquire): parser.error('Freeze colors from an offline imagery-only run')
@@ -169,12 +170,15 @@ def run(parser, args):
         config['wheelDefault'] = args.wheel_default
     config['network'] = {'rttMs':args.rtt_ms,'kbps':args.kbps}
     config['trace'] = json.loads(route)
+    if args.variant == 'reverse-flight':
+        config['replayMotions'] = replay_motions(config['trace'], args.variant)
     if args.route in ('W1','W1X') and args.variant=='product-quality':
         config['trace']['view']['target']['heightMeters']=0
     if args.route=='taian':
         config['trace']['viewport']={'width':1280,'height':757,'devicePixelRatio':1}
     config['traceSha256'] = hashlib.sha256(route).hexdigest()
     config['release'] = release['id']
+    config['desktopBudgetBytes'] = release_desktop_budget(release_dir, release)
     config['recordGeometry'] = args.record_geometry
     config['profileActions'] = args.profile_actions
     if harness_digest()!=LOADED_HARNESS:

@@ -18,8 +18,8 @@ def wheel_deadlines(folder):
         raise ValueError('Expected a completed offline native wheel replay at ' + str(folder))
     draws = {(f['phase'], f['frameNumber'], f['end']): f['begin'] for f in data['frames']}
     times = data['frameTimes']
-    if not times or any(b <= a for a, b in zip(times, times[1:])):
-        raise ValueError('Expected increasing animation frame timestamps')
+    if not times or any(b < a for a, b in zip(times, times[1:])):
+        raise ValueError('Expected nondecreasing animation frame timestamps')
     phases = []
     for phase in data['phases']:
         name = phase['name']
@@ -51,6 +51,7 @@ def wheel_deadlines(folder):
             else:
                 counts['onTime'] += 1
             # Browser rAF timestamps describe the frame clock, not physical scanout.
+            # bisect_right skips callbacks with the same display timestamp.
             right = bisect_right(times, stamp)
             quarter = 'outsideTrace'
             if 0 < right < len(times):

@@ -190,6 +190,8 @@ async function main() {
   await testSchedulerCameraRevisionAndPause()
   const hello = bytes('hello')
   assert.strictEqual(common.fnv1a64(hello), 'a430d84680aabd0b')
+  const allBytes = Uint8Array.from({length: 256}, (_, index) => index)
+  assert.strictEqual(common.fnv1a64(allBytes), '4242dc5249c33625')
   assert.deepStrictEqual(Array.from(common.validateRecordPayload(hello, {
     'Content-Length': String(hello.byteLength),
     'X-Terra-Checksum': 'fnv1a64:a430d84680aabd0b'

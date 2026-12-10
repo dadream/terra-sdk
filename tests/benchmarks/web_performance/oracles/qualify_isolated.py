@@ -5,16 +5,16 @@ import itertools
 import json
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from routes import PRIMARY_FLIGHT_ROUTE, ROUTES
+from routes import ISOLATED_ROUTES, ISOLATED_SCENARIOS, ROUTES
 from run import HERE, OUTPUT, ROOT, harness_digest
 
 
-SCENARIOS = tuple(itertools.product(('W1X', PRIMARY_FLIGHT_ROUTE, 'W3'),
-                                    (('T', 'tianditu-img-c'), ('I', 'tianditu-img-c'), ('I', 'blue-marble'))))
+SCENARIOS = ISOLATED_SCENARIOS
 EXECUTIONS = ('direct', 'worker')
 CACHES = ('cold', 'warm')
 
@@ -78,8 +78,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('fixtures', 'output', 'baseline', 'candidate', 'browser'):
         parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--routes', nargs='+', choices=('W1X', PRIMARY_FLIGHT_ROUTE, 'W3'),
-                        default=('W1X', PRIMARY_FLIGHT_ROUTE, 'W3'))
+    parser.add_argument('--routes', nargs='+', choices=ISOLATED_ROUTES, default=ISOLATED_ROUTES)
     parser.add_argument('--groups', nargs='+', choices=('T', 'I'), default=('T', 'I'))
     parser.add_argument('--sources', nargs='+', choices=('tianditu-img-c', 'blue-marble'),
                         default=('tianditu-img-c', 'blue-marble'))
@@ -101,6 +100,11 @@ def main():
     if args.plan_only:
         print(json.dumps(suite, indent=2))
         return
+    try:
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+    except OSError as error:
+        parser.error('Offline replay requires a local HTTP listener: ' + str(error))
     failed = []
     for job in suite['jobs']:
         with subprocess.Popen(job['command'], cwd=ROOT) as child:

@@ -44,7 +44,7 @@ void (async function () {
       const source = pipeline.createSource('live-root-terrain'), base = {threshold: .1, budget: {topologyChanges: 0}}
       let current = await pipeline.exchangeCore({...base,
         camera: {width: 320, height: 180, longitude: 0, latitude: 0, range: 12756000}}).promise
-      const roots = current.requests.filter(row => row.kind === 1); assert(roots.length === 8, 'Missing root record requests')
+      const roots = Array.from(current.requests).filter(row => row.kind === 1); assert(roots.length === 8, 'Missing root record requests')
       for (let first = 0; first < roots.length; first += 2) {
         const inputs = roots.slice(first, first + 2).map(row => ({...row, source,
           key: [row.kind, ...row.id].join('/'), url: '/records/' + [row.kind, ...row.id].join('_') + '.bin'}))

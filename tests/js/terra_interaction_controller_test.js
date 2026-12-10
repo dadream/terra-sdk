@@ -98,6 +98,7 @@ function testMoveDeadZoneAndFrameMerge() {
   assert.strictEqual(value.camera.changes.length, 1)
   assert.strictEqual(value.camera.changes[0].xPixels, 30)
   assert.strictEqual(value.camera.changes[0].yPixels, 15)
+  assert.deepStrictEqual(value.camera.changes[0].panAnchor, {x: 10, y: 10, gesture:1})
   value.controller.end({ pointers: [], timeMs: 40 })
   assert(value.events.some((event) => event.type === 'interactionstart'))
   assert(value.events.some((event) => event.type === 'interactionend'))
@@ -141,6 +142,7 @@ function testPinchAndPointerRestart() {
   const pinch = value.camera.changes[0]
   assert(pinch.zoomScale < 1)
   assert.deepStrictEqual(pinch.anchor, { x: 20, y: 15 })
+  assert.deepStrictEqual(pinch.panAnchor, {x: 20, y: 10, gesture:1})
   assert.notStrictEqual(pinch.headingDegrees, 0)
 
   value.controller.update({ pointers: [pointer(1, 6, 11)], timeMs: 32 })
@@ -203,6 +205,8 @@ function testWheelBurstSettlement() {
     assert.strictEqual(clock.timers.size, 1, 'Wheel events accumulated idle timers')
   }
   assert.strictEqual(count('interactionstart'), 1)
+  assert.strictEqual(camera.changes[0].wheelStart, true)
+  assert(camera.changes.slice(1).every(change => !change.wheelStart))
   assert(Math.abs(camera.changes.reduce((n, change) => n + Math.log(change.zoomScale), 0) - expectedLogScale) < 1e-10,
     'Burst reversal lost wheel displacement')
   clock.advance(123)
@@ -216,6 +220,39 @@ function testWheelBurstSettlement() {
   controller.destroy()
 }
 
+function testWheelGestureBoundaryWithMergedPackets() {
+  const {controller, clock, camera} = create()
+  const wheel = deltaPixels => controller.wheel({deltaPixels,timeMs:clock.time,anchor:{x:100,y:75}})
+  wheel(-120)
+  wheel(-120)
+  clock.tick()
+  assert.strictEqual(camera.changes[0].wheelStart, true, 'Merged packets lost the gesture boundary')
+  wheel(120)
+  clock.tick()
+  assert(!camera.changes[1].wheelStart, 'Reversal within the same gesture began a new one')
+  clock.advance(140)
+  wheel(120)
+  clock.tick()
+  assert.strictEqual(camera.changes[2].wheelStart, true, 'New outward gesture inherited the previous burst')
+  controller.destroy()
+}
+
+function testLookGestureOwnership() {
+  const beginnings=[],{controller,clock,camera}=create({onOrbitBegin:id=>beginnings.push(id)})
+  controller.begin({pointers:[pointer(1,100,100)],timeMs:0,mode:'look'})
+  controller.update({pointers:[pointer(1,100,90)],timeMs:10})
+  controller.update({pointers:[pointer(1,100,80)],timeMs:15})
+  clock.tick()
+  assert.strictEqual(camera.changes[0].orbitGesture,beginnings[0])
+  controller.end({pointers:[],timeMs:20})
+  controller.begin({pointers:[pointer(1,100,80)],timeMs:25,mode:'look'})
+  controller.update({pointers:[pointer(1,100,100)],timeMs:30})
+  clock.tick()
+  assert.notStrictEqual(beginnings[0],beginnings[1])
+  assert.strictEqual(camera.changes[1].orbitGesture,beginnings[1])
+  controller.destroy()
+}
+
 function testWheelDelayedFrameAndTeardown() {
   for (const end of ['idle', 'cancel', 'destroy', 'pointer']) {
     const {controller, clock, camera, events} = create({inertiaEnabled: false})
@@ -223,7 +260,7 @@ function testWheelDelayedFrameAndTeardown() {
     if (end === 'cancel' || end === 'destroy') controller[end]()
     else if (end === 'pointer') controller.begin({pointers: [pointer(1, 0, 0)], timeMs: 0})
     clock.advance(140)
-    assert.strictEqual(camera.changes.length, end === 'idle' ? 1 : 0,
+    assert.strictEqual(camera.changes.length, end === 'idle' || end === 'pointer' ? 1 : 0,
       'Delayed wheel input was dropped or applied after cancellation')
     assert.strictEqual(clock.timers.size + clock.callbacks.size, 0)
     if (end === 'pointer') {
@@ -253,6 +290,20 @@ function testWheelInputDuringSettlementFlush() {
   assert.strictEqual(events.filter(event => event.type === 'camerasettle').length, 1)
   assert.strictEqual(clock.timers.size + clock.callbacks.size, 0)
   controller.destroy()
+}
+
+function testHeldDragDoesNotRestartInertia() {
+  const value = create({inertiaMinimumPixelsPerMs: .01})
+  value.controller.begin({pointers:[pointer(1,10,10)],timeMs:0})
+  value.controller.update({pointers:[pointer(1,58,10)],timeMs:16})
+  value.clock.tick()
+  value.clock.advance(700)
+  const count=value.camera.changes.length
+  value.controller.end({pointers:[],timeMs:value.clock.time})
+  value.clock.tick(250)
+  assert.strictEqual(value.camera.changes.length,count)
+  assert.strictEqual(value.clock.callbacks.size,0)
+  value.controller.destroy()
 }
 
 function testDefaultTimersDoNotBindController() {
@@ -288,7 +339,10 @@ function main() {
   testPinchAndPointerRestart()
   testLookAndCancel()
   testFiniteInertiaAndNewTouchCancellation()
+  testHeldDragDoesNotRestartInertia()
   testWheelBurstSettlement()
+  testWheelGestureBoundaryWithMergedPackets()
+  testLookGestureOwnership()
   testWheelDelayedFrameAndTeardown()
   testWheelInputDuringSettlementFlush()
   testDefaultTimersDoNotBindController()

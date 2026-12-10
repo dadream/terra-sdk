@@ -5,7 +5,8 @@
 function observeFlightCoverage(scene) {
   const pool = scene.pipeline, hal = pool.renderHAL, original = hal.drawBatch
   let submitted
-  hal.drawBatch = function(frame) {
+  hal.drawBatch = function(frame, offscreen) {
+    if (offscreen) return original.call(this, frame, offscreen)
     const drawn = original.call(this, frame)
     submitted = drawn ? frame : null
     return drawn

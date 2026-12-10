@@ -39,7 +39,7 @@ def compare(probe, sample):
 
 def verify(parser, args):
     if args.route not in (*FLIGHT_ROUTES, 'W3') or args.variant != 'standard' or args.group not in ('I', 'T') or args.acquire:
-        parser.error('Use an offline standard W2G, W2 or W3 terrain or imagery replay')
+        parser.error('Use an offline standard flight or W3 terrain or imagery replay')
     output = benchmark.OUTPUT
     subprocess.run(['mountpoint', '-q', output], check=True)
     next(output.iterdir())

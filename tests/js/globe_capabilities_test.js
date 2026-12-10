@@ -1,7 +1,16 @@
 const assert = require('assert')
 const {sceneState} = require('../../sdk/js/runtime/scene_state')
+const {LightweightViewerRuntime} = require('../../sdk/js/runtime/lightweight_viewer')
 const {bindInteraction} = require('../../adapters/browser/interaction')
 const {FrameCoordinator} = require('../../sdk/js/runtime/frame_coordinator')
+const {TerrainNavigation} = require('../../sdk/js/terrain/terrain_navigation')
+const {TerrainScene} = require('../../sdk/js/terrain/terrain_scene')
+const {projectWorld} = require('../../sdk/js/api/viewer_api')
+
+const identity = {projectionView:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}
+assert.deepStrictEqual(projectWorld([.5,-.5,0],identity,
+  {cssWidth:1920,cssHeight:1080,physicalWidth:1440,physicalHeight:810,devicePixelRatio:.75}),
+  {x:1440,y:810,depth:0,visible:true},'Downscaled framebuffer changed CSS projection')
 
 function ready() {
   return {resources: {achievedLodError: 1, requestedLodThreshold: 1.25},
@@ -14,11 +23,109 @@ function ready() {
 const state = ready(), original = JSON.stringify(state)
 assert.strictEqual(sceneState(state).ready, true)
 assert.strictEqual(JSON.stringify(state), original, 'Reading status mutated scheduling state')
+{
+  const inconsistent=ready()
+  inconsistent.renderer.quality.imageryCoherence={coherent:false,overlaps:1}
+  const status=sceneState(inconsistent)
+  assert(status.imagery.targetMet&&!status.ready)
+  assert(status.limitationReasons.includes('imagery-coherence'))
+  inconsistent.renderer.quality.imageryCoherence={coherent:true,overlaps:0,uniformLevel:10,measured:true}
+  assert(sceneState(inconsistent).ready,'Independent coherence did not complete ready')
+}
 state.cameraMotion = {mode: 'idle', progress: 1, reason: 'flying_complete'}
 state.renderer.quality.targetMet = false
 state.renderer.quality.resolvedMaxPixelError = 12
 assert.strictEqual(sceneState(state).camera.arrived, true)
 assert.strictEqual(sceneState(state).ready, false, 'Camera arrival accepted incomplete imagery')
+
+const runtime = {
+  scene: {
+    previewVersion:4,
+    navigation: {phase: 'settled', version: 4, preparedVersion: 4, latest: {}, metrics: {}},
+    pipeline: {displayedCut: {spec: {viewVersion: 4, achievedError: 1}}, queue: [], imageQueue: []},
+    imageryWork: {}, submitted: 2, targetPixelError: 1.25
+  },
+  profile: {name: 'desktop'}, manifest: {texture: {}},
+  budget: {lodThreshold: 1.25, devicePixelRatio: 1}, debugOptions: {},
+  frameClock: {pendingState: () => ({})}, getView() {}, getTerrainState() {}
+}
+const groundWithImageryPending = sceneState(LightweightViewerRuntime.prototype.status.call(runtime))
+assert.strictEqual(groundWithImageryPending.terrain.targetMet, true)
+assert.strictEqual(groundWithImageryPending.imagery.targetMet, false)
+assert.strictEqual(groundWithImageryPending.ready, false)
+runtime.scene.previewVersion = null
+assert.strictEqual(sceneState(LightweightViewerRuntime.prototype.status.call(runtime)).coverage.current,false,
+  'An old projection was reported as current at a new preview')
+runtime.scene.previewVersion = 4
+// A previous cut's feasible-budget/source verdict belongs to its generation.
+// Show a real current limitation, but not an obsolete one after input.
+const limitedSpec = runtime.scene.pipeline.displayedCut.spec
+Object.assign(limitedSpec,{imageryError:2,tileLimited:true,anchorLimited:true,sourceLimited:true})
+runtime.scene.imageryWork = null
+const statusOfRuntime = () => sceneState(LightweightViewerRuntime.prototype.status.call(runtime))
+assert.strictEqual(statusOfRuntime().status,'capacity-limited')
+runtime.scene.previewVersion = null
+assert.deepStrictEqual(statusOfRuntime().limitationReasons,[])
+runtime.scene.navigation.phase = 'limited'
+assert.deepStrictEqual(statusOfRuntime().limitationReasons,[])
+runtime.scene.previewVersion = 4
+assert.strictEqual(statusOfRuntime().status,'capacity-limited')
+runtime.scene.navigation.requested = true
+assert.deepStrictEqual(statusOfRuntime().limitationReasons,[])
+
+// A local pan changes geographic coordinates even for a one-pixel gesture.
+// The renderer needs the previous detailed projection until its replacement
+// is ready. Keeping coverage must not relabel it as current precision.
+{
+  const source = {}, images = {}, version = 4
+  const camera = {longitude:116.5623, latitude:40.7486, targetHeight:6000, range:14000,
+    yaw:0, tilt:0, model:0, width:880, height:517, verticalFov:Math.PI/6}
+  let cancelled = 0
+  const scene = Object.assign(Object.create(TerrainScene.prototype), {
+    manifest:{transform:'cylindrical', radius:6378137}, preferVisible:true,
+    source, images, groundGrid:{}, navigation:{version},
+    pipeline:{rootCut:{spec:{source,images}}, rootForImages(){return this.rootCut}, renderHAL:{webgl2:true,setViewport(){}}},
+    scheduleFrame(){}, cancelImagery(){++cancelled}
+  })
+  scene.preview(camera)
+  scene.selectionProjection = scene.imageryProjection
+  const spec = {camera,source,images,viewVersion:version,viewRestricted:true}
+  const pan = {...camera, longitude:camera.longitude-.001}
+  const before = cancelled
+  scene.preview(pan)
+  assert(scene.frame.reusesProjection(spec,false), 'A local pan discarded the displayed detailed cut')
+  assert(scene.frame.reusesProjection(spec,true), 'A compatible pending cut was rejected during a local pan')
+  assert.strictEqual(cancelled,before,'A compatible preview cancelled its existing imagery work')
+  assert.strictEqual(scene.previewVersion,null)
+  assert(!scene.frame.reusesProjection({...spec,viewVersion:version-1},true))
+  assert(!scene.frame.reusesProjection({...spec,images:{}},false))
+  assert(!scene.frame.reusesProjection({...spec,source:{}},false))
+  scene.preview(pan, undefined, true)
+  assert.strictEqual(cancelled,before+1,'A replacement selection retained obsolete imagery work')
+  scene.preview({...pan, longitude:113.26, latitude:23.13})
+  assert(!scene.frame.reusesProjection(spec,false),'A distant jump reused local detail')
+  scene.preview({...pan, range:camera.range*2})
+  assert(scene.frame.reusesProjection(spec,false),'A local zoom-out discarded world-space detail')
+  scene.preview({...pan, tilt:-Math.PI/4})
+  assert(scene.frame.reusesProjection(spec,false),'A local tilt discarded world-space detail')
+  scene.preview({...pan, width:camera.width+1})
+  assert(scene.frame.reusesProjection(spec,false),'A local viewport change discarded overlapping detail')
+  const seam = {...camera, longitude:179.9999}
+  scene.preview({...seam,longitude:-179.9999})
+  assert(scene.frame.reusesProjection({...spec,camera:seam},false),'Antimeridian pan lost local detail')
+  const tilted = {...camera, tilt:-Math.PI/4}
+  scene.preview({...tilted,latitude:tilted.latitude+.002})
+  assert(scene.frame.reusesProjection({...spec,camera:tilted},false),'Oblique local pan lost local detail')
+}
+
+const listenerError = Error('Flight listener failed')
+let reported
+const awaitingRoot = {options: {}, platform: {reportError: error => { reported = error }},
+  initialFlightSurface() { throw listenerError }}
+LightweightViewerRuntime.prototype.finishInitialFlightWait.call(awaitingRoot, 25)
+assert.strictEqual(awaitingRoot.initialFlightSurface, null)
+assert.strictEqual(reported, listenerError)
+
 state.renderer.quality.limitationReasons = ['source-level']
 assert.strictEqual(sceneState(state).status, 'source-limited')
 assert.strictEqual(sceneState(state).ready, false)
@@ -67,4 +174,153 @@ clock.markInput(110); clock.setPaused(true); clock.setPaused(false)
 now = 1000; clock.invalidate(); frame()
 assert.strictEqual(clock.snapshot(true).inputToSubmit.count, 1, 'Pause retained a stale input marker')
 clock.destroy()
-console.log('Scene precision, arrival separation, browser input ownership and response metric boundaries passed')
+function createPreviewTestRuntime() {
+  let now = 0, quietAt, angle, nextTimer = 0
+  const pending = new Map(), selected = []
+  const viewer = Object.create(LightweightViewerRuntime.prototype)
+  const images = {}
+  viewer.profile = {name:'desktop'}
+  viewer.budget = {lodThreshold:.001, terrainPixelError:1.25, devicePixelRatio:1}
+  viewer.manifest = {radius:6378137}
+  viewer.options = {}
+  viewer.tasks = {cameraPreviewDeadline: () => quietAt, isPreviewActive: () => now < quietAt}
+  viewer.scene = {flightActive:false, images, navigation:{version:5},
+    pipeline:{surfaceStage:{state:'ready', spec:{viewVersion:5, images, viewRestricted:true}}},
+    frame:{reusesProjection:() => true},
+    setView: camera => selected.push([now,camera.yaw])}
+  viewer.cameraInput = () => ({yaw:angle})
+  viewer.guardCamera = () => null
+  viewer.frameClock = new FrameCoordinator({
+    now:() => now, requestFrame:() => {}, cancelFrame:() => {},
+    setTask(callback, delay) {
+      const id = ++nextTimer
+      pending.set(id,{callback, at:now+delay})
+      return id
+    },
+    clearTask: id => pending.delete(id)
+  })
+  function advance(target) {
+    for (;;) {
+      const next = Array.from(pending).sort((a,b) => a[1].at - b[1].at)[0]
+      if (!next || next[1].at > target) break
+      const [id,timer] = next
+      now = timer.at
+      pending.delete(id)
+      timer.callback()
+    }
+    now = target
+  }
+  function preview(at, value) {
+    advance(at)
+    quietAt = at+50
+    angle = value
+    viewer.scheduleInteractionRefresh(false,true)
+  }
+  return {advance, preview, viewer, selected}
+}
+{
+  const {advance, preview, selected} = createPreviewTestRuntime()
+  preview(32, 1)
+  preview(64, 2)
+  preview(96, 3)
+  advance(145)
+  assert.deepEqual(selected, [])
+  advance(146)
+  assert.deepEqual(selected, [[146,3]], 'Preserved stage must yield at the final public preview deadline')
+}
+{
+  const {advance, preview, selected} = createPreviewTestRuntime()
+  for (let at=32; at<=160; at+=32) preview(at, at)
+  advance(171)
+  assert.deepEqual(selected, [])
+  advance(172)
+  assert.deepEqual(selected, [[172,160]], 'Continued setters must retain the bounded periodic cadence')
+  advance(220)
+  assert.equal(selected.length, 1, 'A selected camera has no leftover quiet timer')
+}
+{
+  const {advance, preview, viewer, selected} = createPreviewTestRuntime()
+  preview(32, 3)
+  advance(40)
+  viewer.refresh()
+  advance(180)
+  assert.deepEqual(selected, [[40,3]], 'An independent refresh resolves the outstanding preview')
+}
+{
+  const {advance, preview, viewer, selected} = createPreviewTestRuntime()
+  viewer.interactionActive = true
+  preview(32, 3)
+  advance(171)
+  assert.deepEqual(selected, [])
+  advance(172)
+  assert.deepEqual(selected, [[172,3]], 'Gestures retain the original periodic selection')
+}
+async function testResidentTerrainLanding() {
+  const threshold = Math.fround(.0005)
+  const destination = {longitude:113.2644, latitude:23.1291, targetHeight:125, range:14000,
+    tilt:0, yaw:0, model:0, verticalFov:Math.PI/6, width:1280, height:757}
+  const start = {...destination, longitude:116.4074, latitude:39.9042}
+  const navigation = new TerrainNavigation({
+    source:{}, recordUrl:() => '', publish:() => {},
+    pipeline:{core:{onCaptureRelease:() => () => {}}, onSurfaceChange:() => () => {}}
+  })
+  navigation.root = {}
+  navigation.converge = async ({threshold}) => {
+    navigation.displayError = Math.fround(threshold)
+    return true
+  }
+  const scene = {
+    navigation, flightActive:false, manifest:{radius:6378000}, preferVisible:true, targetPixelError:1.25,
+    adapter:{maximumDepth:12, source:{tile_size:256}}, images:{}, pipeline:{rootCut:{}},
+    hasDetailedPose:() => false,
+    primeLandingTexture(landing) { this.landingTexture = {landing} },
+    selectTerrain:TerrainScene.prototype.selectTerrain
+  }
+  for (const pose of [destination, start]) {
+    scene.selectTerrain(pose, threshold, {})
+    assert.strictEqual(await navigation.whenIdle(), 'settled')
+  }
+  scene.flightActive = true
+  for (const longitude of [116, 115, 114]) {
+    scene.selectTerrain({...destination, longitude}, threshold, {})
+    assert.strictEqual(await navigation.whenIdle(), 'settled')
+  }
+  assert.deepStrictEqual(navigation.recentViews.map(entry => entry.camera), [start, destination])
+  assert(!navigation.findResidentView({...destination, targetHeight:0}, threshold))
+  assert(!navigation.findResidentView({...destination, width:1279}, threshold))
+  assert(!navigation.findResidentView(destination, threshold/2))
+
+  const prepared = []
+  scene.prepareLanding = (pose, threshold) => {
+    prepared.push({pose, threshold})
+    return navigation.version
+  }
+  const viewer = Object.assign(Object.create(LightweightViewerRuntime.prototype), {
+    scene, camera:{}, profile:{name:'desktop'}, manifest:scene.manifest, fovRadians:destination.verticalFov,
+    budget:{lodThreshold:threshold, physicalWidth:destination.width, physicalHeight:destination.height},
+    normalizeView:view => view, guardCamera:camera => { camera.targetHeightMeters = destination.targetHeight },
+    frameClock:{cancelWork:name => assert.strictEqual(name, 'selection')}, tasks:{}
+  })
+  const landing = {progress:.955, revisitProgress:.94, imageryProgress:.85, prepareArc:true,
+    view:{target:{longitudeDegrees:destination.longitude, latitudeDegrees:destination.latitude, heightMeters:0},
+      rangeMeters:destination.range, headingDegrees:0, tiltDegrees:0}}
+  const earlyWindow = {mode:'flying', progress:.942}
+  viewer.updateFlightLanding(earlyWindow, landing)
+  viewer.updateFlightLanding(earlyWindow, landing)
+  assert.deepStrictEqual(prepared, [{pose:{...destination, tilt:-0}, threshold}])
+
+  viewer.plannedLanding = null
+  viewer.usedLandingPlan = null
+  ++navigation.metrics.evictions
+  viewer.updateFlightLanding(earlyWindow, landing)
+  assert.strictEqual(prepared.length, 1)
+  viewer.updateFlightLanding({...earlyWindow, progress:.96}, landing)
+  assert.strictEqual(prepared.length, 2)
+}
+
+testResidentTerrainLanding().then(() => {
+  console.log('Scene precision, flight landing, browser input ownership and response metric boundaries passed')
+}, error => {
+  console.error(error)
+  process.exitCode = 1
+})

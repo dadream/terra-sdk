@@ -116,6 +116,40 @@ async function missingRecordSemantics() {
   await env.close()
 }
 
+async function clearanceReceiptReuse() {
+  const env = environment(2048), {pipeline, rows, inputs, jobs} = env
+  const record = {...rows[0],kind:2,key:'clearance/detail',maxBytes:64}
+  for (const [status,data,cacheable] of [
+    [200,new Uint8Array(8),true],
+    [404,Buffer.from('{"error":{"code":"patch_not_found"}}'),true],
+    [404,Buffer.from('{"error":{"code":"gateway_failure"}}'),false]]) {
+    const row = {...record,key:record.key+'/'+inputs.length}
+    const height = () => pipeline.exchangeCore({threshold:1,height:{action:'step',id:1}},[row])
+    const first=observe(height().promise)
+    await env.drain()
+    inputs.at(-1).resolve({status,headers:{},data})
+    await env.drain();jobs[0].resolve({height:{state:3},statuses:[]});await env.drain()
+    assert(first.settled&&!first.error)
+    const count=inputs.length,second=pipeline.exchangeCore({threshold:1},[row])
+    const result=observe(second.promise);await env.drain()
+    assert.equal(inputs.length,count+(cacheable?0:1),'Wrong reuse of an exact terrain receipt')
+    if(!cacheable) {
+      inputs.at(-1).resolve({status,headers:{},data});await env.drain()
+      assert(result.error&&result.error.code==='terrain_http')
+      continue
+    }
+    // A display generation that is interrupted after borrowing the verified
+    // receipt must not poison the independent safety producer's cache.
+    second.cancel();jobs[0].resolve({statuses:[0]});await env.drain()
+    assert(result.error)
+    const third=observe(height().promise);await env.drain()
+    assert.equal(inputs.length,count)
+    jobs[0].resolve({height:{state:3},statuses:[]});await env.drain()
+    assert(third.settled&&!third.error)
+  }
+  await env.close()
+}
+
 async function unprovenCoreStop() {
   const env = environment(), {pipeline, rows, inputs, jobs, core} = env
   const work = observe(pipeline.exchangeCore({threshold: 1}, rows).promise)
@@ -153,6 +187,7 @@ async function main() {
     maximumCpuBytes: 128, renderHAL: {onContextChange() { throw Error('Installed an unowned listener') }}}), /arena/)
   await limited.drain(); assert.strictEqual(limited.inputs.length, 0); await limited.close()
   await jointAdmissionAndPhysicalCancellation(); await nonAbortableInputs(); await missingRecordSemantics(); await unprovenCoreStop()
+  await clearanceReceiptReuse()
   await unprovenArenaRelease()
   console.log('FramePipeline core: joint input/transfer admission, protected record leases, physical cancellation, strict local NoData and failed-stop retention passed')
 }

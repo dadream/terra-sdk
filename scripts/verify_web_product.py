@@ -11,6 +11,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import shutil
 import socket
@@ -25,11 +26,20 @@ from PIL import Image, ImageDraw, ImageChops, ImageStat
 from workstation_web_state import upstream_state
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / 'viewer_verify_output'
+OUTPUT = (ROOT / 'viewer_verify_output').resolve()
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def verify_runtime_contract(abi, worker_protocol):
+    adapters = ROOT / 'adapters/wasm/lightweight'
+    expression = '[require(process.argv[1]).VERSION, require(process.argv[2]).WORKER_PROTOCOL].join(" ")'
+    expected = tuple(map(int, subprocess.check_output(
+        ['node', '-p', expression, str(adapters / 'terra_abi.js'), str(adapters / 'core_contract.js')],
+        text=True, timeout=15).split()))
+    assert (abi, worker_protocol) == expected, ((abi, worker_protocol), expected)
 
 
 def records():
@@ -71,13 +81,50 @@ def records():
     return manifest, result
 
 
+def interaction_records(manifest, known):
+    """Replay exact actual responses, including captured NoData. Never turn
+    an uncaptured request into NoData: that would hide a new camera path."""
+    folder = ROOT/'testdata/benchmarks/taian-interaction'
+    document = (folder/'records.json').read_bytes()
+    catalogue = json.loads(document)
+    blob = (folder/'records.bin').read_bytes()
+    assert catalogue['schema'] == 'terra.offline-terrain-interaction.v1'
+    assert digest(blob) == catalogue['sha256']
+    actual = catalogue['manifest']
+    assert all(actual[k] == manifest[k] for k in
+               ('dataset_id','transform','patch_dim','height_scale','levels','codec'))
+    for tex in actual['textures']:
+        assert all(tex[k].startswith('/terra/v1/imagery/') for k in ('url_template','manifest_url'))
+    result = dict(known)
+    seen = set()
+    for row in catalogue['records']:
+        key = tuple(row['key'])
+        assert len(key) == 4 and key[0] in (1,2) and key not in seen
+        seen.add(key)
+        if row['status'] == 404:
+            assert key[0] == 2
+            value = (404,b'{"error":{"code":"patch_not_found"}}')
+        else:
+            assert row['status'] == 200
+            offset, size = row['offset'], row['bytes']
+            assert offset >= 0 and size > 0 and offset + size <= len(blob)
+            body = blob[offset:offset+size]
+            assert digest(body) == row['sha256']
+            value = (200,body)
+        if key in result:
+            assert result[key] == value, ('Conflicting captured terrain',key)
+        result[key] = value
+    return actual, result, digest(document)
+
+
 @functools.lru_cache(maxsize=128)
-def marker_tile(z, x, y, wheel_source=None):
+def marker_tile(z, x, y, wheel_source=None, level_marker=False):
     # Render the fixed geographic destination rectangle in red. Its screen
     # position is determined by the SDK's actual tile selection and UVs.
     span = 180 / (2**z)
     west, north = -180 + x*span, 90-y*span
-    image = Image.new('RGB', (256,256), (32,112,190))
+    color = ((230,170,45) if z%2==0 else (35,95,205)) if level_marker else (32,112,190)
+    image = Image.new('RGB', (256,256), color)
     draw = ImageDraw.Draw(image)
     draw.line((0,0,255,255), fill=(45,142,198), width=3)
     # Overview tiles deliberately cannot satisfy the destination pixel oracle.
@@ -93,20 +140,34 @@ def marker_tile(z, x, y, wheel_source=None):
     return out.getvalue()
 
 
-def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False):
+def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False, headed=False):
     case=out/name
     imagery_case = name.startswith(('wheel-', 'flight-'))
-    driver = 'imagery_wheel_driver.js' if imagery_case else 'product_release_driver.js'
+    sequence_case = name.startswith('interaction-')
+    driver = ('orbit_tilt_continuity_driver.js' if name.startswith('interaction-orbit-tilt-') else
+              'orbit_resident_imagery_driver.js' if name.startswith('interaction-orbit-resident-') else
+              'imagery_coherence_driver.js' if name.startswith('interaction-coherent-') else
+              'ready_overview_orbit_driver.js' if name.startswith(('interaction-wide-ready-', 'interaction-cold-refining-')) else
+              'interaction_visual_driver.js' if name.startswith(('interaction-outward-', 'interaction-orbit-')) else
+              'interaction_interrupt_driver.js' if name.startswith('interaction-interrupt-') else
+              'interaction_sequence_driver.js' if sequence_case else
+              'basic_operations_driver.js' if name.startswith('operations-') else
+              'pan_quality_driver.js' if name.startswith('pan-') else
+              'imagery_wheel_driver.js' if imagery_case else 'product_release_driver.js')
+    width,height = ('1700','980') if name.startswith('interaction-coherent-') else ('1920','1080') if sequence_case else ('880','660')
+    timeout = 235 if sequence_case else 230 if name.startswith('operations-') else 180
     profile=case/'profile'
     profile.mkdir(parents=True)
     with (case/'runner.log').open('w') as stream:
         args_run=['node','scripts/run_chromium_evidence.js','--browser',browser,'--profile',profile,
-            '--url',url,'--local-fixture','1','--width','880','--height','660',
+            '--url',url,'--local-fixture','1','--width',width,'--height',height,
             '--driver-file',bootstrap,'--input-driver',ROOT/'tests/web_sdk'/driver,
-            '--dom-output',case/'result.html','--log-output',case/'browser.log','--timeout','180']
+            '--dom-output',case/'result.html','--log-output',case/'browser.log','--timeout',str(timeout)]
+        if headed:
+            args_run.extend(['--headed','1'])
         runner=subprocess.Popen(args_run,cwd=ROOT,stdout=stream,stderr=stream,
             env={**os.environ,'TERRA_PRODUCT_CASE_DIR':str(case),'TERRA_WHEEL_CALIBRATION':'1' if calibrated else '0'})
-        try: rc=runner.wait(timeout=200)
+        try: rc=runner.wait(timeout=timeout+20)
         finally:
             if runner.poll() is None:
                 runner.terminate()
@@ -142,7 +203,10 @@ def deployed(browser):
                 return response.read()
     try:
         release = json.loads(download('/assets/release.json'))
-        assert release['runtime']['id']==manifest['id'] and release['runtime']['abi']==52
+        runtime = release['runtime']
+        assert (runtime['id'], runtime['abi'], runtime['workerProtocol']) == (
+            manifest['id'], manifest['abi'], manifest['protocol'])
+        verify_runtime_contract(runtime['abi'], runtime['workerProtocol'])
         for name in ('terra_browser_bundle.js','terra_worker.js','terra_sdk.wasm'):
             report['assets'][name] = digest(download('/assets/'+name))
             assert report['assets'][name]==manifest['files']['web/'+name]
@@ -167,10 +231,17 @@ def deployed(browser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', type=Path, default=ROOT/'workspace_old/site')
+    parser.add_argument('--native-bin', type=Path, default=ROOT/'workspace_old/build/cmake',
+                        help='Directory containing the built offline terrain fixture tools')
     parser.add_argument('--browser', default=os.environ.get('WEB_PRODUCT_BROWSER_BIN') or os.environ.get('WEB_SDK_BROWSER_BIN') or next(
         (shutil.which(name) for name in ('chromium','chromium-browser','google-chrome','google-chrome-stable')
          if shutil.which(name)), None))
     parser.add_argument('--deployed', action='store_true', help='Verify the workstation Web service on port 18766')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--case', action='append', help='Run selected offline cases (repeat to select more)')
+    selection.add_argument('--suite', choices=('basic','continuity','interrupt','visual','pressure','all'),
+                           help='Run a product interaction group; default all')
+    parser.add_argument('--headed', action='store_true', help='Use a headed browser for offline workstation timing')
     args = parser.parse_args()
     if not args.browser:
         parser.error('Set WEB_SDK_BROWSER_BIN to the Chromium executable')
@@ -180,6 +251,8 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,interrupted)
     if args.deployed:
+        if args.case or args.suite or args.headed:
+            parser.error('--case, --suite and --headed apply only to the offline product fixture')
         return deployed(args.browser)
     out = Path(tempfile.mkdtemp(prefix='web-product-', dir=OUTPUT))
     print(out, flush=True)
@@ -196,14 +269,26 @@ def main():
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(tar.extractfile(item).read())
     package = json.loads((consumer/'manifest.json').read_text())
-    assert package['abi']==52 and package['protocol']==3 and package['version']==release['version']
+    runtime = release['runtime']
+    assert (package['abi'], package['protocol'], package['version']) == (
+        runtime['abi'], runtime['workerProtocol'], release['version'])
+    verify_runtime_contract(package['abi'], package['protocol'])
     for name, expected in package['files'].items():
         assert digest((consumer/name).read_bytes()) == expected
         if name in ('terra_sdk.wasm','terra_browser_bundle.js','terra_worker.js'):
             assert digest((site/'assets'/name).read_bytes()) == expected
     subprocess.run(['python3','-B',ROOT/'tests/benchmarks/lightweight/mercator_fixture.py',out/'reprojected'],check=True)
     globe, terrain = records()
-    native_bin = ROOT/'workspace_old/build/cmake'
+    has_sequence = (any(name.startswith('interaction-') for name in args.case) if args.case
+                    else args.suite != 'basic')
+    sequence_manifest, sequence_records, sequence_id = (
+        interaction_records(globe,terrain) if has_sequence else (None,{},None))
+    sequence_case = False
+    interrupt_case = False
+    cold_ground_case = False
+    coherence_case = False
+    delay_enabled = False
+    native_bin = args.native_bin.resolve()
     # This is a complete local repository with its own content identity.
     # All payloads come from the source captures; the production service
     # decides patch membership and emits the real NoData response.
@@ -223,9 +308,12 @@ def main():
     fault = {'status': 0, 'served': 0}
     counts = {200:0,404:0}
     failures = []
+    cancelled_unknown = []
     wheel_calibration = False
     ports = {}
     planar = ROOT/'testdata/datasets/ps_1k/reference'
+    planar_responses = {}
+    planar_imagery_levels = {}
 
     def backend(dataset,route):
         with contextlib.closing(http.client.HTTPConnection('127.0.0.1',ports[dataset],timeout=5)) as conn:
@@ -237,17 +325,54 @@ def main():
         def log_message(self, *args):
             pass
 
+        def cancelled_before_response(self):
+            # Interrupted camera generations can ask for a different
+            # terminal record depending on rAF cadence. Never synthesize a
+            # response for an uncaptured address. Only an actual closed
+            # client socket, before any response bytes, is exempt from the
+            # frozen-response requirement; a still-wanted address fails.
+            until = time.monotonic()+1.5
+            while time.monotonic()<until:
+                readable,_,_=select.select([self.connection],[],[],max(0,min(.05,until-time.monotonic())))
+                if readable:
+                    try:
+                        if not self.connection.recv(1,socket.MSG_PEEK|socket.MSG_DONTWAIT):
+                            return True
+                        return False
+                    except (ConnectionResetError,BrokenPipeError):
+                        return True
+                    except BlockingIOError:
+                        pass
+            return False
+
         def response(self, route):
             if route.startswith('/terra/v1/datasets/ps-1k/'):
-                return backend('ps-1k',route)
+                response=backend('ps-1k',route)
+                planar_responses[response[0]]=planar_responses.get(response[0],0)+1
+                return response
             if route == '/terra/v1/datasets/globe/manifest':
-                return 200,'application/json',json.dumps(globe).encode(),None
+                return 200,'application/json',json.dumps(sequence_manifest if sequence_case else globe).encode(),None
             m = re.fullmatch(r'/terra/v1/datasets/globe/(roots?|detail|patches)/(-?\d+)/(-?\d+)/(-?\d+)',route)
             if m:
                 if fault['status'] and m[1] in ('detail','patches'):
                     fault['served'] += 1
                     return fault['status'],'application/json',b'{"error":{"code":"gateway_failure"}}',None
                 key = (1 if m[1] in ('root','roots') else 2,*map(int,m.groups()[1:]))
+                if sequence_case:
+                    value = sequence_records.get(key)
+                    if value is None:
+                        if interrupt_case and self.cancelled_before_response():
+                            cancelled_unknown.append(key)
+                            return None
+                        failures.append(('uncaptured interaction terrain',key))
+                        return 503,'text/plain',b'Uncaptured interaction terrain',None
+                    status,body = value
+                    if cold_ground_case and delay_enabled:
+                        # Delay exact observed terrain payloads, not the
+                        # certificate result or the SDK's camera guard.
+                        time.sleep(.100+(abs(key[1]*17+key[2]*31+key[3]*7)%101)*.001)
+                    counts[status] += 1
+                    return status,'application/octet-stream' if status == 200 else 'application/json',body,None
                 response = backend('globe',route)
                 status,_,body,_ = response
                 expected = terrain.get(key)
@@ -261,11 +386,18 @@ def main():
                 return response
             m = re.fullmatch(r'/terra/v1/imagery/(blue-marble|tianditu/img-c)/(\d+)/(\d+)/(\d+)\.jpg',route)
             if m:
-                return 200,'image/png',marker_tile(*map(int,m.groups()[1:]),m[1] if wheel_calibration else None),None
+                z,x,y=map(int,m.groups()[1:])
+                if interrupt_case and delay_enabled:
+                    # Fixed measured latency distribution, no actual upstream:
+                    # Taian live response P50=179ms, P95=725ms.
+                    time.sleep(.725 if (z*31+x*17+y*7)%10==0 else .179)
+                return 200,'image/png',marker_tile(z,x,y,m[1] if wheel_calibration else None,coherence_case),None
             m = re.fullmatch(r'/terra/v1/imagery/ps-1k/(\d+)/(\d+)/(\d+)\.jpg',route)
             if m:
                 z,x,y=map(int,m.groups())
                 file = planar/'texture'/f'{z:02}'/'0000'/f'{x:04}'/'0000'/f'{y:04}.jpg'
+                if file.is_file():
+                    planar_imagery_levels[z]=planar_imagery_levels.get(z,0)+1
             else:
                 folder = out if route.startswith(('/consumer/','/reprojected/')) else site
                 file=(folder/route.lstrip('/')).resolve()
@@ -276,6 +408,12 @@ def main():
             return 404,'text/plain',b'',None
 
         def do_POST(self):
+            nonlocal delay_enabled
+            delay_match = re.fullmatch(r'/__interrupt-delay/(0|1)',self.path)
+            if (interrupt_case or cold_ground_case) and delay_match:
+                delay_enabled = delay_match[1]=='1'
+                self.send_response(204);self.end_headers()
+                return
             match = re.fullmatch(r'/__fault/(0|404|500)', self.path)
             if not match:
                 self.send_error(404)
@@ -287,7 +425,9 @@ def main():
         def do_GET(self):
             route=urlsplit(self.path).path
             try:
-                code,mime,body,checksum=self.response(route)
+                result=self.response(route)
+                if result is None: return
+                code,mime,body,checksum=result
             except Exception as error:
                 failures.append((route,str(error)))
                 code,mime,body,checksum=500,'text/plain',b'Local fixture failed',None
@@ -300,9 +440,50 @@ def main():
             except (BrokenPipeError, ConnectionResetError): pass
 
     report={'fixtureId':fixture_id,'release':release['runtime'],'cases':{},'passed':False}
+    if has_sequence:
+        report['interactionFixtureSha256'] = sequence_id
     cases={'consumer':'consumer/example.html','globe-worker':'demo/globe/','planar':'demo/planar/','globe-direct':'demo/globe/?execution=direct',
            'globe-webgl1':'demo/globe/?webgl=1'}
     cases.update({'wheel-blue-marble':'demo/globe/','wheel-tianditu':'demo/globe/'})
+    for group in ('terrain','imagery','joint'):
+        for execution in ('direct','worker'):
+            route='demo/globe/?imagery=tianditu-img-c&profile=desktop'
+            if execution=='direct':
+                route+='&execution=direct'
+            cases[f'pan-{group}-{execution}']=route
+    for execution in ('direct','worker'):
+        route='demo/globe/?imagery=blue-marble&profile=desktop'
+        if execution=='direct':
+            route+='&execution=direct'
+        cases[f'pan-joint-{execution}-blue-marble']=route
+    for execution in ('direct','worker'):
+        suffix='&execution=direct' if execution=='direct' else ''
+        cases[f'operations-globe-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'operations-planar-{execution}']='demo/planar/?profile=desktop'+suffix
+        cases[f'interaction-taian-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'interaction-interrupt-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'interaction-outward-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'interaction-orbit-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'interaction-orbit-tilt-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'interaction-orbit-resident-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'interaction-coherent-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'interaction-wide-ready-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'interaction-cold-refining-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+    cases['interaction-taian-pressure']='demo/globe/?imagery=tianditu-img-c&profile=mobile&execution=direct'
+    def suite_for(name):
+        if name.startswith(('interaction-outward-', 'interaction-orbit-', 'interaction-wide-ready-', 'interaction-cold-refining-', 'interaction-coherent-')): return 'visual'
+        if name.startswith('interaction-interrupt-'): return 'interrupt'
+        if name.endswith('-pressure'): return 'pressure'
+        if name.startswith(('pan-','interaction-taian-')): return 'continuity'
+        return 'basic'
+    if args.suite and args.suite != 'all':
+        cases={name:route for name,route in cases.items() if suite_for(name)==args.suite}
+    report['suite'] = args.suite or ('selected' if args.case else 'all')
+    if args.case:
+        unknown=set(args.case)-cases.keys()
+        if unknown:
+            parser.error(f'Unknown offline product cases: {sorted(unknown)}')
+        cases={name:cases[name] for name in dict.fromkeys(args.case)}
     class FixtureServer(http.server.ThreadingHTTPServer):
         daemon_threads = False
 
@@ -355,19 +536,88 @@ def main():
             report['downloadSha256']=release['webSha256']
             for name, route in cases.items():
                 wheel_calibration = name.startswith('wheel-')
-                exercise(out, name, f'http://127.0.0.1:{server.server_port}/{route}', args.browser, bootstrap, report,
-                         calibrated=wheel_calibration)
-            assert not failures and counts[404]>0 and counts[200]>0
+                sequence_case = name.startswith('interaction-')
+                interrupt_case = name.startswith(('interaction-interrupt-', 'interaction-outward-', 'interaction-orbit-'))
+                cold_ground_case = name.startswith('interaction-cold-refining-')
+                coherence_case = name.startswith(('interaction-coherent-', 'interaction-orbit-resident-', 'interaction-orbit-tilt-'))
+                delay_enabled = False
+                failure_start,cancelled_start=len(failures),len(cancelled_unknown)
+                try:
+                    exercise(out, name, f'http://127.0.0.1:{server.server_port}/{route}', args.browser, bootstrap, report,
+                             calibrated=wheel_calibration, headed=args.headed)
+                finally:
+                    if name in report['cases']:
+                        report['cases'][name]['fixtureMismatches']=failures[failure_start:]
+                        report['cases'][name]['cancelledUncapturedBeforeResponse']=cancelled_unknown[cancelled_start:]
+            assert not failures
+            if any(name!='planar' and not name.startswith('operations-planar-') for name in cases):
+                assert counts[404]>0 and counts[200]>0
+            if any(name=='planar' or name.startswith('operations-planar-') for name in cases):
+                assert planar_responses.get(200,0)>0 and planar_imagery_levels
+            if any(name.startswith('operations-planar-') for name in cases):
+                assert planar_imagery_levels.get(2,0)>0
             report['passed']=True
         finally:
             server.shutdown();thread.join();server.server_close()
             report.update(fixtureClosed=not thread.is_alive(),faultResponses=fault['served'],
-                          recordResponses=counts,repositoryMismatches=failures)
+                          recordResponses=counts,planarResponses=planar_responses,planarImageryLevels=planar_imagery_levels,
+                          repositoryMismatches=failures,cancelledUncapturedBeforeResponse=cancelled_unknown)
+
+
+def check_sequence_trace(case):
+    """Score the continuously sampled accepted/requested pose as well as
+    action endpoints. A transient altitude ratchet must fail, too."""
+    record = json.loads((case/'case.json').read_text())
+    guards = record['trace']['guards']
+    assert guards
+    for row in record['actions']:
+        if 'wheel' in row['name'] or 'zoom' in row['name']:
+            continue
+        wanted = row['before']['view']['rangeMeters']
+        tolerance = max(.01,wanted*.000001)
+        for guard in guards:
+            if row['before']['at'] <= guard['at'] <= row['after']['at']:
+                assert abs(guard['range']-wanted) <= tolerance, (row['name'],'transient accepted range',guard)
+                assert abs(guard['intent']-wanted) <= tolerance, (row['name'],'transient requested range',guard)
+    for guard in guards:
+        ground = guard['ground']
+        assert not ground.get('pending'), ('Browse camera waited for terrain',guard)
+        if ground.get('minimumEyeHeightMeters') is not None:
+            assert ground['eyeHeightMeters'] + .01 >= ground['minimumEyeHeightMeters'], (
+                'Resident ground floor violated',guard)
 
 
 def check_pixels(case,name):
     def read(label):
         with Image.open(case/(label+'.png')) as im: return im.convert('RGB')
+    if name.startswith(('interaction-wide-ready-', 'interaction-cold-refining-', 'interaction-coherent-', 'interaction-orbit-resident-', 'interaction-orbit-tilt-')):
+        record=json.loads((case/'case.json').read_text())
+        assert record['cleanup']=={'cpu':0,'gpu':0,'requests':0,'core':True}
+        assert record['status']=='passed'
+        return
+    if name.startswith(('interaction-outward-', 'interaction-orbit-')):
+        data=json.loads((case/'case.json').read_text())
+        assert data['final']['scene']['coverage']['current']
+        if data['kind']=='outward':
+            assert len(data['visual'])==2 and all(row['rows'] for row in data['visual'])
+        else:
+            assert data['orbit']['cold']['changes']>=12 and data['orbit']['newPullback']['changes']>=12
+        return
+    if name.startswith('interaction-interrupt-'):
+        data=json.loads((case/'case.json').read_text())
+        partial=data['partial']
+        assert partial['imageryWork'] and partial['stage']['pending']>0 and partial['physical']>=6
+        assert partial['stage']['coherence']['coherent'] and not partial['terrainRequests']['active']
+        assert any(s['type']=='cancelled' and s['id']==partial['stage']['id'] for s in data['trace']['stages'])
+        assert data['final']['scene']['coverage']['current']
+        return
+    if name.startswith('interaction-'):
+        check_sequence_trace(case)
+        return
+    if name.startswith(('pan-', 'operations-')):
+        # The driver verifies the submitted GPU geometry and imagery in
+        # an independent framebuffer at the initial, moving and settled poses.
+        return
     if name.startswith('flight-'):
         paris, beijing = read('paris'), read('beijing')
         assert ImageChops.difference(paris,beijing).getbbox(), 'Flight destinations rendered identical center pixels'

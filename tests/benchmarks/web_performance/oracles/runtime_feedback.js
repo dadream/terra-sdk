@@ -7,17 +7,17 @@ function installRuntimeFeedback(reference) {
   window.observeImageryFeedback = scene => {
     const pool = scene.pipeline, hal = pool.renderHAL, measure = hal.measureImagery
     if (!measure) throw Error('Expected WebGL2 imagery feedback')
-    hal.measureImagery = async function (owner, capture, work, version) {
+    hal.measureImagery = async function (owner, capture, work, version, options) {
       const spec = pool.displayedCut?.spec
       const row = {version, revision:capture.revision, displayedRevision:spec?.revision,
         displayedVersion:spec?.viewVersion, previewVersion:scene.previewVersion,
         sameSource:spec?.images === scene.images, freeGpu:pool.maximumGpuBytes - pool.gpuBytes,
         gpuNeeded:12*scene.view.width*scene.view.height, freeInput:pool.inputCapacity()-pool.inputBytes(),
-        idle:pool.idleGpuAssets?.size}
+        idle:pool.idleGpuAssets?.size, cacheOnly:options?.cacheOnly === true}
       attempts.push(row)
       if (attempts.length > 8) attempts.shift()
       try {
-        const result = await measure.call(this,owner,capture,work,version)
+        const result = await measure.call(this,owner,capture,work,version,options)
         row.measured = !!result
         return result
       } catch (e) { row.error = e.name; throw e }
@@ -178,7 +178,9 @@ function compareRenderedChildren(scene, plan, parents, witnesses, coverage, refi
           throw Error('Unexpected product surface shader')
         const header = source.slice(0,split).replace('out vec4 pixel;',
           'layout(location=0) out vec4 pixel;layout(location=1) out vec4 parentPixel;uniform vec4 mask;')
-        const body = source.slice(split+entry.length,source.lastIndexOf('}'))
+        // The paired shader samples both texture sets. Keep product blending
+        // off in both outputs while asking the HAL to bind both for every draw.
+        const body = source.slice(split+entry.length,source.lastIndexOf('}')).replace(/\bu_mix\b/g,'1.0')
         source = header + entry + '{' + body + '}{' + body.replace(/u_texture([0-3])/g,'u_old$1')
           .replace(assignment,'parentPixel=color;parentPixel.a=mask[int(v_cell.x+.5)+2*int(v_cell.y+.5)];') + '}}'
       }
@@ -211,7 +213,7 @@ function compareRenderedChildren(scene, plan, parents, witnesses, coverage, refi
     }})
     const probe = Object.assign(Object.create(hal),{gl:target,programs:new Map([[programKey,{program,uniforms,attributes}]]),
       metrics:{...hal.metrics},environmentPass:{background(){},overlays(){}}})
-    if (!probe.drawBatch({...frame,draws,clearColor:[0,0,0,0]}) || index!==draws.length)
+    if (!probe.drawBatch({...frame,draws:draws.map(draw => ({...draw,mix:0})),clearColor:[0,0,0,0]}) || index!==draws.length)
       throw Error('Paired surface draw incomplete')
     gl.readBuffer(colors[0]); const actual = capture()
     gl.readBuffer(colors[1]); const parent = capture()

@@ -27,7 +27,7 @@ module.exports=async({call,evaluate,deadline,browserPid,profile})=>{
     if(!ready) throw Error('Viewer startup timed out')
     const config=await evaluate('window.bench.config')
     await invoke('window.bench.initial()')
-    const motions=config.trace.motions || [config.trace.motion]
+    const motions=config.replayMotions || config.trace.motions || [config.trace.motion]
     for(const pass of (config.cache==='warm'?['warmup','measure']:['measure'])) {
       if(pass==='measure' && config.cache==='warm') await invoke('window.bench.reset()')
       for(const [index,motion] of motions.entries()) {

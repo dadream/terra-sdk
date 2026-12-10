@@ -4,6 +4,7 @@ const assert = require('assert'), {EventEmitter} = require('events')
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 const {TerrainCoreWorkerFacade} = require('../../adapters/wasm/lightweight/core_worker_facade')
 const {WORKER_PROTOCOL} = require('../../adapters/wasm/lightweight/core_contract')
+const {DRAW_BYTES} = require('../../adapters/wasm/lightweight/draw_pages')
 
 function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b }); return {promise, resolve, reject} }
 function observe(promise) {
@@ -14,7 +15,16 @@ function observe(promise) {
 async function microtasks() { for (let i = 0; i < 20; ++i) await Promise.resolve() }
 const coreStats = {sharedBytes: 8 * 6 * 8 + 12, wasmMemoryBytes: 65536}
 const remoteStats = {jobs: 0, captures: 0, lastCoreStats: coreStats}
-const draw = {slot: 0, id: [0,0,0], origin: [0,0,0], anchor: [0,0,0], valid: true, uvPattern: 0}
+function drawPage(count = 1, firstSlot = 0) {
+  const bytes = new Uint8Array(count * DRAW_BYTES)
+  const view = new DataView(bytes.buffer)
+  for (let index = 0; index < count; ++index) {
+    const offset = index * DRAW_BYTES
+    view.setUint32(offset, firstSlot + index, true)
+    view.setUint32(offset + 24, 1, true)
+  }
+  return bytes
+}
 const request = {threshold: 1, budget: {topologyChanges: 0}}
 function layout(count = 3) {
   const weights = new Float64Array(count * 3)
@@ -42,7 +52,7 @@ function environment(mode = 'promise') {
   const worker = new Worker(), failures = []
   const facade = new TerrainCoreWorkerFacade({worker, tasks, onFailure: error => failures.push(error)})
   worker.emit('message', {type: 'ready', protocol: WORKER_PROTOCOL, dimension: 2,
-    maximumControlJobs: 4, maximumGeometryJobs: 4, maximumDraws: 32, stats: remoteStats})
+    maximumControlJobs: 4, maximumGeometryJobs: 4, maximumDraws: 64, stats: remoteStats})
   async function turn() {
     await microtasks()
     const timer = [...timers].find(([, value]) => value.ms === 0)
@@ -60,7 +70,7 @@ function environment(mode = 'promise') {
   function reply(id, value, error) { worker.emit('message', {type: 'results', results: [{id, value, error}]}) }
   async function capture() {
     const job = facade.exchange({...request, capture: true}); await drain()
-    reply(operation().id, {capture: {id: 100 + operation().id, revision: 1, draws: [draw]}, stats: coreStats})
+    reply(operation().id, {capture: {id: 100 + operation().id, revision: 1, pages: [drawPage()]}, stats: coreStats})
     await drain(); return job.promise
   }
   async function close() {
@@ -82,24 +92,53 @@ async function cancelledResult() {
     await env.drain(); const id = env.operation().id
     job.cancel(); await microtasks()
     assert(!result.settled && facade.stats().jobs === 1, 'Sending cancel refunded an active operation')
-    env.reply(id, {capture: {id: 81, revision: 1, draws: [draw]}, stats: coreStats})
+    env.reply(id, {capture: {id: 81, revision: 1, pages: [drawPage()]}, stats: coreStats})
     await env.drain(); assert(result.error && result.error.name === 'AbortError')
     assert(worker.messages.some(row => row.message.type === 'release' && row.message.capture === 81))
     assert.strictEqual(facade.stats().captures, 0)
   } finally { await env.close() }
 }
 
-async function geometryCancellation(local) {
+async function invalidCapturePage() {
+  const env = environment(), {facade, worker} = env
+  try {
+    const job = facade.exchange({...request, capture: true}), result = observe(job.promise)
+    await env.drain()
+    env.reply(env.operation().id, {capture: {id: 79, revision: 1, pages: [drawPage(1, 1)]}, stats: coreStats})
+    await env.drain()
+    assert.match(result.error.message, /capture slot sequence/)
+    assert.strictEqual(facade.stats().captures, 0)
+    assert(worker.messages.some(row => row.message.type === 'release' && row.message.capture === 79))
+  } finally { await env.close() }
+}
+
+async function localCaptureCancellation() {
+  const env = environment(), {facade, worker} = env
+  try {
+    const job = facade.exchange({...request, capture: true}), result = observe(job.promise)
+    await env.drain()
+    env.reply(env.operation().id, {capture: {id: 82, revision: 1, pages: [drawPage(64)]}, stats: coreStats})
+    await env.turn()
+    assert(!result.settled)
+    job.cancel(); await microtasks()
+    assert(!result.settled && !worker.messages.some(row => row.message.type === 'release'))
+    await env.drain()
+    assert(result.error && result.error.name === 'AbortError')
+    assert.strictEqual(facade.stats().captures, 0)
+    assert(worker.messages.some(row => row.message.type === 'release' && row.message.capture === 82))
+  } finally { await env.close() }
+}
+
+async function geometryCancellation() {
   const env = environment(), {facade, worker} = env
   try {
     const value = await env.capture(), lease = value.capture
     const job = facade.prepareGeometry(lease, 0, layout(600)), result = observe(job.promise)
     lease.release(); await env.drain(); const id = env.operation().id
     assert.strictEqual(facade.stats().captures, 1)
-    if (local) { env.reply(id, {data: new Float32Array(18)}); await env.turn() }
     job.cancel(); await microtasks()
     assert(!result.settled && facade.stats().captures === 1, 'Cancelled preparation lost its physical capture pin')
-    if (!local) env.reply(id, {data: new Float32Array(18)})
+    env.reply(id, {data: new Float32Array(1800), metric: null})
     await env.drain(); assert(result.error && result.error.name === 'AbortError')
     assert.strictEqual(facade.stats().captures, 0)
     assert.strictEqual(worker.messages.filter(row => row.message.type === 'release').length, 1)
@@ -162,9 +201,9 @@ async function reportedWorkerFailure() {
 }
 
 async function main() {
-  await cancelledResult(); await geometryCancellation(false); await geometryCancellation(true)
+  await cancelledResult(); await invalidCapturePage(); await localCaptureCancellation(); await geometryCancellation()
   await failedTermination('promise'); await failedTermination('void'); await failedTermination('throw')
   await failedTermination('promise', true); await drainedBrowserStop(); await reportedWorkerFailure()
-  console.log('Core Worker receipts: cancellation retains physical jobs, local remap drains, observable exit reclaims, browser failure quarantines, and graceful ACK closes without claiming measured memory release')
+  console.log('Core Worker receipts: cancellation retains physical jobs, local capture decode drains, observable exit reclaims, browser failure quarantines, and graceful ACK closes without claiming measured memory release')
 }
 main().catch(error => { console.error(error.stack || error); process.exitCode = 1 })

@@ -83,7 +83,9 @@ if (caseName === 'full_navigation') {
   fs.copyFileSync(process.env.LIGHTWEIGHT_FULL_REPLAY,path.join(output,'expected.json'))
 }
 if (caseName === 'viewer' || caseName === 'b2') {
-  const {verifyRelease} = require(path.join(root,'scripts/stage_lightweight_sdk'))
+  const releaseSource = caseName === 'b2' && process.env.LIGHTWEIGHT_B2_RELEASE_SOURCE
+    ? path.resolve(process.env.LIGHTWEIGHT_B2_RELEASE_SOURCE) : root
+  const {verifyRelease} = require(path.join(releaseSource,'scripts/stage_lightweight_sdk'))
   const release = process.env.LIGHTWEIGHT_TEST_RELEASE || path.join(root,'viewer_verify_output/lightweight_batch/verified-release')
   const releaseManifest = verifyRelease(release)
   const planarFixture = path.join(root,'testdata/miniprogram/golden')
@@ -137,6 +139,17 @@ if (caseName === 'b2') {
     table.sha256=digest(binary);table.originalSha256=identity
     fs.writeFileSync(path.join(output,'terrain.bin'),binary);fs.writeFileSync(path.join(output,'terrain.json'),JSON.stringify(table))
   }
+  const terrainOnly = process.env.LIGHTWEIGHT_B2_TERRAIN_ONLY === '1'
+  if (process.env.LIGHTWEIGHT_B2_OBSERVE_MS || terrainOnly) {
+    const file = path.join(output,'case.json')
+    const test = JSON.parse(fs.readFileSync(file))
+    const windowMs = Number(process.env.LIGHTWEIGHT_B2_OBSERVE_MS || test.config.acceptanceMs)
+    if (!Number.isSafeInteger(windowMs) || windowMs < 1500 + test.config.stableMs + 100 ||
+        windowMs > test.config.acceptanceMs) throw Error('Invalid B2 observation window')
+    test.options.b2ObservationMs = windowMs
+    test.options.b2TerrainOnly = terrainOnly
+    fs.writeFileSync(file,JSON.stringify(test))
+  }
   fixtureScripts='<script src="terrain.js"></script><script src="acceptance.js"></script>'
   if (process.env.LIGHTWEIGHT_B2_TILE_AUDIT === '1') {
     fs.copyFileSync(path.join(root,'tests/benchmarks/web_performance/coverage.js'),path.join(output,'coverage.js'))
@@ -151,9 +164,21 @@ fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><meta charset=
 JS
 
 DRIVER_ARGS=()
+TARGET_URL="http://127.0.0.1:${PORT}/"
+TRACE_B2=0
 if [ "${CASE_NAME}" = viewer ]; then
   python3 -B "${ROOT_DIR}/tests/benchmarks/lightweight/mercator_fixture.py" "${OUTPUT_DIR}/site/reprojected"
   DRIVER_ARGS=(--input-driver "${ROOT_DIR}/tests/web_sdk/lightweight_viewer_input.js")
+fi
+if [ "${CASE_NAME}" = b2 ] && [ "${LIGHTWEIGHT_B2_RENDERER_TRACE:-0}" = 1 ]; then TRACE_B2=1; fi
+if [ "${CASE_NAME}" = b2 ] && { [ "${LIGHTWEIGHT_B2_HEADED:-0}" = 1 ] || [ "${TRACE_B2}" = 1 ]; }; then
+  DRIVER_ARGS=(--headed 1 --gpu-info-output "${OUTPUT_DIR}/gpu.json")
+  exec {B2_HARDWARE_LOCK}>>"${ROOT_DIR}/viewer_verify_output/.web-performance.lock"
+  flock "${B2_HARDWARE_LOCK}"
+fi
+if [ "${TRACE_B2}" = 1 ]; then
+  TARGET_URL+='?trace=1'
+  DRIVER_ARGS+=(--input-driver "${ROOT_DIR}/tests/web_sdk/lightweight_b2_trace_driver.js")
 fi
 SERVER_PID=
 cleanup() {
@@ -181,14 +206,14 @@ for _ in $(seq 1 50); do
   sleep .1
 done
 set +e
-node "${ROOT_DIR}/scripts/run_chromium_evidence.js" --browser "${BROWSER_BIN}" \
-  --profile "${OUTPUT_DIR}/profile" --url "http://127.0.0.1:${PORT}/" --local-fixture 1 \
+TERRA_PERFORMANCE_OUTPUT="${OUTPUT_DIR}" node "${ROOT_DIR}/scripts/run_chromium_evidence.js" --browser "${BROWSER_BIN}" \
+  --profile "${OUTPUT_DIR}/profile" --url "${TARGET_URL}" --local-fixture 1 \
   "${DRIVER_ARGS[@]}" --dom-output "${OUTPUT_DIR}/result.html" --log-output "${OUTPUT_DIR}/browser.log" --timeout "${LIGHTWEIGHT_TEST_TIMEOUT:-90}"
 RUNNER_STATUS=$?
 set -e
 cleanup
 SERVER_PID=
-python3 - "${OUTPUT_DIR}" "${RUNNER_STATUS}" <<'PY'
+python3 -B - "${OUTPUT_DIR}" "${RUNNER_STATUS}" "${ROOT_DIR}" "${TRACE_B2}" <<'PY'
 from pathlib import Path
 import base64, html, json, re, sys
 output = Path(sys.argv[1])
@@ -200,7 +225,30 @@ report['runnerExitCode'] = int(sys.argv[2])
 for name, encoded in report.pop('images', {}).items():
     assert name in ('candidate', 'reference') and encoded.startswith('data:image/png;base64,')
     (output / (name + '.png')).write_bytes(base64.b64decode(encoded.split(',', 1)[1]))
+gpu_file = output / 'gpu.json'
+if 'postFlightLimitMs' in report:
+    report['rendererFrameBudgetStatus'] = 'unverified'
+if gpu_file.is_file() and 'postFlightLimitMs' in report:
+    gpu = json.loads(gpu_file.read_text())
+    report['hardware'] = all(gpu['featureStatus'].get(name) == 'enabled' for name in ('gpu_compositing', 'webgl')) and all(
+        case.get('renderer') and not re.search(r'llvmpipe|swiftshader|software|softpipe', case['renderer'], re.I)
+        for case in report['cases']
+    ) and len(report['cases']) == 2
+if sys.argv[4] == '1':
+    try:
+        sys.path.insert(0, str(Path(sys.argv[3]) / 'tests/benchmarks/web_performance'))
+        from renderer_frames import summarize_b2
+        if not report.get('rendererTraceRequested'):
+            raise ValueError('The B2 page did not enable renderer tracing')
+        report['rendererFrameBudget'] = summarize_b2(output, report['cases'])
+        trace_passed = all(case['accepted'] for case in report['rendererFrameBudget'].values())
+        report['rendererFrameBudgetStatus'] = 'passed' if trace_passed else 'failed'
+        if not trace_passed:
+            report['status'] = 'failed'
+    except (OSError, ValueError, KeyError) as error:
+        report['rendererTraceError'] = str(error)
+        report['status'] = 'failed'
 (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-assert report['status'] == 'passed' and report['cleanup'] and report['runnerExitCode'] == 0, 'GL gate failed: ' + str(output / 'report.json')
+assert report['status'] == 'passed' and report['cleanup'] and report['runnerExitCode'] == 0 and report.get('hardware', True), 'GL gate failed: ' + str(output / 'report.json')
 print('Real WebGL1/2 lightweight surface:', len(report['cases']), 'cases passed; browser/profile cleanup verified')
 PY

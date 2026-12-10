@@ -1,5 +1,35 @@
 'use strict'
 
+window.focusedDetailTexture = function(scene, minimumLevel) {
+  const pipeline = scene.pipeline
+  const plan = pipeline.displayedCut
+  const {spec, visible, resolved, pinnedByName} = plan
+  if (spec.images !== scene.images) return null
+  const prefix = 'imagery/' + scene.imageryVersion + '/'
+  // Published draws retain cut order. The renderer can prepend permanent
+  // roots or draw a fallback cut. Match this cut's actual submitted objects.
+  let cursor = visible.length - 1
+  for (let index = resolved.length - 1; index >= 0 && cursor >= 0; --index) {
+    const draw = resolved[index]
+    if (draw !== visible[cursor]) continue
+    --cursor
+    const selected = spec.draws[index]
+    if (!selected.previous || draw.mix !== undefined && draw.mix !== 1) continue
+    for (let quadrant = 0; quadrant < selected.bindings.length; ++quadrant) {
+      const key = selected.bindings[quadrant].texture
+      if (key === selected.previous[quadrant].texture || !key.startsWith(prefix)) continue
+      const end = key.indexOf('/', prefix.length)
+      const level = Number(key.slice(prefix.length, end))
+      if (end <= prefix.length || !Number.isInteger(level) || level < minimumLevel) continue
+      const entry = pinnedByName.get(key)
+      if (entry && entry.available && entry.state === 'resident' && entry.epoch === pipeline.surfaceEpoch &&
+          entry.pins.has(plan) && entry.handle === draw.bindings[quadrant].texture &&
+          entry.descriptor.imageRequest?.source === scene.images) return key
+    }
+  }
+  return null
+}
+
 // Untimed pixel oracle. Rasterize the submitted mesh/index buffers again into
 // an isolated framebuffer. Each pixel encodes its actual quadrant's LOD and
 // source generation. The resulting mask is compared to the terrain reference.

@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const drive = require('./driver')
 
-module.exports = async options => {
+module.exports = async (options, replay = drive) => {
   const {call, socket, evaluate} = options
   const out = process.env.TERRA_PERFORMANCE_OUTPUT
   const markers = {}
@@ -16,7 +16,7 @@ module.exports = async options => {
     transferMode:'ReturnAsStream',streamCompression:'gzip'})
   try {
     await anchor('begin')
-    try { await drive(options) } finally { await anchor('end') }
+    try { await replay(options) } finally { await anchor('end') }
   } finally {
     let receive, timer
     const finished = new Promise((resolve,reject) => {

@@ -11,8 +11,9 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 from analyze import hardware_webgl, metrics
 from flight_pacing import flight_phases
-from routes import FLIGHT_ROUTES, ROUTES
+from routes import ATTAINABLE_BLUE_MARBLE_ROUTE, FLIGHT_ROUTES, ROUTES
 from run import ROOT
+from working_set import LEGACY_DESKTOP_BUDGET_BYTES
 
 
 def distribution(values):
@@ -21,27 +22,22 @@ def distribution(values):
     return result
 
 
-# Fixed desktop profile used by this milestone. Resource peaks include the
-# Wasm arena and pipeline workspaces. Summing the two independently recorded
-# high-water marks gives a conservative upper bound even at different times.
-MIB = 1024 ** 2
-CPU_LIMIT, GPU_LIMIT, FRAMEBUFFER_RESERVE = 184*MIB, 168*MIB, 32*MIB
-
-
-def managed_memory(phase):
+def managed_memory(phase, budget=LEGACY_DESKTOP_BUDGET_BYTES):
     resources = phase.get('diagnostics', {}).get('resources', {})
     cpu, gpu = resources.get('peakCpuBytes'), resources.get('peakGpuBytes')
     if (type(cpu) is not int or type(gpu) is not int or cpu <= 0 or gpu <= 0):
         return {'verified': False, 'upperBoundBytes': None}
-    return {'verified': (phase.get('memoryBudget') == CPU_LIMIT + GPU_LIMIT + FRAMEBUFFER_RESERVE
-                         and cpu <= CPU_LIMIT and gpu <= GPU_LIMIT),
-            'cpuPeakBytes': cpu, 'gpuPeakBytes': gpu, 'framebufferReservedBytes': FRAMEBUFFER_RESERVE,
-            'upperBoundBytes': cpu + gpu + FRAMEBUFFER_RESERVE}
+    # The two high-water marks give a conservative bound even at different times.
+    framebuffer = budget['framebuffer']
+    return {'verified': (phase.get('memoryBudget') == sum(budget.values())
+                         and cpu <= budget['cpu'] and gpu <= budget['gpu']),
+            'cpuPeakBytes': cpu, 'gpuPeakBytes': gpu, 'framebufferReservedBytes': framebuffer,
+            'upperBoundBytes': cpu + gpu + framebuffer}
 
 
 def verified_source_ceiling(cell, row, mask):
     terminal = row.get('terminal', {})
-    if (cell[1] == 'T' or cell[2] != 'blue-marble' or not terminal.get('sourceLimited')
+    if (cell[0] == ATTAINABLE_BLUE_MARBLE_ROUTE or cell[1] == 'T' or cell[2] != 'blue-marble' or not terminal.get('sourceLimited')
             or terminal.get('tileLimited') or set(mask.get('histogram', {})) != {'7'}
             or 'source ceiling unverified' in row.get('reasons', [])):
         return None
@@ -50,6 +46,9 @@ def verified_source_ceiling(cell, row, mask):
 
 def summarize(folder):
     spec = json.loads((folder / 'matrix.json').read_text())
+    budgets = spec.get('desktopBudgetBytes', dict.fromkeys(spec['packages'], LEGACY_DESKTOP_BUDGET_BYTES))
+    if budgets.keys() != spec['packages'].keys():
+        raise ValueError('Desktop resource budgets must match the matrix packages')
     ledger = folder / 'runs.jsonl'
     attempts = Counter()
     admitted = {}
@@ -61,20 +60,36 @@ def summarize(folder):
             continue
         *cell, index, variant = key
         run = trial['measurement']
+        budget = budgets[variant]
         if (key in admitted or cell not in spec['cells'] or index not in range(-spec['warmups'], spec['trials'])
                 or trial['warmup'] != (index < 0) or run['release'] != spec['packages'][variant]
                 or run['inputs'] != spec['inputs'] or run['harness'] != spec['harnessSha256']
+                or run.get('desktopBudgetBytes', LEGACY_DESKTOP_BUDGET_BYTES) != budget
                 or 'traceSha256' in spec and run.get('traceSha256') != spec['traceSha256'][cell[0]]
                 or spec.get('display')=='headed-gpu-compositing' and not run.get('hardwareComposited')
                 or run.get('wheelDefault') != spec.get('wheelDefault', {}).get(variant) or run.get('wheelPhaseMs') is not None):
             raise ValueError('Conflicting matrix trial ' + str(key))
-        raw = json.loads((Path(trial['directory'])/'measurements.json').read_text())
+        directory = Path(trial['directory'])
+        metadata = json.loads((directory/'run.json').read_text())
+        raw = json.loads((directory/'measurements.json').read_text())
+        request = [metadata.get(name) for name in ('route', 'group', 'source', 'execution', 'cache')]
+        if (request != cell or metadata.get('release') != run['release']
+                or metadata.get('inputsSha256') != run['inputs']
+                or metadata.get('desktopBudgetBytes', LEGACY_DESKTOP_BUDGET_BYTES) != budget
+                or metadata.get('harnessSha256') != run['harness']
+                or metadata.get('traceSha256') != run.get('traceSha256')):
+            raise ValueError('Matrix trial receipt differs from the ledger in ' + str(directory))
+        if (metadata.get('runnerExit') != 0 or metadata.get('profileRemoved') is not True
+                or metadata.get('errors') != [] or metadata.get('acquire') is not False
+                or metadata.get('fetched') != 0 or metadata.get('fetchedBytes') != 0
+                or raw.get('completed') is not True
+                or raw.get('cleanup') != {'cpu': 0, 'gpu': 0, 'requests': 0, 'core': True}):
+            raise ValueError('Matrix trial lacks complete shutdown and offline evidence in ' + str(directory))
         if spec.get('display') == 'headed-gpu-compositing' and not hardware_webgl(raw):
-            raise ValueError('Software or unverified WebGL renderer in ' + str(trial['directory']))
-        memory = {p['name']: managed_memory(p) for p in raw['phases']}
+            raise ValueError('Software or unverified WebGL renderer in ' + str(directory))
+        memory = {p['name']: managed_memory(p, budget) for p in raw['phases']}
         flight = {}
         if cell[0] in (*FLIGHT_ROUTES, 'W3') and index >= 0:
-            metadata = json.loads((Path(trial['directory'])/'run.json').read_text())
             flight = {p['phase']: p for p in flight_phases(metadata, raw)}
         for row in run['rows']:
             label = 'measure-' + row['name']
@@ -124,6 +139,11 @@ def summarize(folder):
                           'measuredRuns':len(trials), 'invalidAttempts':invalid, 'targetRuns':spec['trials'],
                           'passingRuns':passed, 'reasons':dict(reasons), 'terminalMs':timing,
                           'maxManagedUpperBoundBytes':max(memory_bounds, default=None)}
+                renderer = [r['mainFrameMs'] for r in rows if r.get('mainFrameMs', {}).get('count')]
+                result['rendererFrameCount'] = distribution([r['count'] for r in renderer])
+                result['rendererTrialP95Ms'] = distribution([r['p95'] for r in renderer])
+                result['rendererTrialP99Ms'] = distribution([r['p99'] for r in renderer])
+                result['longTasks'] = sum(r.get('longTasks', 0) for r in rows)
                 if route in (*FLIGHT_ROUTES, 'W3'):
                     flights = [r['flight'] for r in rows if r['flight']]
                     result['inFlight'] = {
@@ -151,23 +171,28 @@ def summarize(folder):
                 input_medians = [r['inputToSubmit']['p50'] for r in rows if r.get('inputToSubmit', {}).get('count')]
                 if route in ('W1', 'W1X') or input_medians:
                     result['inputMedianMs'] = distribution(input_medians)
+                    result['submittedInputCount'] = sum(r.get('inputToSubmit', {}).get('count', 0) for r in rows)
                     result['trialInputP95Ms'] = distribution([r['inputToSubmit']['p95'] for r in rows
                                                               if r.get('inputToSubmit', {}).get('count')])
                     missed = [r['missedNextFrame'] for r in rows if r.get('missedNextFrame') is not None]
                     result['missedDrawableFrames'] = sum(missed) if missed and len(missed) == len(rows) else None
                 result['trialAtomicMaximumMs'] = distribution([r['atomicMaxMs'] for r in rows
                                                                if r.get('atomicMaxMs') is not None])
-                required = [result[k] for k in ('terminalMs', 'firstDetailMs', 'inputMedianMs', 'headingMedianMs') if k in result]
+                required = {name: result[name] for name in ('terminalMs', 'firstDetailMs', 'inputMedianMs', 'headingMedianMs')
+                            if name in result}
                 result['sampleComplete'] = (invalid == 0 and warmups == spec['warmups']
                                             and len(rows) == len(trials) == spec['trials'])
+                result['timingMetricsOverVariationLimit'] = [name for name, metric in required.items()
+                    if metric['count'] == spec['trials'] and metric['cv'] is not None and metric['cv'] > .10]
                 result['timingsRepeatable'] = result['sampleComplete'] and all(
-                    d['count'] == spec['trials'] and d['cv'] is not None and d['cv'] <= .10 for d in required)
+                    d['count'] == spec['trials'] and d['cv'] is not None and d['cv'] <= .10 for d in required.values())
                 result['qualified'] = result['timingsRepeatable'] and passed == len(rows)
                 result['targetQualityRuns'] = len(full)
                 result['sourceCeilingRuns'] = len(capped)
                 result['qualifiedAtTargetQuality'] = result['qualified'] and result['sourceCeilingRuns']==0
                 results.append(result)
-    return {'packages':spec['packages'], 'inputs':spec['inputs'], 'harness':spec['harnessSha256'], 'results':results}
+    return {'packages':spec['packages'], 'inputs':spec['inputs'], 'harness':spec['harnessSha256'],
+            'desktopBudgetBytes':budgets, 'results':results}
 
 
 if __name__ == '__main__':
