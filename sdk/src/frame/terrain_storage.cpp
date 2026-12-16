@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <utility>
+#include <vector>
 
 namespace terra {
 namespace frame {
@@ -218,12 +219,27 @@ terrain_storage_status terrain_storage::confirm_no_data(const lod_detail_key& ke
   found->second.confirmed_no_data = true;
   found->second.declared_terminal = found->second.declared_terminal || descendant_termination;
   // A child observed before the second parent's confirmation may now have a
-  // complete absence proof. This visits exactly the current parent's children.
-  for (std::size_t f = 0U; f < 2U; ++f) for (std::size_t c = 0U; c < 2U; ++c) {
-    const auto child = state.child_of(found->second.diamond, f, c);
-    const key_type child_key(key.level + 1U, child.id());
-    const auto child_node = state.nodes.find(child_key);
-    if (child_node != state.nodes.end()) state.inherit_absence(child_key, child_node->second);
+  // complete absence proof. Propagate through already-observed descendants.
+  if (found->second.terminal()) {
+    std::vector<key_type> queue;
+    queue.push_back(found->first);
+    for (std::size_t head = 0U; head < queue.size(); ++head) {
+      const auto current_key = queue[head];
+      const auto current = state.nodes.find(current_key);
+      if (current == state.nodes.end() || !current->second.terminal()) continue;
+      for (std::size_t f = 0U; f < 2U; ++f) for (std::size_t c = 0U; c < 2U; ++c) {
+        const auto child = state.child_of(current->second.diamond, f, c);
+        const key_type child_key(current_key.first + 1U, child.id());
+        const auto child_node = state.nodes.find(child_key);
+        if (child_node == state.nodes.end()) continue;
+        const bool was_inherited = child_node->second.inherited_no_data;
+        state.inherit_absence(child_key, child_node->second);
+        if (!was_inherited && child_node->second.inherited_no_data) {
+          if (state.admit_changes(&child_key, 1U)) state.changes.insert(child_key);
+          queue.push_back(child_key);
+        }
+      }
+    }
   }
   return terrain_storage_status::ok;
 }

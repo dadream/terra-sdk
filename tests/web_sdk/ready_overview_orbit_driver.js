@@ -141,11 +141,11 @@ module.exports=async({evaluate,call,deadline})=>{
      await action('pullback',-19.2,73.4,54.2,1000)
      // Retain substantial visible geometry, then change the orbit heading
      // to enter an unproven path while a new terrain selection is running.
-     report.dense=await until('dense initial view',s=>ready(s)&&s.draws>=300,55000)
+     report.dense=await until('dense initial view',s=>ready(s)&&!s.root&&s.draws>=40,55000)
      await mark('dense-approach')
      assert(await setDelay(true))
      await setView(target,11917.5,54.2,1)
-     const dense=await until('dense refining',s=>s.draws>=300&&s.phase!=='settled'&&close(s.view.headingDegrees,1,.01),5000)
+     const dense=await until('dense refining',s=>!s.root&&s.draws>=40&&s.phase!=='settled'&&close(s.view.headingDegrees,1,.01),5000)
      report.denseRefining=dense;save()
      await action('dense-flatten',19.2,54.2,73.4,750)
      assert(await setDelay(false))

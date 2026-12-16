@@ -359,6 +359,14 @@ class TerraViewer {
     const value = options || {}
     invariant(value.mode === 'globe' || value.mode === 'planar',
       'Viewer mode must be globe or planar')
+    if (value.terrainDataMaxLevel !== undefined) {
+      invariant(Number.isInteger(value.terrainDataMaxLevel) && value.terrainDataMaxLevel >= 0 &&
+        value.terrainDataMaxLevel < 40, 'terrainDataMaxLevel must be an integer between 0 and 39')
+    }
+    if (value.cacheMode !== undefined) {
+      invariant(['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'].includes(value.cacheMode),
+        'cacheMode is invalid')
+    }
     let viewer = null
     invariant(typeof value.createRuntime === 'function', 'Viewer runtime factory is required')
     const runtimeOptions = Object.assign({}, value, {

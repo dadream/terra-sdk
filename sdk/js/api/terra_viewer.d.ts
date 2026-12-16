@@ -287,6 +287,12 @@ export interface ViewerCreateOptions {
   minimumTerrainClearanceMeters?: number
   /** Limit concurrent transport tasks inside the selected profile. */
   maximumTextureRequests?: number
+  /** Limit concurrent terrain record transport tasks inside the selected profile. */
+  maximumTerrainRequests?: number
+  /** Optional host-declared maximum CBDAM terrain data level (0..39) for v1 servers without manifest availability. */
+  terrainDataMaxLevel?: number
+  /** Browser HTTP cache mode for terrain and imagery fetches; defaults to 'default'. */
+  cacheMode?: 'default' | 'no-store' | 'reload' | 'no-cache' | 'force-cache' | 'only-if-cached'
   /** Upper limits on the selected profile, in managed bytes. */
   maximumResourceBytes?: number
   maximumImageryBytes?: number
@@ -398,7 +404,8 @@ export interface FrameStatistics {
 export interface PerformanceSnapshot {
   frameCoordinator: FrameStatistics
   tasks: {turns: number; steps: number; maximumAtomicMs: number; overruns: number}
-  navigation: {requests: number; exchanges: number; captures: number; capacityStops: number; evictions: number}
+  navigation: {requests: number; exchanges: number; captures: number; capacityStops: number; evictions: number;
+    checkpointsPublished?: number; terrainHttp200?: number; terrainHttp404?: number}
   resources: {
     cpuBytes: number
     gpuBytes: number

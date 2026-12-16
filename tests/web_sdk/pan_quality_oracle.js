@@ -70,6 +70,46 @@ window.panQualityOracle = function (scene, submission, committed = false, withMa
       // Geometry can refine beyond the last available residual record.
       // The native terrain model accepts geometry levels through 40.
       if(!Number.isInteger(level)||level<0||level>40)throw Error('Invalid terrain depth: '+spec.positions)
+      gl.uniform1f(loc.terrainLevel,level+1)
+      gl.uniform3fv(loc.origin,draw.origin)
+      gl.bindBuffer(gl.ARRAY_BUFFER,hal.resources.get(draw.positions).native)
+      gl.vertexAttribPointer(0,3,gl.FLOAT,false,draw.shaded?16:12,0)
+      if(Array.isArray(draw.subtiles)) {
+        if(!draw.subtiles.length) continue
+        gl.disableVertexAttribArray(1); gl.vertexAttrib2f(1,0,0)
+        const dim=draw.subtileDimension||64
+        const sampleSub=(texKey,actualHandle)=>{
+          const texture=plan.pinnedByName.get(texKey)
+          if(!texture?.available || texture.handle!==actualHandle || !texture.pins.has(plan))
+            throw Error('Submitted subtile differs from the pinned imagery')
+          const [kind,generation,z]=texKey.split('/')
+          if(kind!=='imagery'||!Number.isInteger(Number(z)))throw Error('Invalid imagery binding')
+          return {level:Number(z),current:plan.spec.images===expectedImages && Number(generation)===expectedGeneration}
+        }
+        for(const s of draw.subtiles) {
+          const next=sampleSub(s.textureKey,s.texture)
+          if(s.previousTexture && (s.mix??1)<1) {
+            const prev=sampleSub(s.previousTextureKey,s.previousTexture)
+            next.level=Math.min(next.level,prev.level);next.current&&=prev.current
+          }
+          let lvVal=next.level+1
+          if(identity){
+            const key=s.textureKey+'/'+level+'/'+next.level+'/'+next.current
+            if(!tags.has(key)){
+              tags.set(key,metadata.length)
+              metadata.push({texture:s.textureKey,terrain:level,imagery:next.level,match:next.current?1:2})
+            }
+            lvVal=tags.get(key)
+          }
+          const mVal=next.current?1:2
+          gl.uniform4fv(loc.levels,[lvVal,lvVal,lvVal,lvVal]);gl.uniform4fv(loc.sourceMatch,[mVal,mVal,mVal,mVal])
+          const elem=s.indices?hal.resources.get(s.indices).native:hal.ensureSubtileIndexBuffer(s.k,dim).native
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,elem)
+          gl.drawElements(gl.TRIANGLES,s.count,gl.UNSIGNED_SHORT,s.byteOffset??s.offset*2)
+        }
+        gl.enableVertexAttribArray(1)
+        continue
+      }
       const levels=[],match=[]
       for(let q=0;q<4;++q) {
         const sample=(binding,actual)=>{
@@ -98,11 +138,7 @@ window.panQualityOracle = function (scene, submission, committed = false, withMa
         }else levels.push(next.level+1)
         match.push(next.current?1:2)
       }
-      gl.uniform1f(loc.terrainLevel,level+1)
       gl.uniform4fv(loc.levels,levels);gl.uniform4fv(loc.sourceMatch,match)
-      gl.uniform3fv(loc.origin,draw.origin)
-      gl.bindBuffer(gl.ARRAY_BUFFER,hal.resources.get(draw.positions).native)
-      gl.vertexAttribPointer(0,3,gl.FLOAT,false,draw.shaded?16:12,0)
       gl.bindBuffer(gl.ARRAY_BUFFER,hal.resources.get(draw.cell).native)
       gl.vertexAttribPointer(1,2,draw.cellType==='uint8'?gl.UNSIGNED_BYTE:gl.FLOAT,false,0,0)
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,hal.resources.get(draw.indices).native)

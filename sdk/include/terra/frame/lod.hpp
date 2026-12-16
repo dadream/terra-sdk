@@ -40,6 +40,7 @@ struct lod_detail_key {
 struct lod_record_request {
   lod_record_kind kind = lod_record_kind::detail;
   lod_patch patch;
+  bool speculative = false;
 };
 
 struct lod_cut {
@@ -106,6 +107,14 @@ struct lod_update_budget {
   // Zero leaves the fixed-terrain-SSE reference path unchanged.
   double imagery_anchor_span = 0.0;
   std::size_t maximum_imagery_anchor_depth = 0U;
+  // Optional per-view DEM data-level ceiling (0 = unset / auto from dataset).
+  std::size_t maximum_data_level = 0U;
+  // When true, zero-residual nodes past data_level + 1 switch to spherical
+  // chord sagitta error and stop forcing even-patch imagery subdivision.
+  bool terminal_curvature_only = false;
+  // When true, emit bounded +1 speculative child detail requests strictly
+  // below effective maximum_data_level.
+  bool allow_speculative_requests = false;
 };
 
 struct lod_progress {
@@ -170,6 +179,11 @@ class cylindrical_lod_controller {
   bool set_record_state(lod_record_kind kind, const lod_detail_key& key,
                         lod_record_state state);
   bool set_height_range(const lod_height_range& range, bool present = true);
+  // Dataset DEM depth (0 = unknown, otherwise last DEM level + 1) and per-node
+  // reconstructed data_level / terminal-absence state for post-DEM stopping.
+  void set_data_level_count(std::size_t count);
+  bool set_node_data_level(const lod_detail_key& key, std::uint32_t data_level,
+                           bool terminal, bool present = true);
   lod_progress advance(float threshold, const camera_snapshot& camera,
                        const lod_update_budget& budget);
   // Copy at most capacity members in dense order, without allocation. The

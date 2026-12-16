@@ -51,6 +51,8 @@ function lightweightProfile(name, options = {}) {
       ? (input >= 8 * MiB ? Math.floor(input / 3) : 0)
       : (input >= 8 * MiB ? Math.floor(input / 4) : 0)
   const maximumConcurrentDecodes = name === 'desktop' ? 6 : name === 'mobile' ? 3 : 2
+  const imageryConcurrentRequests = cap(options, 'maximumTextureRequests', name === 'desktop' ? 8 : name === 'mobile' ? 6 : 4)
+  const terrainConcurrentRequests = cap(options, 'maximumTerrainRequests', name === 'desktop' ? 8 : name === 'mobile' ? 4 : 3)
   return {name, framebufferBytes, dpr: value.dpr, sse: value.sse,
     core: {maximumMemoryBytes: wasm, recordBytes: Math.min(geometry, value.records * MiB, Math.floor(wasm / 5)),
       heightBytes: Math.min(geometry * 2, value.heights * MiB, Math.floor(wasm / 2)), maximumNodes: 8192},
@@ -60,7 +62,7 @@ function lightweightProfile(name, options = {}) {
       maximumTextureBytes: textures, maximumTiles: browserDesktop ? 512 : value.tiles, maximumCpuAssets: 256,
       maximumUploadBatch: name === 'desktop' ? 16 : 4,
       ...(desktopWeb && name === 'desktop' ? {maximumSurfacePreparations: 16} : {}),
-      maximumConcurrentDecodes,
-      maximumConcurrentRequests: cap(options, 'maximumTextureRequests', name === 'mini' ? 4 : 6), mipmaps: name === 'desktop'}}
+      maximumConcurrentDecodes, imageryConcurrentRequests, terrainConcurrentRequests,
+      maximumConcurrentRequests: imageryConcurrentRequests, mipmaps: name === 'desktop'}}
 }
 module.exports = {lightweightProfile}

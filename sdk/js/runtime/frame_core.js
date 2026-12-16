@@ -1,190 +1,279 @@
 'use strict'
+const {RequestQueue}=require('./request_queue')
+const {abortError,normalizeResponse}=require('../transport/hal_response')
+const {maximumEncodedRecordBytes,isMissingTerrainRecord,MAXIMUM_HEIGHT_RECORD_BATCH}=require('../terrain/terrain_record')
 
-const {RequestQueue} = require('./request_queue')
-const {abortError} = require('../transport/hal_response')
-const {maximumEncodedRecordBytes, isMissingTerrainRecord, MAXIMUM_HEIGHT_RECORD_BATCH} = require('../terrain/terrain_record')
-
-function capacity(message) { return Object.assign(Error(message), {code: 'core_capacity', retryable: true}) }
-
-function ready(pipeline, entry) {
-  entry.state = 'ready'
-  if (!entry.deferAdvance) pipeline.coreQueue.add(entry)
+const MAXIMUM_RECORD_BATCH=32,MAXIMUM_NEGATIVE_ENTRIES=16384,NEG_BYTES=16
+const cap=m=>Object.assign(Error(m),{code:'core_capacity',retryable:true})
+const ready=(p,e)=>{e.state='ready';if (!e.deferAdvance) p.coreQueue.add(e)}
+function noDesc(h,d) {
+  if (h&&String(h['x-terra-no-descendants']||'').trim()==='1') return true
+  try {
+    const b=ArrayBuffer.isView(d)?new Uint8Array(d.buffer,d.byteOffset,d.byteLength):new Uint8Array(d)
+    if (b.byteLength<=4096){const p=JSON.parse(String.fromCharCode(...b));if (p&&p.error&&p.error.descendants==='none') return true}
+  } catch (_){}
+  return false
 }
+const httpErr=s=>Object.assign(Error('Terrain record returned HTTP '+s),{code:'terrain_http',status:s})
 
-// Numeric input continuation belongs to the same FramePipeline budget as
-// downloads, image decode and GPU preparation. The facade owns execution and
-// immutable captures; it neither fetches inputs nor admits byte reservations.
-const coreMethods = {
-  initializeCore({core = null, maximumCoreJobs = 16} = {}) {
-    if (!Number.isInteger(maximumCoreJobs) || maximumCoreJobs < 1 || maximumCoreJobs > 256) throw Error('Invalid core job capacity')
-    if (core) for (const name of ['exchange', 'exchangeQuote', 'recordWorkspaceBytes', 'destroy', 'stats', 'memoryBudget'])
-      if (typeof core[name] !== 'function') throw Error('Invalid CoreFacade ' + name)
-    this.core = core; this.maximumCoreJobs = Math.min(maximumCoreJobs, core && core.maximumControlJobs || maximumCoreJobs)
-    this.coreEntries = new Set(); this.coreQueue = new RequestQueue(); this.coreContinuationBytes = 0
-    this.coreLogicalDemand = 0; this.corePhysicalJobs = 0; this.coreDrained = !core; this.coreStopFailure = null
-    const memory = core ? core.memoryBudget() : {maximumBytes: 0}
-    if (!memory || !Number.isSafeInteger(memory.maximumBytes) || memory.maximumBytes < 0 || memory.released ||
-        memory.maximumBytes + this.decoderBaseBytes >= this.maximumCpuBytes)
-      throw capacity('Numeric memory arena exceeds the supplied CPU budget')
-    this.coreArenaBytes = memory.maximumBytes
+const coreMethods={
+  initializeCore({core=null,maximumCoreJobs=16,terrainConcurrentRequests,imageryConcurrentRequests}={}) {
+    if (!Number.isInteger(maximumCoreJobs)||maximumCoreJobs<1||maximumCoreJobs>256) throw Error('Invalid core job capacity')
+    if (core) for (const n of ['exchange','exchangeQuote','recordWorkspaceBytes','destroy','stats','memoryBudget'])
+      if (typeof core[n]!=='function') throw Error('Invalid CoreFacade '+n)
+    const tc=Number.isInteger(terrainConcurrentRequests)&&terrainConcurrentRequests>=1?Math.min(terrainConcurrentRequests,256):this.maximumConcurrentRequests
+    const ic=Number.isInteger(imageryConcurrentRequests)&&imageryConcurrentRequests>=1?Math.min(imageryConcurrentRequests,256):this.maximumConcurrentRequests
+    Object.assign(this,{core,maximumCoreJobs:Math.min(maximumCoreJobs,core&&core.maximumControlJobs||maximumCoreJobs),
+      terrainConcurrentRequests:tc,imageryConcurrentRequests:ic,coreEntries:new Set(),coreQueue:new RequestQueue(),
+      coreContinuationBytes:0,coreLogicalDemand:0,corePhysicalJobs:0,coreDrained:!core,coreStopFailure:null,
+      terrainFetches:new Set(),terrainPhysicalInFlight:0,terrainFetchBytes:0,terrainDrainWaiters:[],
+      terrainNegative:new Map(),terrainNegativeCount:0,terrainNegativeHits:0,terrainHttp200:0,terrainHttp404:0})
+    const mem=core?core.memoryBudget():{maximumBytes:0}
+    if (!mem||!Number.isSafeInteger(mem.maximumBytes)||mem.maximumBytes<0||mem.released||
+        mem.maximumBytes+this.decoderBaseBytes>=this.maximumCpuBytes)
+      throw cap('Numeric memory arena exceeds the supplied CPU budget')
+    this.coreArenaBytes=mem.maximumBytes
   },
-  exchangeCore(request, records = [], priority = 0, deferAdvance = false) {
-    if (this.destroyed || !this.core) throw Error('Numeric pipeline is unavailable')
-    if (!request || request.records && request.records.length || !Array.isArray(records) ||
-        records.length > (request.height ? MAXIMUM_HEIGHT_RECORD_BATCH : 2) || !Number.isFinite(priority)) throw Error('Invalid funded numeric exchange')
-    if (records.length > this.maximumConcurrentRequests)
-      throw capacity('Split this record batch to fit request concurrency')
-    if (this.coreEntries.size >= this.maximumCoreJobs) throw capacity('Numeric input job capacity is full')
-    this.requireDemand(); this.core.exchangeQuote(request)
-    if (request.advance === false && records.length) throw Error('New inputs require a numeric advance')
-    const seen = new Set()
-    const rows = records.map(row => {
-      if (!row || !Array.isArray(row.id) || row.id.length !== 3) throw Error('Invalid terrain input identity')
-      const maximum = maximumEncodedRecordBytes(this.core.dimension, row.kind)
-      const prepared = this.prepareInput({...row, maxBytes: row.maxBytes === undefined ? maximum : row.maxBytes})
-      if (prepared.options.maxBytes > maximum) throw Error('Terrain input exceeds the codec envelope')
-      const identity = row.source.id + '/' + row.key
-      if (seen.has(identity)) throw Error('Duplicate terrain input in one batch')
-      seen.add(identity)
-      return {source: row.source, prepared, record: {kind: row.kind, level: row.level, id: row.id.slice()}}
+  getNegativeTerrain(src,key) {
+    const b=this.terrainNegative.get(src)
+    if (!b||!b.has(key)) return null
+    const v=b.get(key);b.delete(key);b.set(key,v);++this.terrainNegativeHits;return {noDescendants:v}
+  },
+  setNegativeTerrain(src,key,nd) {
+    let b=this.terrainNegative.get(src)
+    if (!b){b=new Map();this.terrainNegative.set(src,b)}
+    if (b.has(key)) b.delete(key); else ++this.terrainNegativeCount
+    b.set(key,Boolean(nd))
+    while (this.terrainNegativeCount>MAXIMUM_NEGATIVE_ENTRIES) {
+      const old=this.terrainNegative.entries().next().value
+      if (!old){this.terrainNegativeCount=0;break}
+      const [s,m]=old,k=m.keys().next().value
+      if (k!==undefined){m.delete(k);--this.terrainNegativeCount}
+      if (!m.size) this.terrainNegative.delete(s)
+    }
+  },
+  clearNegativeTerrain(src=null) {
+    if (src){const b=this.terrainNegative.get(src);if (b){this.terrainNegativeCount-=b.size;this.terrainNegative.delete(src)}}
+    else {this.terrainNegative.clear();this.terrainNegativeCount=0}
+  },
+  fetchTerrainRecord(row,prio=0) {
+    if (this.destroyed||!this.core) throw Error('Numeric pipeline is unavailable')
+    if (!row||!Array.isArray(row.id)||row.id.length!==3) throw Error('Invalid terrain input identity')
+    const owner=this.sources.get(row.source)
+    if (!owner||!owner.active) throw Error('Unknown or released source')
+    if (row.kind===2) {
+      const neg=this.getNegativeTerrain(row.source,row.key)
+      if (neg) return {immediate:true,cancel(){},promise:Promise.resolve({row,status:404,missing:true,descendantTermination:neg.noDescendants,cached:true,release(){}})}
+    }
+    const max=maximumEncodedRecordBytes(this.core.dimension,row.kind)
+    const prep=this.prepareInput({...row,maxBytes:row.maxBytes===undefined?max:row.maxBytes,priority:prio})
+    if (prep.options.maxBytes>max) throw Error('Terrain input exceeds the codec envelope')
+    const hit=owner.entries.get(prep.key)
+    if (hit&&hit.state==='ready') {
+      const inp=this.requestInput(prep,true)
+      return {immediate:true,cancel:()=>inp.handle.cancel(),promise:inp.handle.promise.then(l=>{
+        if (l.status===200) return {row,status:200,data:l.data,missing:false,descendantTermination:false,headers:l.headers,cached:true,release:()=>l.release({cache:true})}
+        if (row.kind===2&&l.status===404&&isMissingTerrainRecord(l.data)) {
+          const nd=noDesc(l.headers,l.data);this.setNegativeTerrain(row.source,row.key,nd);l.release({cache:true})
+          return {row,status:404,missing:true,descendantTermination:nd,headers:l.headers,cached:true,release(){}}
+        }
+        const s=l.status;l.release({cache:false});throw httpErr(s)
+      })}
+    }
+    if (this.terrainPhysicalInFlight>=this.terrainConcurrentRequests) return null
+    const ws=prep.workspaceBytes
+    while (this.inputBytes()+ws>this.inputCapacity()&&this.canEvictLruFor(ws)) this.forget(this.evictionCandidate())
+    if (this.inputBytes()+ws>this.inputCapacity()) return null
+    const it={source:row.source,owner,row,workspaceBytes:ws,task:null,cancelled:false,settled:false,resolve:null,reject:null}
+    const promise=new Promise((a,b)=>{it.resolve=a;it.reject=b})
+    this.terrainFetches.add(it);++this.terrainPhysicalInFlight;++owner.physical
+    this.coreContinuationBytes+=ws;this.terrainFetchBytes+=ws;++this.metrics.started;this.observeBytes()
+    const settle=(err,raw)=>{
+      if (it.settled) return
+      it.settled=true;it.task=null;this.terrainFetches.delete(it);--this.terrainPhysicalInFlight;--owner.physical
+      this.coreContinuationBytes-=ws;this.terrainFetchBytes-=ws;++this.metrics.completed
+      let r=raw
+      if (!err){try {r=normalizeResponse(raw.status,raw.data,raw.headers,prep.options.maxBytes)} catch (f){err=f}}
+      if (!err&&!it.cancelled&&!this.destroyed&&owner.active) {
+        if (r.status===200){++this.terrainHttp200;it.resolve({row,status:200,data:r.data,missing:false,descendantTermination:false,headers:r.headers,release(){}})}
+        else if (row.kind===2&&r.status===404&&isMissingTerrainRecord(r.data)) {
+          ++this.terrainHttp404;const nd=noDesc(r.headers,r.data);this.setNegativeTerrain(row.source,row.key,nd)
+          it.resolve({row,status:404,missing:true,descendantTermination:nd,headers:r.headers,release(){}})
+        } else it.reject(httpErr(r.status))
+      } else if (!it.cancelled) it.reject(err||abortError())
+      if (!this.terrainPhysicalInFlight&&this.terrainDrainWaiters.length) for (const fn of this.terrainDrainWaiters.splice(0)) fn()
+      this.wake();this.finishDestroy()
+    }
+    it.cancel=()=>{
+      if (it.cancelled||it.settled) return
+      it.cancelled=true;if (it.task&&typeof it.task.abort==='function'){try {it.task.abort()} catch (_){}}
+      it.reject(abortError())
+    }
+    try {
+      const t=owner.transport.fetch(prep.url,{...prep.options,priority:prio})
+      if (!t||!t.promise||typeof t.promise.then!=='function') throw Error('TransportHAL did not return a physical promise')
+      it.task=t;Promise.resolve(t.promise).then(v=>settle(null,v),e=>settle(e))
+    } catch (e){settle(e)}
+    return {immediate:false,promise,cancel:it.cancel}
+  },
+  exchangeCore(req,recs=[],prio=0,defer=false) {
+    if (this.destroyed||!this.core) throw Error('Numeric pipeline is unavailable')
+    if (!req||req.records&&req.records.length||!Array.isArray(recs)||
+        recs.length>(req.height?MAXIMUM_HEIGHT_RECORD_BATCH:MAXIMUM_RECORD_BATCH)||!Number.isFinite(prio))
+      throw Error('Invalid funded numeric exchange')
+    let unf=0;for (const r of recs) if (!r||!r.prefetched) ++unf
+    if (unf>this.terrainConcurrentRequests&&unf>this.maximumConcurrentRequests)
+      throw cap('Split this record batch to fit request concurrency')
+    if (this.coreEntries.size>=this.maximumCoreJobs) throw cap('Numeric input job capacity is full')
+    this.requireDemand();this.core.exchangeQuote(req)
+    if (req.advance===false&&recs.length) throw Error('New inputs require a numeric advance')
+    const seen=new Set()
+    const rows=recs.map(r=>{
+      if (!r||!Array.isArray(r.id)||r.id.length!==3) throw Error('Invalid terrain input identity')
+      const max=maximumEncodedRecordBytes(this.core.dimension,r.kind),id=(r.source?r.source.id:'0')+'/'+r.key
+      if (seen.has(id)) throw Error('Duplicate terrain input in one batch')
+      seen.add(id)
+      if (r.prefetched) {
+        if (r.data&&(!ArrayBuffer.isView(r.data)||r.data.byteLength>max)) throw Error('Terrain input exceeds the codec envelope')
+        const b=r.data?r.data.byteLength:0
+        return {source:r.source||null,prefetched:true,bytes:b,record:r.status===1||r.missing?
+          {kind:r.kind,level:r.level,id:r.id.slice(),status:1,descendantTermination:!!r.descendantTermination}:
+          {kind:r.kind,level:r.level,id:r.id.slice(),data:r.data}}
+      }
+      if (r.kind===2) {
+        const neg=this.getNegativeTerrain(r.source,r.key)
+        if (neg) return {source:r.source,prefetched:true,bytes:0,record:{kind:r.kind,level:r.level,id:r.id.slice(),status:1,descendantTermination:neg.noDescendants}}
+      }
+      const prep=this.prepareInput({...r,maxBytes:r.maxBytes===undefined?max:r.maxBytes})
+      if (prep.options.maxBytes>max) throw Error('Terrain input exceeds the codec envelope')
+      return {source:r.source,prepared:prep,record:{kind:r.kind,level:r.level,id:r.id.slice()}}
     })
-    const continuation = rows.reduce((sum, row) => sum + this.core.recordWorkspaceBytes(row.prepared.options.maxBytes), 0)
-    if (!Number.isSafeInteger(continuation) || continuation < 0 ||
-        !this.canReserveInputWorkspace(continuation + rows.reduce((sum, row) => sum + row.prepared.workspaceBytes, 0)))
-      throw capacity('Terrain inputs and their continuation exceed the input budget')
-    const entry = {request: {...request, camera: request.camera && {...request.camera}, budget: {...request.budget}}, rows,
-      continuation, charge: 0, priority, serial: this.nextSerial(), queueIndex: -1, state: 'queued',
-      inputs: [], pending: 0, error: null, job: null, cancelled: false, deferAdvance}
-    const promise = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject })
-    this.coreEntries.add(entry); this.coreQueue.add(entry); ++this.coreLogicalDemand; this.wake()
-    return {promise, cancel: () => this.cancelCoreEntry(entry), advance: () => {
-      if (!entry.deferAdvance) return
-      entry.deferAdvance = false
-      if (entry.state === 'ready') { this.coreQueue.add(entry); this.wake() }
+    const cont=rows.reduce((s,r)=>s+(r.prefetched?(r.bytes?this.core.recordWorkspaceBytes(r.bytes):0):this.core.recordWorkspaceBytes(r.prepared.options.maxBytes)),0)
+    const resv=rows.reduce((s,r)=>s+(r.prefetched?0:r.prepared.workspaceBytes),0)
+    if (!Number.isSafeInteger(cont)||cont<0||!this.canReserveInputWorkspace(cont+resv))
+      throw cap('Terrain inputs and their continuation exceed the input budget')
+    const e={request:{...req,camera:req.camera&&{...req.camera},budget:{...req.budget}},rows,continuation:cont,charge:0,
+      priority:prio,serial:this.nextSerial(),queueIndex:-1,state:'queued',inputs:[],pending:0,error:null,job:null,cancelled:false,deferAdvance:defer}
+    const promise=new Promise((a,b)=>{e.resolve=a;e.reject=b})
+    this.coreEntries.add(e);this.coreQueue.add(e);++this.coreLogicalDemand;this.wake()
+    return {promise,cancel:()=>this.cancelCoreEntry(e),advance:()=>{
+      if (!e.deferAdvance) return;e.deferAdvance=false;if (e.state==='ready'){this.coreQueue.add(e);this.wake()}
     }}
   },
   coreCandidate() {
-    const entry = this.coreQueue.peek()
-    if (!entry) return null
-    if (entry.state === 'ready') return {kind: 'core-start', entry, bytes: 0}
-    let bytes = entry.continuation, requests = 0, missing = 0
-    for (const row of entry.rows) {
-      const input = row.prepared.owner.entries.get(row.prepared.key)
-      if (!input || input.state === 'queued') { bytes += row.prepared.workspaceBytes; ++requests }
-      if (!input) ++missing
+    const e=this.coreQueue.peek();if (!e) return null
+    if (e.state==='ready') return {kind:'core-start',entry:e,bytes:0}
+    let bytes=e.continuation,reqs=0,miss=0
+    for (const r of e.rows) {
+      if (r.prefetched) continue
+      const inp=r.prepared.owner.entries.get(r.prepared.key)
+      if (!inp||inp.state==='queued'){bytes+=r.prepared.workspaceBytes;++reqs}
+      if (!inp) ++miss
     }
-    if (this.physicalInFlight + requests > this.maximumConcurrentRequests) return null
-    return {kind: 'core-admit', entry, bytes, needsEntry: this.entries.size + missing > this.maximumEntries}
+    if (reqs&&this.physicalInFlight+reqs>this.maximumConcurrentRequests) return null
+    return {kind:'core-admit',entry:e,bytes,needsEntry:miss>0&&this.entries.size+miss>this.maximumEntries}
   },
-  advanceCore(action) {
-    const entry = action.entry
-    this.coreQueue.remove(entry)
-    if (action.kind === 'core-start') { this.startCoreEntry(entry); return }
-    entry.state = 'waitingInput'; entry.charge = entry.continuation; this.coreContinuationBytes += entry.charge; this.observeBytes()
+  advanceCore(act) {
+    const e=act.entry;this.coreQueue.remove(e)
+    if (act.kind==='core-start'){this.startCoreEntry(e);return}
+    e.state='waitingInput';e.charge=e.continuation;this.coreContinuationBytes+=e.charge;this.observeBytes()
     try {
-      for (const row of entry.rows) {
-        const input = this.requestInput(row.prepared, true), owned = {handle: input.handle, input: input.entry, lease: null, row}
-        entry.inputs.push(owned); ++entry.pending
-        input.handle.promise.then(lease => { owned.lease = lease; this.coreInputReady(entry) }, error => this.coreInputReady(entry, error))
-        // The admission above reserved every response and its continuation.
-        if (input.entry.state === 'queued') this.start(input.entry)
+      for (const r of e.rows) {
+        if (r.prefetched){e.inputs.push({prefetched:true,row:r});continue}
+        const inp=this.requestInput(r.prepared,true),o={handle:inp.handle,input:inp.entry,lease:null,row:r}
+        e.inputs.push(o);++e.pending
+        inp.handle.promise.then(l=>{o.lease=l;this.coreInputReady(e)},err=>this.coreInputReady(e,err))
+        if (inp.entry.state==='queued') this.start(inp.entry)
       }
-      if (!entry.pending) ready(this, entry)
-    } catch (error) {
-      entry.error = error
-      for (const owned of entry.inputs) owned.handle.cancel()
-      if (!entry.pending) this.finishCoreEntry(entry, error)
+      if (!e.pending) ready(this,e)
+    } catch (err) {
+      e.error=err;for (const o of e.inputs) if (o.handle) o.handle.cancel()
+      if (!e.pending) this.finishCoreEntry(e,err)
     }
   },
-  coreInputReady(entry, error) {
-    --entry.pending
-    if (error) {
-      entry.error = entry.error || error
-      for (const owned of entry.inputs) owned.handle.cancel()
-    }
-    if (!entry.pending) {
-      if (entry.error || entry.cancelled || this.destroyed) this.finishCoreEntry(entry, entry.error || abortError())
-      else ready(this, entry)
-    }
-    this.wake(); this.finishDestroy()
+  coreInputReady(e,err) {
+    --e.pending
+    if (err){e.error=e.error||err;for (const o of e.inputs) if (o.handle) o.handle.cancel()}
+    if (!e.pending){if (e.error||e.cancelled||this.destroyed) this.finishCoreEntry(e,e.error||abortError());else ready(this,e)}
+    this.wake();this.finishDestroy()
   },
-  startCoreEntry(entry) {
+  startCoreEntry(e) {
     try {
-      const records = entry.inputs.map(owned => {
-        const lease = owned.lease
-        if (lease.status === 200) return {...owned.row.record, data: lease.data}
-        if (owned.row.record.kind === 2 && lease.status === 404 && isMissingTerrainRecord(lease.data))
-          return {...owned.row.record, status: 1} // A local missing detail never terminates descendants.
-        if (entry.request.height) return {...owned.row.record, status: 2}
-        throw Object.assign(Error('Terrain record returned HTTP ' + lease.status), {code: 'terrain_http', status: lease.status})
-      })
-      const request = {...entry.request, records}, quote = this.core.exchangeQuote(request)
-      if (!quote || !Number.isSafeInteger(quote.workspaceBytes) || quote.workspaceBytes < 0 || quote.workspaceBytes > entry.charge)
-        throw Error('Numeric exchange exceeds its admitted continuation')
-      this.coreContinuationBytes += quote.workspaceBytes - entry.charge; entry.charge = quote.workspaceBytes
-      entry.job = this.core.exchange(request); entry.state = 'physical'; ++this.corePhysicalJobs
-      entry.job.promise.then(value => this.finishCoreEntry(entry, null, value), error => this.finishCoreEntry(entry, error))
-    } catch (error) { this.finishCoreEntry(entry, error) }
-  },
-  cancelCoreEntry(entry) {
-    if (entry.cancelled || !this.coreEntries.has(entry)) return
-    entry.cancelled = true
-    if (entry.job) entry.job.cancel()
-    else {
-      for (const owned of entry.inputs) owned.handle.cancel()
-      if (!entry.pending) this.finishCoreEntry(entry, abortError())
-    }
-  },
-  finishCoreEntry(entry, error, value) {
-    if (!this.coreEntries.delete(entry)) return
-    if (entry.state === 'physical') --this.corePhysicalJobs
-    if (entry.cancelled && !error) error = abortError()
-    if (error && value && value.capture) value.capture.release()
-    this.coreQueue.remove(entry)
-    for (let i = 0; i < entry.inputs.length; ++i) {
-      const owned = entry.inputs[i], lease = owned.lease
-      if (lease) {
-        // The display and independent height session address the same exact
-        // terrain records. Do not let a display consumer or an obsolete
-        // query invalidate another consumer's verified receipt. A local
-        // patch_not_found is also an input (zero residual), not a transport
-        // error. All receipts remain in the existing, evictable byte LRU.
-        if (!error && (entry.request.height || value?.statuses?.[i] === 0) &&
-            (lease.status === 200 || owned.row.record.kind === 2 &&
-             lease.status === 404 && isMissingTerrainRecord(lease.data))) {
-          owned.input.terrainReceipt = true
-          owned.input.cacheable = true
+      const records=e.inputs.map(o=>{
+        if (o.prefetched) return o.row.record
+        const l=o.lease
+        if (l.status===200) return {...o.row.record,data:l.data}
+        if (o.row.record.kind===2&&l.status===404&&isMissingTerrainRecord(l.data)) {
+          const nd=noDesc(l.headers,l.data);this.setNegativeTerrain(o.row.source,o.row.prepared.key,nd)
+          return {...o.row.record,status:1,descendantTermination:nd}
         }
-        lease.release({cache: !!owned.input.terrainReceipt})
-      }
-      owned.handle.cancel()
-    }
-    this.coreContinuationBytes -= entry.charge; --this.coreLogicalDemand
-    entry.charge = 0; entry.inputs.length = 0; entry.rows.length = 0; entry.job = entry.request = null; entry.state = 'released'
-    if (error) entry.reject(error); else entry.resolve(value)
-    this.wake(); this.finishDestroy()
+        if (e.request.height) return {...o.row.record,status:2}
+        throw httpErr(l.status)
+      })
+      const req={...e.request,records},q=this.core.exchangeQuote(req)
+      if (!q||!Number.isSafeInteger(q.workspaceBytes)||q.workspaceBytes<0||q.workspaceBytes>e.charge)
+        throw Error('Numeric exchange exceeds its admitted continuation')
+      this.coreContinuationBytes+=q.workspaceBytes-e.charge;e.charge=q.workspaceBytes
+      e.job=this.core.exchange(req);e.state='physical';++this.corePhysicalJobs
+      e.job.promise.then(v=>this.finishCoreEntry(e,null,v),err=>this.finishCoreEntry(e,err))
+    } catch (err){this.finishCoreEntry(e,err)}
   },
-  releaseCoreSource(source) {
-    for (const entry of this.coreEntries) if (entry.rows.some(row => row.source === source)) this.cancelCoreEntry(entry)
+  cancelCoreEntry(e) {
+    if (e.cancelled||!this.coreEntries.has(e)) return
+    e.cancelled=true
+    if (e.job) e.job.cancel()
+    else {for (const o of e.inputs) if (o.handle) o.handle.cancel();if (!e.pending) this.finishCoreEntry(e,abortError())}
+  },
+  finishCoreEntry(e,err,v) {
+    if (!this.coreEntries.delete(e)) return
+    if (e.state==='physical') --this.corePhysicalJobs
+    if (e.cancelled&&!err) err=abortError()
+    if (err&&v&&v.capture) v.capture.release()
+    this.coreQueue.remove(e)
+    for (let i=0;i<e.inputs.length;++i) {
+      const o=e.inputs[i];if (o.prefetched) continue
+      const l=o.lease
+      if (l) {
+        if (!err&&(e.request.height||v?.statuses?.[i]===0)&&
+            (l.status===200||o.row.record.kind===2&&l.status===404&&isMissingTerrainRecord(l.data)))
+          o.input.terrainReceipt=o.input.cacheable=true
+        l.release({cache:!!o.input.terrainReceipt})
+      }
+      o.handle.cancel()
+    }
+    this.coreContinuationBytes-=e.charge;--this.coreLogicalDemand
+    e.charge=0;e.inputs.length=e.rows.length=0;e.job=e.request=null;e.state='released'
+    if (err) e.reject(err); else e.resolve(v)
+    this.wake();this.finishDestroy()
+  },
+  releaseCoreSource(src) {
+    for (const e of this.coreEntries) if (e.rows.some(r=>r.source===src)) this.cancelCoreEntry(e)
+    for (const it of [...this.terrainFetches]) if (it.source===src) it.cancel()
+    this.clearNegativeTerrain(src)
   },
   async destroyCore() {
-    for (const entry of this.coreEntries) this.cancelCoreEntry(entry)
+    for (const e of this.coreEntries) this.cancelCoreEntry(e)
+    for (const it of [...this.terrainFetches]) it.cancel()
+    this.clearNegativeTerrain()
+    if (this.terrainPhysicalInFlight) await new Promise(r=>{this.terrainDrainWaiters.push(r)})
     if (!this.core) return
-    const failed = error => { this.coreStopFailure = this.coreStopFailure || error; this.failure = this.failure || error }
-    let stopped = false
-    try { await this.core.destroy(); stopped = true }
-    catch (error) { failed(error) }
+    const fail=err=>{this.coreStopFailure=this.coreStopFailure||err;this.failure=this.failure||err}
+    let stopped=false
+    try {await this.core.destroy();stopped=true} catch (err){fail(err)}
     try {
-      if (this.core.memoryBudget().released) {
-        this.coreArenaBytes = 0; this.coreDrained = stopped || !!this.core.stats().closed
-      } else failed(Error('Numeric arena has no release receipt'))
-    } catch (error) { failed(error) }
+      if (this.core.memoryBudget().released){this.coreArenaBytes=0;this.coreDrained=stopped||!!this.core.stats().closed}
+      else fail(Error('Numeric arena has no release receipt'))
+    } catch (err){fail(err)}
   },
   coreStats() {
-    return {coreJobs: this.coreEntries.size, coreLogicalDemand: this.coreLogicalDemand, corePhysicalJobs: this.corePhysicalJobs,
-      coreContinuationBytes: this.coreContinuationBytes, coreArenaBytes: this.coreArenaBytes, coreDrained: this.coreDrained,
-      core: this.core && this.core.stats()}
+    return {coreJobs:this.coreEntries.size,coreLogicalDemand:this.coreLogicalDemand,corePhysicalJobs:this.corePhysicalJobs,
+      coreContinuationBytes:this.coreContinuationBytes,coreArenaBytes:this.coreArenaBytes,coreDrained:this.coreDrained,
+      terrainPhysicalInFlight:this.terrainPhysicalInFlight,terrainConcurrentRequests:this.terrainConcurrentRequests,
+      imageryConcurrentRequests:this.imageryConcurrentRequests,
+      terrainCache:{negativeEntries:this.terrainNegativeCount,negativeHits:this.terrainNegativeHits,
+        negativeBytes:this.terrainNegativeCount*NEG_BYTES,workspaceBytes:this.terrainFetchBytes,
+        http200:this.terrainHttp200,http404:this.terrainHttp404},
+      core:this.core&&this.core.stats()}
   }
 }
-
-module.exports = {coreMethods}
+module.exports={coreMethods,MAXIMUM_RECORD_BATCH,MAXIMUM_NEGATIVE_ENTRIES}

@@ -5,7 +5,7 @@ const {metricBytes} = require('../../../sdk/js/terrain/imagery_error')
 const {maximumEncodedRecordBytes, MAXIMUM_HEIGHT_RECORD_BATCH} = require('../../../sdk/js/terrain/terrain_record')
 const {MAXIMUM_REQUEST_PAGES} = require('./request_pages')
 
-const WORKER_PROTOCOL = 8, MAXIMUM_BATCH = 4
+const WORKER_PROTOCOL = 9, MAXIMUM_BATCH = 4, MAXIMUM_RECORD_BATCH = 32, TERRA_BATCH_ABI_VERSION = 55
 const regularLayoutBudget = 1024 * 1024
 const positionFields = ['sources', 'weights', 'uv']
 const shadedFields = [...positionFields, 'indices', 'cells']
@@ -13,17 +13,22 @@ const shadedFields = [...positionFields, 'indices', 'cells']
 function standardLayoutBytes(dimension, pattern, layout) {
   if (dimension !== 64 || !Number.isInteger(pattern) || pattern < 0 || pattern > 7 ||
       !layout || Object.keys(layout).length !== shadedFields.length) return 0
-  const shapes = pattern < 4 ? [13266, 53064, 17688, 24576, 4422] : [13836, 55344, 18448, 24960, 4612]
+  const candidates = pattern < 4
+    ? [[13266, 53064, 17688, 24576, 4422], [12870, 51480, 17160, 24576, 4290]]
+    : [[13836, 55344, 18448, 24960, 4612]]
   const types = [Uint16Array, Float64Array, Float32Array, Uint16Array, Uint8Array]
-  let bytes = 0
-  for (let i = 0; i < shadedFields.length; ++i) {
-    const view = layout[shadedFields[i]]
-    if (!(view instanceof types[i]) || !(view.buffer instanceof ArrayBuffer) ||
-        view.byteOffset !== 0 || view.byteLength !== shapes[i] || view.buffer.byteLength !== shapes[i] ||
-        view.buffer.resizable) return 0
-    bytes += view.byteLength
+  for (const shapes of candidates) {
+    let bytes = 0
+    for (let i = 0; i < shadedFields.length; ++i) {
+      const view = layout[shadedFields[i]]
+      if (!(view instanceof types[i]) || !(view.buffer instanceof ArrayBuffer) ||
+          view.byteOffset !== 0 || view.byteLength !== shapes[i] || view.buffer.byteLength !== shapes[i] ||
+          view.buffer.resizable) { bytes = 0; break }
+      bytes += view.byteLength
+    }
+    if (bytes) return bytes
   }
-  return bytes
+  return 0
 }
 
 function limit(value, maximum, name) {
@@ -33,7 +38,7 @@ function limit(value, maximum, name) {
 function capacity(message) { return Object.assign(Error(message), {code: 'core_capacity', retryable: true}) }
 function exchangeRequest(request, dimension) {
   if (!request || !Number.isFinite(request.threshold) || request.threshold <= 0 ||
-      request.records && (!Array.isArray(request.records) || request.records.length > (request.height ? MAXIMUM_HEIGHT_RECORD_BATCH : 2))) throw Error('Invalid numeric exchange')
+      request.records && (!Array.isArray(request.records) || request.records.length > (request.height ? MAXIMUM_HEIGHT_RECORD_BATCH : MAXIMUM_RECORD_BATCH))) throw Error('Invalid numeric exchange')
   const records = (request.records || []).map(row => {
     if (!row || !Array.isArray(row.id) || row.id.length !== 3 ||
         row.id.some(value => !Number.isInteger(value) || value < -2147483648 || value > 2147483647))
@@ -41,7 +46,7 @@ function exchangeRequest(request, dimension) {
     if (row.data && (!ArrayBuffer.isView(row.data) ||
         row.data.byteLength > maximumEncodedRecordBytes(dimension, row.kind))) throw Error('Record exceeds bounded exchange input')
     return {kind: row.kind, level: row.level, id: row.id.slice(), status: row.status,
-      descendantTermination: !!row.descendantTermination,
+      descendantTermination: !!(row.descendantTermination || row.flags & 1),
       data: row.data && new Uint8Array(row.data.buffer, row.data.byteOffset, row.data.byteLength)}
   })
   const requestBatches = limit(request.requestBatches === undefined ? 1 : request.requestBatches, MAXIMUM_REQUEST_PAGES, 'request batch count')
@@ -105,5 +110,5 @@ function fromWireError(value) {
     operation: value.operation, wasmMemoryBytes: value.wasmMemoryBytes})
 }
 
-module.exports = {WORKER_PROTOCOL, MAXIMUM_BATCH, limit, capacity, exchangeRequest, geometryQuote, ownedGeometryPayload,
+module.exports = {WORKER_PROTOCOL, MAXIMUM_BATCH, MAXIMUM_RECORD_BATCH, TERRA_BATCH_ABI_VERSION, limit, capacity, exchangeRequest, geometryQuote, ownedGeometryPayload,
   sharedSelection, uvQuote, wireError, fromWireError, regularLayoutBudget, standardLayoutBytes, positionFields, shadedFields}

@@ -1,4 +1,5 @@
 'use strict'
+const{max:_mx,min:_mn,floor:_fl}=Math,{isInteger:_ii,isFinite:_if}=Number
 const {rgbaBytes} = require('./texture_bytes')
 const {RequestQueue} = require('../runtime/request_queue')
 const {tileKey, parentCell} = require('./terra_imagery_adapter')
@@ -7,9 +8,9 @@ class FQ extends RequestQueue {
   before(a, b) { return a.error !== b.error ? a.error > b.error : a.level !== b.level ? a.level < b.level : a.row !== b.row ? a.row < b.row : a.column < b.column }
 }
 const cmp = (a, b) => b.priority - a.priority || a.level - b.level || a.row - b.row || a.column - b.column
-const demandLevel = (e, t, m) => e > 0 && t > 0 ? Math.max(0, Math.min(m, Math.ceil(Math.log2(e / t)))) : 0
+const _dl = (e, t, m) => e > 0 && t > 0 ? _mx(0, _mn(m, Math.ceil(Math.log2(e / t)))) : 0
 const mk = (c, k, x) => ({key: k, level: c.level, row: c.row, column: c.column, atlas: !!c.atlas, effectiveLevel: c.level + (c.atlas ? 1 : 0), ...x})
-const bindG = (t, g, as) => { t.error = Math.max(t.error, g.rootError / 2 ** t.effectiveLevel); t.centerWeight = Math.max(t.centerWeight, g.centerWeight); as.set(g.key, t) }
+const bindG = (t, g, as) => { t.error = _mx(t.error, g.rootError / 2 ** t.effectiveLevel); t.centerWeight = _mx(t.centerWeight, g.centerWeight); as.set(g.key, t) }
 
 function avail(t, u) {
   if (!u?.size) return true
@@ -21,10 +22,10 @@ function avail(t, u) {
 function auditCoherence(inp, {provisionalRoots: pr = false, measured: m = false} = {}) {
   const dom = new Set(); let lo = Infinity, hi = -1
   const add = r => {
-    const d = !r ? null : typeof r === 'string' ? (r.startsWith('imagery/') ? r.split('/').slice(2).join('/') : r) : Number.isInteger(r.level) ? tileKey(r) : null
+    const d = !r ? null : typeof r === 'string' ? (r.startsWith('imagery/') ? r.split('/').slice(2).join('/') : r) : _ii(r.level) ? tileKey(r) : null
     if (!d) return
     const a = d.endsWith('/children'), z = parseInt(d, 10)
-    if (!Number.isFinite(z) || (pr && !z && !a)) return
+    if (!_if(z) || (pr && !z && !a)) return
     dom.add(d); const ef = z + (a ? 1 : 0); if (ef < lo) lo = ef; if (ef > hi) hi = ef
   }
   if (inp) for (const it of inp) {
@@ -39,35 +40,44 @@ function auditCoherence(inp, {provisionalRoots: pr = false, measured: m = false}
   for (const d of dom) { const a = d.endsWith('/children'); if (a) ha = true; const b = a ? d.slice(0, -9) : d; sp.has(b) ? ++ov : sp.add(b) }
   if (hi > lo || ha) for (const k of sp) {
     const [z, y, x] = k.split('/').map(Number)
-    for (let l = z - 1; l >= 0; --l) { const s = 2 ** (z - l); if (sp.has(`${l}/${Math.floor(y / s)}/${Math.floor(x / s)}`)) { ++ov; break } }
+    for (let l = z - 1; l >= 0; --l) { const s = 2 ** (z - l); if (sp.has(`${l}/${_fl(y / s)}/${_fl(x / s)}`)) { ++ov; break } }
   }
   return {coherent: !ov && hi >= 0, uniformLevel: hi >= 0 && lo === hi ? hi : null,
     minimumLevel: hi >= 0 ? lo : null, maximumLevel: hi >= 0 ? hi : null, overlaps: ov, measured: !!m}
 }
 
-function uniformCut(gs, z, cc, u, pr) {
+function _uc(gs, z, cc, u, pr) {
   const at = new Map()
-  for (const g of gs) if (g.level < z) {
-    if (!cc || g.level !== z - 1) return null
+  for (const g of gs) if (g.maxLevel < z) {
+    if (!cc || g.maxLevel !== z - 1) return null
     if (!at.has(g.key)) { const t = {level: g.level, row: g.row, column: g.column, atlas: true}; if (!avail(t, u)) return null; at.set(g.key, t) }
   }
   let b = pr.base; const ts = new Map(), as = new Map()
+  const addC = (c, g) => {
+    const k = tileKey(c); let t = ts.get(k)
+    if (!t) { if (!avail(c, u) || (b += pr.cost(c)) > pr.max) return false; ts.set(k, t = mk(c, k, {error: 0, centerWeight: 0, limit: null})) }
+    bindG(t, g, as); return true
+  }
   for (const g of gs) {
-    const c = (z > 0 && g.level >= z - 1 && at.get(tileKey(parentCell(g, z - 1)))) || parentCell(g, z), k = tileKey(c)
-    let t = ts.get(k)
-    if (!t) { if (!avail(c, u) || (b += pr.cost(c)) > pr.max) return null; ts.set(k, t = mk(c, k, {error: 0, centerWeight: 0, limit: null})) }
-    bindG(t, g, as)
+    if (g.level < z && g.maxLevel >= z) {
+      const s = 2 ** (z - g.level)
+      for (let dy = 0; dy < s; ++dy) for (let dx = 0; dx < s; ++dx)
+        if (!addC({level: z, row: g.row * s + dy, column: g.column * s + dx}, g)) return null
+      continue
+    }
+    const c = (z > 0 && g.level >= z - 1 && at.get(tileKey(parentCell(g, z - 1)))) || parentCell(g, z)
+    if (!addC(c, g)) return null
   }
   return {assignments: as, tiles: ts, estimatedBytes: b}
 }
 
-function adaptiveCut(gs, mz, tg, cc, u, pr) {
+function _ac(gs, mz, tg, cc, u, pr) {
   const rt = new Map(), q = new FQ(), as = new Map(), ts = new Map()
   const add = (m, c, g) => {
     const k = tileKey(c); let n = m.get(k)
     if (!n) m.set(k, n = {...c, key: k, atlas: false, error: 0, centerWeight: 0, members: [], whole: false, limit: null, queueIndex: -1})
-    n.members.push(g); n.error = Math.max(n.error, g.rootError / 2 ** n.level); n.centerWeight = Math.max(n.centerWeight, g.centerWeight)
-    if (g.level === n.level) n.whole = true
+    n.members.push(g); n.error = _mx(n.error, g.rootError / 2 ** n.level); n.centerWeight = _mx(n.centerWeight, g.centerWeight)
+    if (g.maxLevel === n.level) n.whole = true
   }
   let b = pr.base
   const fin = (n, c = n) => {
@@ -88,7 +98,12 @@ function adaptiveCut(gs, mz, tg, cc, u, pr) {
       else { b += pr.cost(a) - pr.cost(n); fin(n, a); continue }
       fin(n); continue
     }
-    const ch = new Map(); for (const g of n.members) add(ch, parentCell(g, n.level + 1), g)
+    const ch = new Map()
+    for (const g of n.members) {
+      if (g.level > n.level) add(ch, parentCell(g, n.level + 1), g)
+      else for (let dy = 0; dy < 2; ++dy) for (let dx = 0; dx < 2; ++dx)
+        add(ch, {level: n.level + 1, row: n.row * 2 + dy, column: n.column * 2 + dx}, g)
+    }
     let dl = -pr.cost(n), ok = true
     for (const c of ch.values()) { dl += pr.cost(c); if (!avail(c, u)) ok = false }
     if (!ok || b + dl > pr.max) { n.limit = ok ? 'budget' : 'missing'; fin(n) }
@@ -104,19 +119,21 @@ function computeSettledTarget(demands, o = {}) {
   const gs = new Map(); let hi = 0
   if (demands) for (const it of demands) {
     if (!(it?.rootError > 0)) continue
-    const c = it.cell || it; if (!Number.isInteger(c.level) || !Number.isInteger(c.row) || !Number.isInteger(c.column)) continue
+    const c = it.cell || it; if (!_ii(c.level) || !_ii(c.row) || !_ii(c.column)) continue
+    const ml = _ii(it.maxLevel) ? _mx(c.level, _mn(mz, it.maxLevel)) : c.level
     const k = tileKey(c); let g = gs.get(k)
-    if (!g) gs.set(k, g = {key: k, level: c.level, row: c.row, column: c.column, rootError: 0, centerWeight: 1})
+    if (!g) gs.set(k, g = {key: k, level: c.level, maxLevel: ml, row: c.row, column: c.column, rootError: 0, centerWeight: 1})
+    else if (ml < g.maxLevel) g.maxLevel = ml
     if (it.rootError > g.rootError) g.rootError = it.rootError
-    if (Number.isFinite(it.centerWeight) && it.centerWeight > g.centerWeight) g.centerWeight = it.centerWeight
-    hi = Math.max(hi, demandLevel(g.rootError, tp, mz))
+    if (_if(it.centerWeight) && it.centerWeight > g.centerWeight) g.centerWeight = it.centerWeight
+    hi = _mx(hi, _dl(g.rootError, tp, mz))
   }
   if (!gs.size) return {groups: [], assignments: new Map(), targetTiles: [], targetKeys: new Set(),
     coherence: {coherent: false, uniformLevel: null, minimumLevel: null, maximumLevel: null, overlaps: 0, measured: !!m},
     imageryError: null, tileLimited: false, anchorLimited: false, sourceLimited: false, imageryMissing: false, estimatedBytes: 0}
   const rs = rt ? new Set(rt.map(tileKey)) : null, rc = rs ? rs.size : rc0
-  const pr = {base: rc * tb, max: Math.min(mb, mt * tb), cost: t => !t.level && !t.atlas && (rs ? rs.has(tileKey(t)) : rc > 0) ? 0 : (t.atlas ? cb : tb)}
-  const list = [...gs.values()], plan = uniformCut(list, hi, cc, u, pr) || adaptiveCut(list, mz, tp, cc, u, pr)
+  const pr = {base: rc * tb, max: _mn(mb, mt * tb), cost: t => !t.level && !t.atlas && (rs ? rs.has(tileKey(t)) : rc > 0) ? 0 : (t.atlas ? cb : tb)}
+  const list = [...gs.values()], plan = _uc(list, hi, cc, u, pr) || _ac(list, mz, tp, cc, u, pr)
   let ie = 0, tl = false, al = false, sl = false, im = false
   for (const g of list) {
     const t = plan.assignments.get(g.key), e = g.rootError / 2 ** t.effectiveLevel; if (e > ie) ie = e
@@ -124,7 +141,7 @@ function computeSettledTarget(demands, o = {}) {
   }
   const targetTiles = [...plan.tiles.values()].map(t => ({...t, priority: t.error * t.centerWeight})).sort(cmp)
   return {groups: list, assignments: plan.assignments, targetTiles, targetKeys: new Set(targetTiles.map(t => t.key)),
-    coherence: auditCoherence(targetTiles, {measured: m}), imageryError: Number.isFinite(ie) ? ie : null,
+    coherence: auditCoherence(targetTiles, {measured: m}), imageryError: _if(ie) ? ie : null,
     tileLimited: tl, anchorLimited: al, sourceLimited: sl, imageryMissing: im, estimatedBytes: plan.estimatedBytes}
 }
 
@@ -138,7 +155,7 @@ function planProgressiveWaves(settled, pool, o = {}) {
     const cw = t.centerWeight || 1, p = t.priority ?? t.error * cw
     wave1.push(mk(t, t.key, {priority: p, wave: 1, error: t.error, centerWeight: cw}))
     const cz = pool?.finestResident(t, t.effectiveLevel)?.effectiveLevel ?? -1
-    if (cz <= t.effectiveLevel - gt) for (let z = Math.max(1, t.effectiveLevel - go); z > cz && z < t.effectiveLevel; --z) {
+    if (cz <= t.effectiveLevel - gt) for (let z = _mx(1, t.effectiveLevel - go); z > cz && z < t.effectiveLevel; --z) {
       const a = parentCell(t, z), k = tileKey(a); if (u?.has(k)) continue
       if (!pool?.hasResident(z, a.row, a.column, false)) {
         const gp = wp + p, ex = w0.get(k)
@@ -168,4 +185,4 @@ class ImageryPlanner {
   audit(i, o) { return auditCoherence(i, o || {}) }
 }
 
-module.exports = {ImageryPlanner, computeSettledTarget, planProgressiveWaves, auditCoherence, demandLevel}
+module.exports = {ImageryPlanner, computeSettledTarget, planProgressiveWaves, auditCoherence, _dl}

@@ -46,14 +46,19 @@ async function main() {
     const directory = path.resolve(__dirname, '../../testdata/miniprogram/navigation_terrain')
     const catalogue = JSON.parse(fs.readFileSync(path.join(directory, 'terrain-records.json')))
     const binary = fs.readFileSync(path.join(directory, 'terrain-records.bin'))
-    for (let first = 0; first < roots.length; first += 2) {
-      const records = roots.slice(first, first + 2).map(row => {
+    // Submit all 8 roots in a single batched exchange and verify cooperative <=4 chunking.
+    const submitChunks = []
+    const origSubmit = core.submitRecords.bind(core)
+    core.submitRecords = batch => { submitChunks.push(batch.length); return origSubmit(batch) }
+    try {
+      const records = roots.map(row => {
         const input = catalogue.records.find(item => item.key.join('/') === [row.kind, ...row.id].join('/'))
         assert(input && input.status === 200)
         return {...row, data: binary.subarray(input.offset, input.offset + input.bytes)}
       })
-      assert.deepStrictEqual((await result(facade.exchange({...base, records}))).statuses, [0, 0])
-    }
+      assert.deepStrictEqual((await result(facade.exchange({...base, records}))).statuses, new Array(8).fill(0))
+      assert.deepStrictEqual(submitChunks, [4, 4], 'Direct mode did not chunk submitRecords to <=4 per yield')
+    } finally { core.submitRecords = origSubmit }
     let captured
     for (let i = 0; i < 20 && !captured; ++i) captured = (await result(facade.exchange({...base, capture: true}))).capture
     assert(captured && captured.draws.length === 16)

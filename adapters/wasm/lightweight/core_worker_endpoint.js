@@ -1,163 +1,114 @@
 'use strict'
+const {WORKER_PROTOCOL,MAXIMUM_BATCH,MAXIMUM_RECORD_BATCH,wireError,regularLayoutBudget,standardLayoutBytes}=require('./core_contract')
+const {abortError}=require('../../../sdk/js/transport/hal_response')
 
-const {WORKER_PROTOCOL, MAXIMUM_BATCH, wireError, regularLayoutBudget, standardLayoutBytes} = require('./core_contract')
-const {abortError} = require('../../../sdk/js/transport/hal_response')
-
-// The worker owns one numeric executor. A result is a physical completion
-// receipt, including cancellation; queued output buffers stay owned until sent
-// or until the explicit stop handshake has discarded them.
 class TerrainCoreWorkerEndpoint {
-  constructor({facade, port, tasks}) {
-    if (!facade || facade.tasks !== tasks || !port || typeof port.postMessage !== 'function' ||
-        typeof port.subscribe !== 'function') throw Error('Invalid numeric worker endpoint')
-    this.facade = facade; this.port = port; this.tasks = tasks
-    this.jobs = new Map(); this.captures = new Map(); this.output = []; this.outputTask = null
-    this.regularLayouts = []; this.regularLayoutBytes = 0
-    this.lastId = 0; this.stopping = false; this.stopped = null; this.failure = null
-    this.unsubscribeCapture = facade.onCaptureRelease && facade.onCaptureRelease(() => {
-      if (!this.stopping) this.post({type: 'captureReleased'})
-    })
-    this.unsubscribe = port.subscribe(message => { try { this.receive(message) } catch (error) { this.fail(error) } })
-    this.post({type: 'ready', protocol: WORKER_PROTOCOL, dimension: facade.dimension,
-      maximumControlJobs: facade.maximumControlJobs, maximumGeometryJobs: facade.maximumGeometryJobs,
-      maximumDraws: facade.maximumDraws, stats: facade.stats()})
+  constructor({facade,port,tasks}) {
+    if (!facade||facade.tasks!==tasks||!port||typeof port.postMessage!=='function'||typeof port.subscribe!=='function')
+      throw Error('Invalid numeric worker endpoint')
+    Object.assign(this,{facade,port,tasks,jobs:new Map(),captures:new Map(),output:[],outputTask:null,
+      regularLayouts:[],regularLayoutBytes:0,lastId:0,stopping:false,stopped:null,failure:null})
+    this.unsubscribeCapture=facade.onCaptureRelease&&facade.onCaptureRelease(()=>{if (!this.stopping) this.post({type:'captureReleased'})})
+    this.unsubscribe=port.subscribe(m=>{try {this.receive(m)} catch (e){this.fail(e)}})
+    this.post({type:'ready',protocol:WORKER_PROTOCOL,dimension:facade.dimension,
+      maximumControlJobs:facade.maximumControlJobs,maximumGeometryJobs:facade.maximumGeometryJobs,
+      maximumDraws:facade.maximumDraws,maximumRecordBatch:MAXIMUM_RECORD_BATCH,stats:facade.stats()})
   }
-  post(message, transfers = []) { this.port.postMessage(message, transfers) }
-  receive(message) {
-    if (!message || typeof message.type !== 'string') throw Error('Invalid numeric worker message')
-    if (message.type === 'stop') { this.stop(); return }
+  post(m,tx=[]) {this.port.postMessage(m,tx)}
+  receive(m) {
+    if (!m||typeof m.type!=='string') throw Error('Invalid numeric worker message')
+    if (m.type==='stop'){this.stop();return}
     if (this.stopping) return
-    if (message.type === 'release') {
-      const capture = this.captures.get(message.capture)
-      if (capture) { capture.release(); this.captures.delete(message.capture) }
-      return
-    }
-    if (message.type === 'cancel') {
-      const entry = this.jobs.get(message.id)
-      if (entry) {
-        entry.cancelled = true
-        if (entry.job) entry.job.cancel()
-        else this.discardResult(entry)
-      }
-      return
-    }
-    if (message.type !== 'batch' || !Array.isArray(message.operations) || !message.operations.length ||
-        message.operations.length > MAXIMUM_BATCH) throw Error('Invalid numeric worker batch')
-    for (const operation of message.operations) {
-      if (this.jobs.size >= this.facade.maximumControlJobs + this.facade.maximumGeometryJobs)
-        throw Error('Numeric worker output capacity exceeded')
-      if (!operation || !Number.isSafeInteger(operation.id) || operation.id <= this.lastId)
-        throw Error('Invalid numeric worker operation identity')
-      this.lastId = operation.id
-      const layout = operation.method === 'geometry' ? this.resolveLayout(operation) : null
-      const entry = {id: operation.id, method: operation.method, job: null, cancelled: false, value: null, error: null}
-      this.jobs.set(entry.id, entry)
+    if (m.type==='release'){const c=this.captures.get(m.capture);if (c){c.release();this.captures.delete(m.capture)};return}
+    if (m.type==='cancel'){const e=this.jobs.get(m.id);if (e){e.cancelled=true;if (e.job) e.job.cancel();else this.discardResult(e)};return}
+    if (m.type!=='batch'||!Array.isArray(m.operations)||!m.operations.length||m.operations.length>MAXIMUM_BATCH)
+      throw Error('Invalid numeric worker batch')
+    for (const op of m.operations) {
+      if (this.jobs.size>=this.facade.maximumControlJobs+this.facade.maximumGeometryJobs) throw Error('Numeric worker output capacity exceeded')
+      if (!op||!Number.isSafeInteger(op.id)||op.id<=this.lastId) throw Error('Invalid numeric worker operation identity')
+      this.lastId=op.id
+      const lay=op.method==='geometry'?this.resolveLayout(op):null
+      const e={id:op.id,method:op.method,job:null,cancelled:false,value:null,error:null}
+      this.jobs.set(e.id,e)
       try {
-        if (operation.method === 'exchange') entry.job = this.facade.exchange(operation.request, true)
-        else if (operation.method === 'shared') entry.job = this.facade.sharedBuffers(operation.patterns, operation.maximumBytes)
-        else if (operation.method === 'geometry' || operation.method === 'uv' || operation.method === 'ground') {
-          const capture = this.captures.get(operation.capture)
-          if (!capture) throw Error('Released worker capture')
-          if (operation.method === 'ground') entry.job = this.facade.queryHeight(capture, operation.longitude, operation.latitude)
-          else entry.job = operation.method === 'uv' ? this.facade.sampleUV(capture, operation.slot) :
-            this.facade.prepareGeometry(capture,operation.slot,layout,operation.shading)
+        if (op.method==='exchange') e.job=this.facade.exchange(op.request,true)
+        else if (op.method==='shared') e.job=this.facade.sharedBuffers(op.patterns,op.maximumBytes)
+        else if (op.method==='geometry'||op.method==='uv'||op.method==='ground') {
+          const c=this.captures.get(op.capture);if (!c) throw Error('Released worker capture')
+          e.job=op.method==='ground'?this.facade.queryHeight(c,op.longitude,op.latitude):
+            op.method==='uv'?this.facade.sampleUV(c,op.slot):this.facade.prepareGeometry(c,op.slot,lay,op.shading)
         } else throw Error('Unknown numeric worker operation')
-        entry.job.promise.then(value => this.complete(entry, null, value), error => this.complete(entry, error))
-      } catch (error) { this.complete(entry, error) }
+        e.job.promise.then(v=>this.complete(e,null,v),err=>this.complete(e,err))
+      } catch (err){this.complete(e,err)}
     }
   }
-  resolveLayout({layout, layoutPattern}) {
-    if (layoutPattern === undefined) return layout
-    if (this.facade.dimension !== 64 || !Number.isInteger(layoutPattern) || layoutPattern < 0 || layoutPattern > 7)
-      throw Error('Invalid regular worker layout pattern')
-    const existing = this.regularLayouts[layoutPattern]
-    if (!layout) {
-      if (!existing) throw Error('Missing regular worker layout registration')
-      return existing
-    }
-    const bytes = standardLayoutBytes(this.facade.dimension, layoutPattern, layout)
-    if (existing || !bytes || this.regularLayoutBytes + bytes > regularLayoutBudget)
-      throw Error('Invalid regular worker layout registration')
-    this.regularLayoutBytes += bytes
-    this.regularLayouts[layoutPattern] = layout
-    return layout
+  resolveLayout({layout:l,layoutPattern:p}) {
+    if (p===undefined) return l
+    if (this.facade.dimension!==64||!Number.isInteger(p)||p<0||p>7) throw Error('Invalid regular worker layout pattern')
+    const ex=this.regularLayouts[p]
+    if (!l){if (!ex) throw Error('Missing regular worker layout registration');return ex}
+    const b=standardLayoutBytes(this.facade.dimension,p,l)
+    if (ex||!b||this.regularLayoutBytes+b>regularLayoutBudget) throw Error('Invalid regular worker layout registration')
+    this.regularLayoutBytes+=b;this.regularLayouts[p]=l;return l
   }
-  discardResult(entry) {
-    if (entry.value && entry.value.capture) {
-      const id = entry.value.capture.id, lease = this.captures.get(id)
-      if (lease) { lease.release(); this.captures.delete(id) }
-    }
-    entry.value = null; entry.error = abortError()
+  discardResult(e) {
+    if (e.value&&e.value.capture){const id=e.value.capture.id,l=this.captures.get(id);if (l){l.release();this.captures.delete(id)}}
+    e.value=null;e.error=abortError()
   }
-  complete(entry, error, value) {
-    entry.job = null; entry.error = error; entry.value = value
-    if (error && error.code === 'core_fatal') { this.fail(error); return }
-    if (value && value.capture) {
-      const lease = value.capture; this.captures.set(lease.id, lease)
-      const {capturePages, ...metadata} = value
-      entry.value = {...metadata, capture: {id: lease.id, revision: lease.revision, pages: capturePages}}
+  complete(e,err,v) {
+    e.job=null;e.error=err;e.value=v
+    if (err&&err.code==='core_fatal'){this.fail(err);return}
+    if (v&&v.capture) {
+      const l=v.capture;this.captures.set(l.id,l)
+      const {capturePages,...meta}=v
+      e.value={...meta,capture:{id:l.id,revision:l.revision,pages:capturePages}}
     }
-    if (entry.cancelled || this.stopping) this.discardResult(entry)
-    if (!this.stopping) { this.output.push(entry); this.flush() }
+    if (e.cancelled||this.stopping) this.discardResult(e)
+    if (!this.stopping){this.output.push(e);this.flush()}
   }
   flush() {
-    if (this.outputTask || !this.output.length || this.stopping) return
-    const endpoint = this
-    this.outputTask = this.tasks.runBackground((function* () {
-      while (endpoint.output.length) {
-        const entries = endpoint.output.splice(0, MAXIMUM_BATCH), transfers = []
-        const results = entries.map(entry => {
-          if (!entry.error && (entry.method === 'geometry' || entry.method === 'uv')) {
-            transfers.push(entry.value.data.buffer)
-            if (entry.value.metric) transfers.push(entry.value.metric.buffer)
+    if (this.outputTask||!this.output.length||this.stopping) return
+    const ep=this
+    this.outputTask=this.tasks.runBackground((function*(){
+      while (ep.output.length) {
+        const es=ep.output.splice(0,MAXIMUM_BATCH),tx=[]
+        const results=es.map(e=>{
+          if (!e.error&&(e.method==='geometry'||e.method==='uv')){tx.push(e.value.data.buffer);if (e.value.metric) tx.push(e.value.metric.buffer)}
+          if (!e.error&&e.method==='shared') for (const r of e.value) tx.push(r.data.buffer)
+          if (!e.error&&e.method==='exchange') {
+            if (e.value.requests) for (const p of e.value.requests) tx.push(p.buffer)
+            if (e.value.capture) for (const p of e.value.capture.pages) tx.push(p.buffer)
           }
-          if (!entry.error && entry.method === 'shared') for (const row of entry.value) transfers.push(row.data.buffer)
-          if (!entry.error && entry.method === 'exchange') {
-            if (entry.value.requests) for (const page of entry.value.requests) transfers.push(page.buffer)
-            if (entry.value.capture) for (const page of entry.value.capture.pages) transfers.push(page.buffer)
-          }
-          return {id: entry.id, value: entry.value, error: entry.error && wireError(entry.error)}
+          return {id:e.id,value:e.value,error:e.error&&wireError(e.error)}
         })
-        endpoint.post({type: 'results', results}, transfers)
-        for (const entry of entries) { endpoint.jobs.delete(entry.id); entry.value = null }
+        ep.post({type:'results',results},tx)
+        for (const e of es){ep.jobs.delete(e.id);e.value=null}
         yield
       }
     })())
-    this.outputTask.promise.then(() => { this.outputTask = null; this.flush() }, error => {
-      this.outputTask = null
-      if (!this.stopping) this.fail(error)
-    })
+    this.outputTask.promise.then(()=>{this.outputTask=null;this.flush()},err=>{this.outputTask=null;if (!this.stopping) this.fail(err)})
   }
-  fail(error) {
-    if (!this.failure) {
-      this.failure = error
-      try { this.post({type: 'failure', error: wireError(error)}) } catch (_) { /* Stop receipt or host termination remains required. */ }
-    }
+  fail(err) {
+    if (!this.failure){this.failure=err;try {this.post({type:'failure',error:wireError(err)})} catch (_){}}
     this.stop()
   }
   stop() {
     if (this.stopped) return this.stopped
-    this.stopping = true
-    this.stopped = (async () => {
+    this.stopping=true
+    this.stopped=(async()=>{
       await this.facade.destroy()
-      // All job continuations were queued before facade.destroy resolved.
-      // Stop drops unsent results; the final receipt covers those operations.
-      this.regularLayouts.length = 0; this.regularLayoutBytes = 0
-      const stats = {...this.facade.stats(), regularLayoutBytes: this.regularLayoutBytes}
-      this.jobs.clear(); this.captures.clear(); this.output.length = 0; this.facade = null
+      this.regularLayouts.length=0;this.regularLayoutBytes=0
+      const stats={...this.facade.stats(),regularLayoutBytes:0}
+      this.jobs.clear();this.captures.clear();this.output.length=0;this.facade=null
       await this.tasks.destroy()
       if (this.unsubscribeCapture) this.unsubscribeCapture()
-      if (this.unsubscribe) { this.unsubscribe(); this.unsubscribe = null }
-      this.post({type: 'stopped', stats})
-      if (typeof this.port.close === 'function') this.port.close()
+      if (this.unsubscribe){this.unsubscribe();this.unsubscribe=null}
+      this.post({type:'stopped',stats})
+      if (typeof this.port.close==='function') this.port.close()
       return stats
     })()
-    this.stopped.catch(error => {
-      this.failure = this.failure || error
-      try { this.post({type: 'failure', error: wireError(error)}) } catch (_) { /* No invented stop receipt. */ }
-    })
+    this.stopped.catch(err=>{this.failure=this.failure||err;try {this.post({type:'failure',error:wireError(err)})} catch (_){}})
     return this.stopped
   }
 }
-
-module.exports = {TerrainCoreWorkerEndpoint}
+module.exports={TerrainCoreWorkerEndpoint}

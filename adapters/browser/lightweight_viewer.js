@@ -13,9 +13,8 @@ const {createBrowserTaskRunner} = require('./task_runner')
 const {createBrowserTransport} = require('./transport')
 const {createBrowserImageDecoder, browserDecodeConcurrency} = require('./image_decode')
 const {browserRequest} = require('./browser_request')
-const {createRecordReader} = require('./terrain_record_reader')
 const {bindInteraction} = require('./interaction')
-const {measureImagery,composeImagery} = require('../webgl/visible_imagery_demand')
+const {measureImagery} = require('../webgl/visible_imagery_demand')
 
 const idleUploadGroup = Object.freeze({maximumEntries:2048, delayMs:250, interactive:false})
 const interactiveUploadGroup = Object.freeze({maximumEntries:32, delayMs:16, interactive:true})
@@ -23,7 +22,8 @@ const interactiveUploadGroup = Object.freeze({maximumEntries:32, delayMs:16, int
 async function createRuntime(options) {
   const canvas = options.canvas, view = canvas && canvas.ownerDocument && canvas.ownerDocument.defaultView
   if (!view) throw Error('Web viewer requires a canvas and its owning window')
-  const http = createBrowserTransport(view), request = options.request || browserRequest
+  const cacheMode = options.cacheMode
+  const http = createBrowserTransport(view, {cacheMode}), request = options.request || browserRequest
   const imagePlatform = options.fetchTextures ? {fetch: options.fetchTextures, AbortController: view.AbortController,
     setTimeout: view.setTimeout.bind(view), clearTimeout: view.clearTimeout.bind(view)} : view
   const wasmUrl = new view.URL(options.wasmUrl || 'terra_sdk.wasm', canvas.ownerDocument.baseURI).href
@@ -32,14 +32,14 @@ async function createRuntime(options) {
   const desktop = effectiveProfile === 'desktop'
   const maximumConcurrentDecodes = browserDecodeConcurrency(effectiveProfile)
   const worker = options.workerUrl && (options.workerFactory || view.Worker)
+  let rawManifest = options.manifest || options.dataset || null
   return LightweightViewerRuntime.create(options, {
-    createRecordReader,
     profile,
     reportError: typeof view.reportError === 'function' ? error => view.reportError(error) : undefined,
     transport: options.request ? viewerRequestTransport(request) :
-      desktop ? createBrowserTransport(view, {shareDeadlines: true}) : http,
-    imageTransport: createBrowserTransport(imagePlatform),
-    manifest: url => viewerManifest(request, url),
+      desktop ? createBrowserTransport(view, {shareDeadlines: true, cacheMode}) : http,
+    imageTransport: createBrowserTransport(imagePlatform, {cacheMode}),
+    manifest: async url => { rawManifest = await viewerManifest(request, url); return rawManifest },
     createTasks: () => createBrowserTaskRunner(canvas, {frameWorkBudgetMs:desktop ? (worker ? 8 : 12) : undefined,
       idleWorkBudgetMs: desktop && worker ? 5 : undefined, landingCredit: desktop}),
     createDecoder: () => createBrowserImageDecoder(view, {maximumConcurrent: maximumConcurrentDecodes}),
@@ -55,22 +55,26 @@ async function createRuntime(options) {
           cancel: handle => tasks.platform.clearTimer(handle)
         }
       }
-      // Child-atlas preparation is a desktop capability. Small pressure
-      // profiles use the same geographic cut with ordinary source leaves,
-      // and report a real anchor limit rather than borrow desktop credit.
-      if (desktop&&typeof OffscreenCanvas==='function') hal.composeImagery=composeImagery
       if (hal.webgl2) hal.measureImagery = measureImagery
       return hal
     },
     async createCore(config, tasks) {
+      const avail = rawManifest && rawManifest.availability
+      const availMax = avail && (Number.isInteger(avail.data_max_level) ? avail.data_max_level :
+        Number.isInteger(avail.max_data_level) ? avail.max_data_level : undefined)
+      let maxLevel = config.maximumDataLevel
+      if (availMax !== undefined) maxLevel = maxLevel === undefined ? availMax : Math.min(maxLevel, availMax)
+      if (options.terrainDataMaxLevel !== undefined)
+        maxLevel = maxLevel === undefined ? options.terrainDataMaxLevel : Math.min(maxLevel, options.terrainDataMaxLevel)
+      const coreConfig = maxLevel === config.maximumDataLevel ? config : {...config, maximumDataLevel: maxLevel}
       if (options.workerUrl && (options.workerFactory || view.Worker)) {
         const worker = options.workerFactory ? options.workerFactory(options.workerUrl) : new view.Worker(options.workerUrl)
         let facade
         try {
-          const regularLayouts = desktop && options.maximumResourceBytes === undefined && config.radius > 0 && config.dimension === 64
-          const packedCaptures = desktop && config.radius > 0 && options.maximumResourceBytes === undefined
+          const regularLayouts = desktop && options.maximumResourceBytes === undefined && coreConfig.radius > 0 && coreConfig.dimension === 64
+          const packedCaptures = desktop && coreConfig.radius > 0 && options.maximumResourceBytes === undefined
           facade = new TerrainCoreWorkerFacade({worker, tasks, regularLayouts, packedCaptures})
-          worker.postMessage({type: 'initialize', url: wasmUrl, config})
+          worker.postMessage({type: 'initialize', url: wasmUrl, config: coreConfig})
           await facade.ready; return facade
         } catch (error) {
           try { if (facade) await facade.destroy(); else worker.terminate() } catch (cleanup) { error.cleanupError = cleanup }
@@ -79,8 +83,8 @@ async function createRuntime(options) {
       }
       const r = await http.fetch(wasmUrl, {maxBytes: 180 * 1024}).promise
       if (r.status !== 200) throw Error('Terrain Wasm returned HTTP ' + r.status)
-      const raw = await instantiate(r.data, config, {webAssembly: view.WebAssembly})
-      const Facade = desktop && config.radius > 0 ? TerrainDirectGeometryFacade : TerrainCoreFacade
+      const raw = await instantiate(r.data, coreConfig, {webAssembly: view.WebAssembly})
+      const Facade = desktop && coreConfig.radius > 0 ? TerrainDirectGeometryFacade : TerrainCoreFacade
       try { return new Facade({tasks, core: raw, maximumLodStepMs: Math.min(1, tasks.maximumSliceMs / 2)}) } catch (error) { raw.destroy(); throw error }
     }
   })

@@ -178,6 +178,105 @@ async function unprovenArenaRelease() {
   }
 }
 
+async function v11HeadersNegativeCacheAndIsolatedPools() {
+  const timers = new Map(), terrainReqs = [], imageReqs = [], jobs = []; let serial = 0, closed = false
+  const tasks = new TaskRunner({nowMs: () => 0,
+    setTimer(fn) { const id = ++serial; timers.set(id, fn); return id }, clearTimer(id) { timers.delete(id) },
+    scheduleFrame() { throw Error('No renderer attached') }, cancelFrame() {}}, {maximumSteps: 4})
+  const core = {dimension: 2, maximumControlJobs: 8,
+    recordWorkspaceBytes: bytes => bytes * 2,
+    exchangeQuote: req => ({workspaceBytes: (req.records || []).reduce((s, r) => s + (r.data ? r.data.byteLength * 2 : 0), 0)}),
+    exchange(req) {
+      const d = deferred(), job = {request: req, ...d, cancel() {}}
+      jobs.push(job); return job
+    },
+    destroy() { closed = true; return Promise.resolve() },
+    memoryBudget: () => ({maximumBytes: 0, highWaterBytes: 0, released: closed}),
+    stats: () => ({closed, jobs: jobs.length})}
+  const makeTransport = list => ({fetch(url) {
+    const d = deferred(), item = {url, ...d, aborted: 0}; list.push(item)
+    return {promise: d.promise, supportsPhysicalAbort: true, abort() { ++item.aborted; return true }}
+  }})
+  const pipeline = new FramePipeline({tasks, core, transport: makeTransport(terrainReqs),
+    maximumInputBytes: 64 * 1024, maximumCpuBytes: 128 * 1024,
+    maximumConcurrentRequests: 2, imageryConcurrentRequests: 2, terrainConcurrentRequests: 4})
+  const drain = async () => {
+    await microtasks()
+    for (let i = 0; timers.size; ++i) {
+      assert(i < 1000); const [id, fn] = timers.entries().next().value; timers.delete(id); fn(); await microtasks()
+    }
+  }
+  const terrainSrc = pipeline.createSource('terrain-pool')
+  const imgSrc = pipeline.createSource('imagery-pool', makeTransport(imageReqs))
+  // Fill all 4 terrain pool slots; imagery must remain 100% unblocked!
+  const tHandles = []
+  for (let i = 0; i < 4; ++i) {
+    const h = pipeline.fetchTerrainRecord({source: terrainSrc, key: '2/5/' + i + '/0/0', url: '/p/' + i,
+      kind: 2, level: 5, id: [i, 0, 0], maxBytes: 128}, 10 - i)
+    assert(h && !h.immediate); tHandles.push(h)
+  }
+  assert.strictEqual(pipeline.stats().terrainPhysicalInFlight, 4)
+  assert.strictEqual(pipeline.stats().physicalInFlight, 0, 'Terrain pool inflated shared imagery concurrency')
+  assert.strictEqual(pipeline.fetchTerrainRecord({source: terrainSrc, key: '2/5/9/0/0', url: '/p/9',
+    kind: 2, level: 5, id: [9, 0, 0], maxBytes: 128}), null, 'Terrain pool exceeded terrainConcurrentRequests')
+  const imgReq = pipeline.request({source: imgSrc, key: 'img/0', url: '/img/0', maxBytes: 128})
+  await drain()
+  assert.strictEqual(imageReqs.length, 1, 'Imagery request was starved by active terrain pool')
+  imageReqs[0].resolve({status: 200, headers: {}, data: new Uint8Array(4)}); await drain()
+  const imgLease = await imgReq.promise; imgLease.release({cache: false})
+
+  // Out-of-order settle: #2 with X-Terra-No-Descendants: 1, #1 plain v1 404, #3 HTTP 200, #0 HTTP 200.
+  const body404 = Buffer.from('{"error":{"code":"patch_not_found"}}')
+  terrainReqs[2].resolve({status: 404, headers: {'X-Terra-No-Descendants': '1'}, data: body404})
+  terrainReqs[1].resolve({status: 404, headers: {}, data: body404})
+  terrainReqs[3].resolve({status: 200, headers: {}, data: new Uint8Array(10)})
+  terrainReqs[0].resolve({status: 200, headers: {}, data: new Uint8Array(6)})
+  const settled = await Promise.all(tHandles.map(h => h.promise))
+  assert.strictEqual(settled[2].missing, true); assert.strictEqual(settled[2].descendantTermination, true)
+  assert.strictEqual(settled[1].missing, true); assert.strictEqual(settled[1].descendantTermination, false)
+  assert.strictEqual(settled[3].status, 200); assert.strictEqual(settled[0].status, 200)
+  assert.strictEqual(pipeline.stats().terrainCache.negativeEntries, 2)
+
+  // Negative cache hit must not issue a second HTTP request and preserves descendantTermination.
+  const hit1 = pipeline.fetchTerrainRecord({source: terrainSrc, key: '2/5/2/0/0', url: '/p/2', kind: 2, level: 5, id: [2, 0, 0]})
+  assert(hit1 && hit1.immediate)
+  const hitVal = await hit1.promise
+  assert.strictEqual(hitVal.descendantTermination, true)
+  assert.strictEqual(terrainReqs.length, 4)
+  assert.strictEqual(pipeline.stats().terrainCache.negativeHits, 1)
+
+  // 32-record prefetched batch submission in one exchangeCore call.
+  const batch32 = Array.from({length: 32}, (_, i) => ({source: terrainSrc, key: 'b/' + i, prefetched: true,
+    kind: 2, level: 4, id: [i, 0, 0], status: 1, descendantTermination: i % 2 === 0}))
+  const ex32 = pipeline.exchangeCore({threshold: 1, budget: {maximumDataLevel: 20}}, batch32)
+  await drain()
+  assert.strictEqual(jobs.length, 1); assert.strictEqual(jobs[0].request.records.length, 32)
+  assert.strictEqual(jobs[0].request.records[0].descendantTermination, true)
+  assert.strictEqual(jobs[0].request.records[1].descendantTermination, false)
+  jobs[0].resolve({statuses: new Array(32).fill(0)}); await drain(); await ex32.promise
+
+  // Verify 16,384-entry negative-404 LRU cap and exact 0 on destroy().
+  for (let i = 0; i < 16400; ++i) pipeline.setNegativeTerrain(terrainSrc, 'neg/' + i, (i & 1) === 0)
+  assert.strictEqual(pipeline.stats().terrainCache.negativeEntries, 16384)
+  assert(pipeline.stats().terrainCache.negativeBytes <= 256 * 1024)
+  assert.strictEqual(pipeline.getNegativeTerrain(terrainSrc, 'neg/0'), null, 'Oldest negative entry was not evicted')
+  assert.deepStrictEqual(pipeline.getNegativeTerrain(terrainSrc, 'neg/16399'), {noDescendants: false})
+
+  // Destroy while a terrain fetch is in flight must wait for physical drain and clear negative cache to 0.
+  const inflight = pipeline.fetchTerrainRecord({source: terrainSrc, key: '2/6/0/0/0', url: '/p/inflight',
+    kind: 2, level: 6, id: [0, 0, 0], maxBytes: 128})
+  const inflightObs = observe(inflight.promise)
+  const closing = observe(pipeline.destroy()); await drain()
+  assert(inflightObs.error && inflightObs.error.name === 'AbortError')
+  assert(!closing.settled, 'Destroy resolved before physical terrain fetch settled')
+  assert.strictEqual(terrainReqs[4].aborted, 1)
+  terrainReqs[4].resolve({status: 200, headers: {}, data: new Uint8Array(4)}); await drain()
+  assert(closing.settled && !closing.error)
+  assert.strictEqual(pipeline.stats().terrainCache.negativeEntries, 0)
+  assert.strictEqual(pipeline.stats().terrainPhysicalInFlight, 0)
+  assert.strictEqual(pipeline.stats().cpuBytes, 0)
+}
+
 async function main() {
   const limited = environment(256, {arenaBytes: 256, maximumCpuBytes: 320})
   assert.throws(() => limited.pipeline.exchangeCore({threshold: 1}, limited.rows), error => error.code === 'core_capacity')
@@ -189,6 +288,7 @@ async function main() {
   await jointAdmissionAndPhysicalCancellation(); await nonAbortableInputs(); await missingRecordSemantics(); await unprovenCoreStop()
   await clearanceReceiptReuse()
   await unprovenArenaRelease()
-  console.log('FramePipeline core: joint input/transfer admission, protected record leases, physical cancellation, strict local NoData and failed-stop retention passed')
+  await v11HeadersNegativeCacheAndIsolatedPools()
+  console.log('FramePipeline core: joint input/transfer admission, protected record leases, physical cancellation, strict local NoData, isolated terrain pool, X-Terra-No-Descendants, 16K negative cache and 32-record batch passed')
 }
 main().catch(error => { console.error(error.stack || error); process.exitCode = 1 })

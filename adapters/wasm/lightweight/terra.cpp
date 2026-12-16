@@ -134,9 +134,11 @@ uint32_t terra_get_camera_snapshot(const terra_context* context, terra_camera_sn
 }
 
 uint32_t terra_step(terra_context* context, const terra_budget* input, terra_progress* output) {
-  if (!context || !input || !output || !context->camera_ready || input->reserved || input->coarsening_only > 1U ||
-      input->height_operations > 8U || input->input_changes > 512U || input->priority_updates > 4096U ||
-      input->topology_changes > 128U || input->request_frontier > 256U || input->padding ||
+  if (!context || !input || !output || !context->camera_ready ||
+      (input->flags & ~(TERRA_BUDGET_TERMINAL_CURVATURE_ONLY | TERRA_BUDGET_ALLOW_SPECULATIVE)) ||
+      input->coarsening_only > 1U ||
+      input->height_operations > 32U || input->input_changes > 512U || input->priority_updates > 4096U ||
+      input->topology_changes > 128U || input->request_frontier > 256U || input->maximum_data_level > 40U ||
       input->maximum_imagery_anchor_depth > 27U || !valid_number(input->imagery_anchor_span) || input->imagery_anchor_span < 0.0 ||
       !valid_number(input->threshold) || input->threshold <= 0.0 || input->threshold > std::numeric_limits<float>::max() ||
       !valid_number(input->maximum_milliseconds) || input->maximum_milliseconds < 0.0) return TERRA_INVALID;
@@ -147,6 +149,9 @@ uint32_t terra_step(terra_context* context, const terra_budget* input, terra_pro
   budget.lod.maximum_visible_mesh_bytes = input->mesh_bytes; budget.lod.maximum_split_count = input->maximum_splits;
   budget.lod.coarsening_only = input->coarsening_only != 0U; budget.lod.maximum_elapsed_milliseconds = input->maximum_milliseconds;
   budget.lod.maximum_imagery_anchor_depth = input->maximum_imagery_anchor_depth;
+  budget.lod.maximum_data_level = input->maximum_data_level;
+  budget.lod.terminal_curvature_only = (input->flags & TERRA_BUDGET_TERMINAL_CURVATURE_ONLY) != 0U;
+  budget.lod.allow_speculative_requests = (input->flags & TERRA_BUDGET_ALLOW_SPECULATIVE) != 0U;
   budget.lod.imagery_anchor_span = input->imagery_anchor_span;
   const auto result = context->model.advance(float(input->threshold), context->camera, budget);
   context->latest = result.lod;
@@ -175,7 +180,8 @@ uint32_t terra_get_pending_requests(terra_context* context, uint32_t low, uint32
   for (std::size_t i = 0U; i < result.written; ++i) {
     const auto& r = rows[i]; const auto& p = r.record.patch;
     output[i] = {uint32_t(r.record.kind), uint32_t(p.level), p.id[0], p.id[1], p.id[2], p.priority,
-        (r.input_present ? 1U : 0U) | (r.ready ? 2U : 0U) | (r.failed ? 4U : 0U), status(r.observation)};
+        (r.input_present ? 1U : 0U) | (r.ready ? 2U : 0U) | (r.failed ? 4U : 0U) | (r.record.speculative ? 8U : 0U),
+        status(r.observation)};
   }
   *batch = {uint32_t(result.written), uint32_t(result.work_count), TERRA_BATCH_VALID |
       (result.finished ? uint32_t(TERRA_BATCH_FINISHED) : 0U) | (result.consistent ? uint32_t(TERRA_BATCH_CONSISTENT) : 0U) |
@@ -259,7 +265,7 @@ uint32_t terra_height_end(terra_context* context, uint32_t id) {
 }
 
 uint32_t terra_submit_records(terra_context* context, const terra_record* records, uint32_t count, uint32_t* statuses) {
-  if (!context || count > 2U || (count && (!records || !statuses))) return TERRA_INVALID;
+  if (!context || count > 32U || (count && (!records || !statuses))) return TERRA_INVALID;
   for (uint32_t i = 0U; i < count; ++i) {
     const auto& row = records[i]; const auto kind = static_cast<lod_record_kind>(row.kind);
     const lod_detail_key key{row.level, {{row.i, row.j, row.k}}};

@@ -1,5 +1,7 @@
 #include <terra/service/terrain_service.hpp>
 
+#include "availability_index.hpp"
+
 #include <terra/core/grid.hpp>
 #include <terra/core/metadata.hpp>
 
@@ -211,6 +213,26 @@ http_response problem(int status, const std::string& code,
   return response;
 }
 
+http_response prefix_closed_patch_not_found(bool root) {
+  http_response response;
+  response.status = 404;
+  response.content_type = problem_media_type;
+  const std::string body =
+      std::string("{\"error\":{") +
+      "\"code\":\"patch_not_found\"," +
+      "\"message\":" +
+      json_escape(root ? "root patch was not found"
+                       : "detail patch was not found") +
+      ",\"descendants\":\"none\"}}\n";
+  response.body = bytes(body);
+  set_header(response, "Cache-Control",
+             "public, max-age=31536000, immutable");
+  set_header(response, "X-Terra-No-Descendants", "1");
+  set_header(response, "Content-Length", std::to_string(response.body.size()));
+  set_header(response, "X-Content-Type-Options", "nosniff");
+  return response;
+}
+
 bool read_file(const std::string& path, std::vector<std::uint8_t>& payload,
                std::string& error) {
   std::ifstream input(path.c_str(), std::ios::in | std::ios::binary);
@@ -356,7 +378,8 @@ bool read_metadata(const std::string& path, core::dataset_metadata& metadata,
 
 std::string manifest_json(const terrain_dataset_config& config,
                           const core::dataset_metadata& metadata,
-                          std::size_t root_count) {
+                          std::size_t root_count,
+                          const availability_summary& availability) {
   const bool planar =
       metadata.transform == core::coordinate_transform_kind::planar;
   const std::string base = "/terra/v1/datasets/" + config.dataset_id;
@@ -418,7 +441,12 @@ std::string manifest_json(const terrain_dataset_config& config,
   if (!config.textures.empty()) {
     output << '\n' << "  ";
   }
-  output << "]\n}\n";
+  output << "]";
+  if (availability.prefix_closed) {
+    output << ",\n  \"availability\": "
+           << format_availability_json(availability);
+  }
+  output << "\n}\n";
   return output.str();
 }
 
@@ -435,6 +463,7 @@ class terrain_service::implementation {
   terrain_dataset_config config;
   core::dataset_metadata metadata;
   std::size_t root_count = 0U;
+  availability_summary availability;
   vic::vfs::repository root_repository;
   vic::vfs::repository detail_repository;
   std::vector<texture_asset> texture_assets;
@@ -448,6 +477,9 @@ class terrain_service::implementation {
     const vic::vfs::repository::key_t repository_key(
         key[0], key[1], key[2]);
     if (!repository.has_data(repository_key)) {
+      if (config.prefix_closed) {
+        return prefix_closed_patch_not_found(root);
+      }
       return problem(404, "patch_not_found",
                      root ? "root patch was not found"
                           : "detail patch was not found");
@@ -629,6 +661,11 @@ bool terrain_service::open(const terrain_dataset_config& config,
     error = "unable to open terrain detail repository";
     return false;
   }
+  if (config.prefix_closed) {
+    implementation_->availability = build_availability_index(
+        implementation_->metadata, implementation_->root_repository,
+        implementation_->detail_repository, config.maximum_level);
+  }
   implementation_->config = config;
   implementation_->opened = true;
   error.clear();
@@ -671,7 +708,7 @@ http_response terrain_service::handle(const http_request& request) const {
   if (segments.size() == 5U && segments[4] == "manifest") {
     const std::vector<std::uint8_t> payload = bytes(manifest_json(
         implementation_->config, implementation_->metadata,
-        implementation_->root_count));
+        implementation_->root_count, implementation_->availability));
     const std::string response_etag = etag(payload);
     http_response response;
     response.status = 200;

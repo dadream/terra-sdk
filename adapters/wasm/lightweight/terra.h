@@ -10,11 +10,12 @@
 extern "C" {
 #endif
 
-#define TERRA_BATCH_ABI_VERSION 54U
+#define TERRA_BATCH_ABI_VERSION 55U
 typedef struct terra_context terra_context;
 enum { TERRA_OK = 0U, TERRA_WAITING = 1U, TERRA_CAPACITY = 2U, TERRA_INVALID = 3U, TERRA_BAD_RECORD = 4U };
 enum { TERRA_RECORD_OK = 0U, TERRA_RECORD_NO_DATA = 1U, TERRA_RECORD_FAILED = 2U, TERRA_RECORD_RETRY = 3U };
 enum { TERRA_BATCH_VALID = 1U, TERRA_BATCH_FINISHED = 2U, TERRA_BATCH_CONSISTENT = 4U, TERRA_BATCH_CONVERGED = 8U };
+enum { TERRA_BUDGET_TERMINAL_CURVATURE_ONLY = 1U, TERRA_BUDGET_ALLOW_SPECULATIVE = 2U };
 
 typedef struct terra_config {
   uint32_t struct_size, api_version, dimension, maximum_level;
@@ -34,9 +35,9 @@ typedef struct terra_camera_snapshot { double position[3], projection_view[16], 
 typedef struct terra_budget {
   uint32_t height_operations, input_changes, priority_updates, topology_changes;
   uint32_t request_frontier, maximum_nodes, mesh_bytes, maximum_splits;
-  uint32_t coarsening_only, reserved;
+  uint32_t coarsening_only, flags; /* bit 0: terminal_curvature_only, bit 1: allow_speculative_requests */
   double threshold, maximum_milliseconds;
-  uint32_t maximum_imagery_anchor_depth, padding;
+  uint32_t maximum_imagery_anchor_depth, maximum_data_level; /* maximum_data_level: 0=unset/auto from dataset */
   double imagery_anchor_span;
 } terra_budget;
 
@@ -52,7 +53,7 @@ typedef struct terra_request {
   uint32_t kind, level;
   int32_t i, j, k;
   float priority;
-  uint32_t flags; /* input present=1, ready=2, failed=4 */
+  uint32_t flags; /* input present=1, ready=2, failed=4, speculative=8 */
   uint32_t status;
 } terra_request;
 
@@ -137,7 +138,7 @@ uint32_t terra_get_camera_snapshot(const terra_context* context, terra_camera_sn
 uint32_t terra_step(terra_context* context, const terra_budget* budget, terra_progress* output);
 uint32_t terra_get_pending_requests(terra_context* context, uint32_t revision_low, uint32_t revision_high,
     uint32_t begin, terra_request* output, uint32_t capacity, uint32_t maximum_work, terra_batch* batch);
-/* At most two decodes per call. Invalid rows report independently; an invalid
+/* At most 32 records per call. Invalid rows report independently; an invalid
    batch envelope has no effects. FAILED/RETRY never decode or flatten terrain. */
 uint32_t terra_submit_records(terra_context* context, const terra_record* records, uint32_t count, uint32_t* statuses);
 uint32_t terra_begin_cut(terra_context* context, uint32_t revision_low, uint32_t revision_high, terra_cut_progress* output);

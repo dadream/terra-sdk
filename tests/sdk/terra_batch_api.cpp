@@ -162,8 +162,25 @@ int main(int argc, char** argv) {
   uint32_t row_status = TERRA_OK;
   require(terra_submit_records(ctx, &invalid_root, 1U, &row_status) == TERRA_OK && row_status == TERRA_INVALID,
       "NO_DATA root was accepted");
-  require(terra_submit_records(ctx, &invalid_root, 3U, &row_status) == TERRA_INVALID,
-      "oversized decode batch was accepted before validating its envelope");
+  std::array<terra_record, 32U> max_batch{};
+  std::array<uint32_t, 32U> max_statuses{};
+  max_batch.fill(invalid_root);
+  require(terra_submit_records(ctx, max_batch.data(), 32U, max_statuses.data()) == TERRA_OK &&
+      std::all_of(max_statuses.begin(), max_statuses.end(), [](uint32_t s) { return s == TERRA_INVALID; }),
+      "32-record ABI 55 batch was rejected");
+  require(terra_submit_records(ctx, max_batch.data(), 33U, max_statuses.data()) == TERRA_INVALID,
+      "oversized decode batch (>32) was accepted before validating its envelope");
+  // Verify ABI 55 view-budget flags (terminal curvature + speculative) and maximum_data_level cap.
+  terra_budget abi55_budget = budget;
+  abi55_budget.flags = TERRA_BUDGET_TERMINAL_CURVATURE_ONLY | TERRA_BUDGET_ALLOW_SPECULATIVE;
+  abi55_budget.maximum_data_level = 2U;
+  abi55_budget.maximum_imagery_anchor_depth = 15U;
+  abi55_budget.imagery_anchor_span = 0.001;
+  require(terra_step(ctx, &abi55_budget, &progress) == TERRA_OK, "ABI 55 budget flags rejected");
+  abi55_budget.flags = 4U;
+  require(terra_step(ctx, &abi55_budget, &progress) == TERRA_INVALID, "unknown ABI 55 budget flag accepted");
+  abi55_budget.flags = 0U; abi55_budget.maximum_data_level = 41U;
+  require(terra_step(ctx, &abi55_budget, &progress) == TERRA_INVALID, "out-of-range maximum_data_level accepted");
   // Deliberately excludes pointer addresses and platform-dependent metadata
   // sizes. The entire ordered cut, Float32 geometry and shared UV bytes must
   // match when this identical C++ program runs as Native and Wasm32.

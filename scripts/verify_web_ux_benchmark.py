@@ -428,6 +428,8 @@ def main():
                         help='Explicit opt-in: bounded live validation against http://127.0.0.1:18766')
     parser.add_argument('--no-screenshots', action='store_true',
                         help='Disable diagnostic PNG screenshot capture')
+    parser.add_argument('--no-prefix-closed', action='store_true',
+                        help='Disable v1.1 --prefix-closed availability index on local terra_terrain_service')
     parser.add_argument('--allow-gate-failures', action='store_true',
                         help='Exit 0 if harness and cleanup succeed even when SDK hard gates fail')
     parser.add_argument('--output-dir', type=Path, default=None,
@@ -604,7 +606,8 @@ def main():
         with contextlib.closing(http.client.HTTPConnection('127.0.0.1', terrain_port, timeout=10)) as conn:
             conn.request('GET', route, headers={'Connection': 'close'})
             with conn.getresponse() as resp:
-                return resp.status, resp.getheader('Content-Type'), resp.read(), resp.getheader('X-Terra-Checksum')
+                return (resp.status, resp.getheader('Content-Type'), resp.read(),
+                        resp.getheader('X-Terra-Checksum'), resp.getheader('X-Terra-No-Descendants'))
 
     class ProxyHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -612,7 +615,7 @@ def main():
         def log_message(self, *args):
             pass
 
-        def send_payload(self, code, mime, body, checksum=None, cache_control='no-store'):
+        def send_payload(self, code, mime, body, checksum=None, no_descendants=None, cache_control='no-store'):
             self.send_response(code)
             self.send_header('Content-Type', mime or 'application/octet-stream')
             self.send_header('Content-Length', str(len(body)))
@@ -620,6 +623,8 @@ def main():
             self.send_header('Connection', 'close')
             if checksum:
                 self.send_header('X-Terra-Checksum', checksum)
+            if no_descendants:
+                self.send_header('X-Terra-No-Descendants', no_descendants)
             self.end_headers()
             try:
                 self.wfile.write(body)
@@ -647,7 +652,7 @@ def main():
                     with stats_lock:
                         active_proxy_stats['terrainAborted'] += 1
                     return
-                code, mime, body, checksum = query_terrain_backend(route)
+                code, mime, body, checksum, no_descendants = query_terrain_backend(route)
                 elapsed_ms = (time.monotonic() - t0) * 1000.0
                 known = known_records.get(key)
                 with stats_lock:
@@ -662,7 +667,7 @@ def main():
                         active_proxy_stats['fixtureKnownMatches'] += 1
                     elif known is None and code == 404:
                         active_proxy_stats['fixtureOutsideCapture404'] += 1
-                self.send_payload(code, mime, body, checksum=checksum, cache_control='public, max-age=3600')
+                self.send_payload(code, mime, body, checksum=checksum, no_descendants=no_descendants, cache_control='public, max-age=3600')
                 return
 
             m_img = re.fullmatch(r'/terra/v1/imagery/(blue-marble|tianditu/img-c)/(\d+)/(\d+)/(\d+)\.(?:jpg|png)', route)
@@ -712,6 +717,7 @@ def main():
         'networkConfig': net_cfg,
         'fixtureId': fixture_id,
         'fixtureTerrain200Records': count_200,
+        'prefixClosed': not args.no_prefix_closed,
         'site': str(site),
         'browser': args.browser,
         'headed': headed,
@@ -740,16 +746,19 @@ def main():
 
         terrain_log = out_dir / 'globe-terrain-service.log'
         log_fp = stack.enter_context(terrain_log.open('w'))
+        terrain_cmd = [
+            str(native_bin / 'terra_terrain_service'),
+            '--dataset-id', 'globe',
+            '--terrain', str(globe_base),
+            '--bind', '127.0.0.1',
+            '--port', str(terrain_port),
+            '--min-level', '0',
+            '--max-level', '30',
+        ]
+        if not args.no_prefix_closed:
+            terrain_cmd.append('--prefix-closed')
         terrain_proc = subprocess.Popen(
-            [
-                str(native_bin / 'terra_terrain_service'),
-                '--dataset-id', 'globe',
-                '--terrain', str(globe_base),
-                '--bind', '127.0.0.1',
-                '--port', str(terrain_port),
-                '--min-level', '0',
-                '--max-level', '30',
-            ],
+            terrain_cmd,
             stdout=log_fp,
             stderr=log_fp,
         )
@@ -762,6 +771,13 @@ def main():
             time.sleep(0.05)
         else:
             raise RuntimeError('terra_terrain_service startup timeout')
+
+        if not args.no_prefix_closed:
+            m_code, _, m_body, _, _ = query_terrain_backend('/terra/v1/datasets/globe/manifest')
+            if m_code == 200:
+                backend_manifest = json.loads(m_body.decode('utf-8'))
+                if 'availability' in backend_manifest:
+                    manifest['availability'] = backend_manifest['availability']
 
         server = stack.enter_context(FixtureServer(('127.0.0.1', 0), ProxyHandler))
         thread = threading.Thread(target=server.serve_forever, daemon=True)

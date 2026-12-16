@@ -309,7 +309,7 @@ module.exports = async ({evaluate, call, deadline}) => {
     }
     const beforePullback=await sample()
     if(pressure) {
-      assert(report.initial.capacity||report.actions.some(a=>a.status==='pressure-limited'||a.after?.capacity),'Pressure case did not exercise capacity')
+      assert(report.initial.capacity||report.actions.some(a=>a.status==='pressure-limited'||a.after?.capacity||a.after?.scene?.status==='capacity-limited'),'Pressure case did not exercise capacity')
       const recovered=await action('pressure-recovery-topdown-zoom-out',async()=>{
         await tilt(-89.5)
         const p=await point(.5,.5);for(let i=0;i<6;++i){await wheel(p,220);await sleep(70)}

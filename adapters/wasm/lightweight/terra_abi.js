@@ -5,7 +5,7 @@
 const {createTerraImports} = require('../terra_imports')
 const {REQUEST_BYTES, readRequestRow} = require('./request_pages')
 const {DRAW_BYTES, DRAW_PAGE_ROWS, readDrawRow} = require('./draw_pages')
-const VERSION = 54
+const VERSION = 55, MAXIMUM_RECORD_BATCH = 32
 const MINIMUM_MEMORY_BYTES = 16 * 1024 * 1024, MAXIMUM_MEMORY_BYTES = 256 * 1024 * 1024
 const SIZES = [88, 72, 176, 72, 64, REQUEST_BYTES, 36, 16, 24, DRAW_BYTES, 24, 8, 24, 40, 24, 128, 80]
 const STATUS = Object.freeze({ok: 0, waiting: 1, capacity: 2, invalid: 3, badRecord: 4})
@@ -115,11 +115,12 @@ class TerrainBatchCore {
   step(threshold, budget = {}) {
     const p = this.workspace(), out = p + 128
     const value = (key, fallback) => budget[key] === undefined ? fallback : budget[key]
+    const budgetFlags = (budget.terminalCurvatureOnly ? 1 : 0) | (budget.allowSpeculativeRequests ? 2 : 0)
     this.u32(p, [value('heightOperations', 2), value('inputChanges', 32), value('priorityUpdates', 256),
       value('topologyChanges', 32), value('requestFrontier', 32), value('maximumNodes', 0),
-      value('meshBytes', 0), value('maximumSplits', 0), budget.coarseningOnly ? 1 : 0, 0])
+      value('meshBytes', 0), value('maximumSplits', 0), budget.coarseningOnly ? 1 : 0, budgetFlags])
     this.f64(p + 40, [threshold, value('maximumMilliseconds', 0)])
-    this.u32(p + 56, [value('maximumImageryAnchorDepth', 0), 0])
+    this.u32(p + 56, [value('maximumImageryAnchorDepth', 0), value('maximumDataLevel', 0)])
     this.f64(p + 64, [value('imageryAnchorSpan', 0)])
     this.ok('terra_step', p, out)
     const flags = this.get32(out + 8)
@@ -147,19 +148,32 @@ class TerrainBatchCore {
     return {...batch, requests}
   }
   submitRecords(records) {
-    requireValue(Array.isArray(records) && records.length <= 2, 'At most two records per decode batch')
-    const p = this.workspace(); let payload = p + 16384
-    records.forEach((row, i) => {
+    requireValue(Array.isArray(records) && records.length <= MAXIMUM_RECORD_BATCH, 'At most 32 records per decode batch')
+    const p = this.workspace(), limit = this.scratchBytes - 16384
+    const rows = records.map(row => {
+      requireValue(row && Array.isArray(row.id) && row.id.length === 3, 'Invalid terrain record key')
       const bytes = row.data ? (row.data instanceof Uint8Array ? row.data : new Uint8Array(row.data)) : null
-      requireValue(!bytes || payload + bytes.byteLength <= p + this.scratchBytes, 'Encoded record batch exceeds transfer credit')
-      const at = p + i * SIZES[6]
-      requireValue(Array.isArray(row.id) && row.id.length === 3, 'Invalid terrain record key')
-      this.u32(at, [row.kind, row.level, ...row.id, option(row, 'status', 0), row.descendantTermination ? 1 : 0,
-        bytes ? bytes.byteLength : 0, bytes ? payload : 0])
-      if (bytes) { new Uint8Array(this.memory.buffer, payload, bytes.byteLength).set(bytes); payload += bytes.byteLength }
+      requireValue(!bytes || bytes.byteLength <= limit, 'Encoded record batch exceeds transfer credit')
+      return {row, bytes}
     })
-    this.ok('terra_submit_records', p, records.length, p + 128)
-    return Array.from(new Uint32Array(this.memory.buffer, p + 128, records.length))
+    if (!rows.length) return []
+    const statuses = []
+    for (let start = 0; start < rows.length;) {
+      let count = 0, payload = p + 16384
+      while (start + count < rows.length && count < MAXIMUM_RECORD_BATCH) {
+        const {row, bytes} = rows[start + count], len = bytes ? bytes.byteLength : 0
+        if (count && payload + len > p + this.scratchBytes) break
+        this.u32(p + count * SIZES[6], [row.kind, row.level, ...row.id, option(row, 'status', 0),
+          row.descendantTermination || row.flags & 1 ? 1 : 0, len, len ? payload : 0])
+        if (len) { new Uint8Array(this.memory.buffer, payload, len).set(bytes); payload += len }
+        ++count
+      }
+      this.ok('terra_submit_records', p, count, p + 2048)
+      const out = new Uint32Array(this.memory.buffer, p + 2048, count)
+      for (let i = 0; i < count; ++i) statuses.push(out[i])
+      start += count
+    }
+    return statuses
   }
   heightWork(query, records) {
     const p = this.workspace(), out = p + 64, rows = p + 192
@@ -300,4 +314,4 @@ async function instantiate(bytes, config, {webAssembly = WebAssembly} = {}) {
   } catch (error) { imports.bindMemory(null); imports.env.memory = null; throw error }
 }
 
-module.exports = {TerrainBatchCore, instantiate, memoryConfiguration, VERSION, STATUS}
+module.exports = {TerrainBatchCore, instantiate, memoryConfiguration, VERSION, STATUS, MAXIMUM_RECORD_BATCH}

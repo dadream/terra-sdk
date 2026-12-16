@@ -30,6 +30,7 @@ struct options {
   int minimum_level = 0;
   int maximum_level = 30;
   int maximum_requests = 0;
+  bool prefix_closed = false;
   terra::service::texture_descriptor texture;
   bool has_texture = false;
 };
@@ -89,6 +90,7 @@ void print_usage(const char* program) {
       << "  --min-level LEVEL          Dataset minimum level\n"
       << "  --max-level LEVEL          Dataset maximum level\n"
       << "  --max-requests COUNT       Exit after COUNT requests; 0 is unlimited\n"
+      << "  --prefix-closed            Enable v1.1 availability index & 404 descendant hints\n"
       << "  --texture-id ID            Optional texture descriptor ID\n"
       << "  --texture-kind KIND        Optional texture descriptor kind\n"
       << "  --texture-manifest URL     Optional imagery manifest URL\n"
@@ -147,6 +149,8 @@ bool parse_options(int argc, char** argv, options& result) {
                      result.maximum_requests)) {
         return false;
       }
+    } else if (argument == "--prefix-closed") {
+      result.prefix_closed = true;
     } else if (argument == "--texture-id") {
       if (!take_value(argc, argv, index, result.texture.id)) {
         return false;
@@ -328,6 +332,7 @@ int main(int argc, char** argv) {
   config.terrain_base_path = parsed.terrain_base_path;
   config.minimum_level = parsed.minimum_level;
   config.maximum_level = parsed.maximum_level;
+  config.prefix_closed = parsed.prefix_closed;
   if (parsed.has_texture) {
     config.textures.push_back(parsed.texture);
   }

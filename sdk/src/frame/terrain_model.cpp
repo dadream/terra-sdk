@@ -27,10 +27,12 @@ struct terrain_model::implementation {
   // Failure state is admitted only for observed requests, so arbitrary input
   // cannot grow a detached error/retry table beyond the node capacity.
   std::set<node_key> observed;
+  std::size_t effective_maximum_data_level = 40U;
   bool valid = false;
 
   explicit implementation(const terrain_model_config& value)
-      : config(value), storage(value.dimension, value.height_scale, value.storage, value.radius, value.bounds) {
+      : config(value), storage(value.dimension, value.height_scale, value.storage, value.radius, value.bounds),
+        effective_maximum_data_level(value.maximum_data_level) {
     if (!storage.configured() || !std::isfinite(value.radius) || value.radius < 0.0 ||
         !value.maximum_level || value.maximum_level > 40U) return;
     if (value.radius == 0.0) {
@@ -43,6 +45,7 @@ struct terrain_model::implementation {
       observed.emplace(0U, core::planar_root().id()); valid = true; return;
     }
     lod.configure(value.radius, value.dimension, value.maximum_level, value.storage.maximum_nodes);
+    if (value.maximum_data_level < 40U) lod.set_data_level_count(value.maximum_data_level + 1U);
     for (const auto& root : core::cylindrical_roots()) observed.emplace(0U, root.id());
     valid = true;
   }
@@ -72,8 +75,22 @@ struct terrain_model::implementation {
   void changed(const terrain_storage_change& change) {
     if (!change.key.level) update_record(lod_record_kind::root, change.key);
     update_record(lod_record_kind::detail, change.key);
-    if (config.radius) for (std::uint32_t f = 0U; f < 2U; ++f)
-      if (!lod.set_height_range(change.ranges[f], (change.fragment_mask & (1U << f)) != 0U)) valid = false;
+    if (config.radius) {
+      terrain_height_view height;
+      if (change.fragment_mask && storage.read_height(change.key, height)) {
+        std::uint32_t data_level = 0U;
+        for (std::uint32_t f = 0U; f < 2U; ++f) {
+          if (change.fragment_mask & (1U << f)) data_level = std::max(data_level, height.data_levels[f]);
+        }
+        const bool terminal = (change.key.level > data_level && storage.has_input(lod_record_kind::detail, change.key)) ||
+            (effective_maximum_data_level < 40U && change.key.level >= effective_maximum_data_level);
+        if (!lod.set_node_data_level(change.key, data_level, terminal, true)) valid = false;
+      } else {
+        if (!lod.set_node_data_level(change.key, 0U, false, false)) valid = false;
+      }
+      for (std::uint32_t f = 0U; f < 2U; ++f)
+        if (!lod.set_height_range(change.ranges[f], (change.fragment_mask & (1U << f)) != 0U)) valid = false;
+    }
     // Only wake an actual waiting job. An eviction must not automatically
     // resurrect a parent's children after the host removed their demand.
     if (waiting.erase(work(lod_record_kind::detail, change.key))) enqueue(lod_record_kind::detail, change.key);
@@ -90,6 +107,9 @@ terrain_progress terrain_model::advance(float threshold, const camera_snapshot& 
   auto& state = *implementation_;
   terrain_progress progress;
   if (!state.valid) return progress;
+  state.effective_maximum_data_level = budget.lod.maximum_data_level
+      ? std::min(state.config.maximum_data_level, budget.lod.maximum_data_level)
+      : state.config.maximum_data_level;
   // Complete each bounded input edit before advancing topology. Otherwise a
   // half-applied four-child refinement could appear as a coherent new cut.
   if (!state.config.radius && state.pending_changes()) state.planar_cut = nullptr;
@@ -185,7 +205,7 @@ lod_record_batch terrain_model::read_requests(std::uint64_t revision, terrain_re
       if (row.observation == terrain_storage_status::ok) {
         state.observed.emplace(key.level, key.id);
         auto input = state.storage.input_state(request.kind, key);
-        if (request.kind == lod_record_kind::detail && key.level >= state.config.maximum_data_level &&
+        if (request.kind == lod_record_kind::detail && key.level >= state.effective_maximum_data_level &&
             input == terrain_input_state::missing) {
           row.observation = state.storage.confirm_no_data(key, true);
           input = state.storage.input_state(request.kind, key);

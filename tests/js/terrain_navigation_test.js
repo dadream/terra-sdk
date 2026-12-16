@@ -46,8 +46,7 @@ async function main(interruptLoading) {
       const exchange = pipeline.exchangeCore.bind(pipeline)
       pipeline.exchangeCore = (request, rows, priority) => {
         const handle = exchange(request, rows, priority)
-        if (interruptedAt !== undefined || !navigation.root || !rows.length ||
-            request.budget.topologyChanges !== 0 || request.budget.priorityUpdates !== 0) return handle
+        if (interruptedAt !== undefined || !navigation.root || !rows.length) return handle
         return {...handle, promise: handle.promise.then(result => {
           interruptedAt = published.length
           navigation.setView(camera, threshold, budget)
@@ -68,8 +67,15 @@ async function main(interruptLoading) {
       assert.strictEqual(data.network.requests, 0)
       return
     }
-    assert.deepStrictEqual(published.slice(1).map(row => [row.count, row.hash]),
-      reference.cuts.map(row => [row.closedSurfaceCount, row.membershipSha256]))
+    const detailPublished = published.slice(1)
+    assert(detailPublished.length >= reference.cuts.length, 'Expected progressive detail cuts')
+    assert(navigation.metrics.checkpointsPublished >= 1, 'Streaming navigation did not emit incremental checkpoints')
+    for (const ref of reference.cuts) {
+      assert(detailPublished.some(row => row.count === ref.closedSurfaceCount && row.hash === ref.membershipSha256),
+        'Missing converged cut matching reference ' + ref.threshold)
+    }
+    const finalCut = detailPublished[detailPublished.length - 1], expectedFinal = reference.cuts[reference.cuts.length - 1]
+    assert.deepStrictEqual([finalCut.count, finalCut.hash], [expectedFinal.closedSurfaceCount, expectedFinal.membershipSha256])
     const baseline = navigation.metrics.exchanges
     await new Promise(resolve => setImmediate(resolve))
     assert.strictEqual(navigation.metrics.exchanges, baseline, 'Idle scene is still advancing')
@@ -248,5 +254,86 @@ async function verifyCapacityLiveness() {
   } finally { await nav.destroy() }
 }
 
+async function verifyOutOfOrderStreamingAndCheckpoints() {
+  const onChange = () => () => {}
+  const deferreds = new Map(), submitted = [], captures = []
+  let revision = 1, fetched = 0, released = 0, cancelledFetches = 0
+  const missing404 = new Map()
+  const makeDef = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b }); return {promise, resolve, reject} }
+  const pipeline = {
+    terrainConcurrentRequests: 4, maximumConcurrentRequests: 4,
+    core: {onCaptureRelease: onChange},
+    onSurfaceChange: onChange,
+    fetchTerrainRecord(row) {
+      if (missing404.has(row.key)) {
+        return {immediate: true, cancel() {}, promise: Promise.resolve({row, status: 404, missing: true,
+          descendantTermination: missing404.get(row.key), release() {}})}
+      }
+      ++fetched
+      const d = makeDef()
+      deferreds.set(row.key, {row, ...d})
+      return {immediate: false, promise: d.promise, cancel() { ++cancelledFetches; d.reject(Object.assign(Error('aborted'), {name: 'AbortError'})) }}
+    },
+    exchangeCore(request, rows = []) {
+      const promise = (async () => {
+        if (request.capture) {
+          const cap = {revision, draws: [{slot: 0, level: 1, id: [0, 0, 0], fragment: 0}],
+            retain() { return cap }, release() { ++released }}
+          return {state: {valid: true, snapshotReady: true, revision, feasibleThreshold: request.threshold,
+            workPending: false, capacityPending: false, topologyChanges: 0}, capture: cap, stats: {captures: 1}}
+        }
+        if (rows.length) {
+          submitted.push(rows.map(r => [r.key, r.status, !!r.descendantTermination]))
+          ++revision
+          const pending = deferreds.size > 0
+          return {
+            state: {valid: true, snapshotReady: true, revision, feasibleThreshold: request.threshold,
+              workPending: false, capacityPending: false, topologyChanges: 18, pendingHeights: 0, pendingInputs: pending ? 1 : 0},
+            statuses: new Array(rows.length).fill(0), requests: [], requestsFinished: true,
+            requestBatch: {converged: !pending}, stats: {captures: 0}
+          }
+        }
+        const initialReqs = revision === 1 ? [0, 1, 2, 3].map(i => ({kind: 2, level: 3, id: [i, 0, 0],
+          priority: 10 - i, status: 0, inputPresent: false, ready: false, failed: false})) : []
+        const done = revision > 1 && deferreds.size === 0
+        return {
+          state: {valid: true, snapshotReady: true, revision, feasibleThreshold: request.threshold,
+            workPending: false, capacityPending: false, topologyChanges: 0, pendingHeights: 0, pendingInputs: done ? 0 : 1},
+          statuses: [], requests: initialReqs, requestsFinished: true,
+          requestBatch: {converged: done}, stats: {captures: 0}
+        }
+      })()
+      return {promise, cancel() {}, advance() {}}
+    }
+  }
+  const nav = new TerrainNavigation({pipeline, source: {id: 1}, recordUrl: r => '/' + r.key,
+    publish: async (cap, isRoot) => { captures.push({isRoot, rev: cap.revision}) }})
+  nav.root = {release() {}}
+  try {
+    nav.setView({longitude: 0, latitude: 0, range: 10000, yaw: 0, tilt: 0, model: 0, verticalFov: .6, width: 800, height: 600}, .001)
+    // Wait until all 4 fetches are launched in parallel.
+    for (let i = 0; i < 40 && deferreds.size < 4; ++i) await new Promise(r => setImmediate(r))
+    assert.strictEqual(deferreds.size, 4, 'TerrainFetchPool did not fill all 4 slots')
+    // Settle keys 2 and 3 OUT OF ORDER while slow keys 0 and 1 remain in flight!
+    const k2 = '2/3/2/0/0', k3 = '2/3/3/0/0', k0 = '2/3/0/0/0', k1 = '2/3/1/0/0'
+    const d2 = deferreds.get(k2), d3 = deferreds.get(k3)
+    deferreds.delete(k2); deferreds.delete(k3)
+    d2.resolve({row: d2.row, status: 200, data: new Uint8Array(4), missing: false, descendantTermination: false, release() {}})
+    d3.resolve({row: d3.row, status: 404, missing: true, descendantTermination: true, release() {}})
+    for (let i = 0; i < 40 && captures.length < 1; ++i) await new Promise(r => setImmediate(r))
+    assert(submitted.length >= 1, 'Out-of-order arrivals did not submit while slow keys 0/1 were still in flight')
+    assert.deepStrictEqual(submitted[0], [[k2, 0, false], [k3, 1, true]])
+    assert(captures.length >= 1, 'Streaming checkpoint did not publish before network completion')
+    assert(nav.metrics.checkpointsPublished >= 1)
+    // Finish remaining slow keys 0 & 1 and converge.
+    const d0 = deferreds.get(k0), d1 = deferreds.get(k1)
+    deferreds.delete(k0); deferreds.delete(k1)
+    d0.resolve({row: d0.row, status: 200, data: new Uint8Array(4), missing: false, descendantTermination: false, release() {}})
+    d1.resolve({row: d1.row, status: 200, data: new Uint8Array(4), missing: false, descendantTermination: false, release() {}})
+    assert.strictEqual(await nav.whenIdle(), 'settled')
+    assert.strictEqual(fetched, 4)
+  } finally { await nav.destroy() }
+}
+
 const deadline=setTimeout(()=>{throw Error('Navigation did not drain')},170000)
-verifyCapacityLiveness().then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit).then(() => main(false)).then(() => main(true)).then(() => console.log('terrain_navigation verified')).catch(error => { console.error(error); process.exitCode = 1 }).finally(()=>clearTimeout(deadline))
+verifyCapacityLiveness().then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit).then(verifyOutOfOrderStreamingAndCheckpoints).then(() => main(false)).then(() => main(true)).then(() => console.log('terrain_navigation verified')).catch(error => { console.error(error); process.exitCode = 1 }).finally(()=>clearTimeout(deadline))

@@ -27,16 +27,16 @@ async function exercise(facade, tasks, worker) {
   const directory = path.resolve(__dirname, '../../testdata/miniprogram/navigation_terrain')
   const catalogue = JSON.parse(fs.readFileSync(path.join(directory, 'terrain-records.json')))
   const binary = fs.readFileSync(path.join(directory, 'terrain-records.bin')), frozen = Buffer.from(binary)
-  for (let first = 0; first < roots.length; first += 2) {
-    const records = roots.slice(first, first + 2).map(row => {
-      const input = catalogue.records.find(item => item.key.join('/') === [row.kind, ...row.id].join('/'))
-      assert(input && input.status === 200)
-      return {...row, data: new DataView(binary.buffer, binary.byteOffset + input.offset, input.bytes)}
-    })
-    const request = {...base, records}, quote = facade.exchangeQuote(request)
-    assert.strictEqual(quote.workspaceBytes, worker ? records.reduce((sum, row) => sum + row.data.byteLength * 2, 0) : 0)
-    assert.deepStrictEqual((await facade.exchange(request).promise).statuses, [0, 0])
-  }
+  // Submit all 8 root records in one Worker Protocol 9 batched exchange.
+  const allRootRecords = roots.map(row => {
+    const input = catalogue.records.find(item => item.key.join('/') === [row.kind, ...row.id].join('/'))
+    assert(input && input.status === 200)
+    return {...row, data: new DataView(binary.buffer, binary.byteOffset + input.offset, input.bytes)}
+  })
+  const batchRequest = {...base, budget: {...base.budget, maximumDataLevel: 2, terminalCurvatureOnly: true}, records: allRootRecords}
+  const batchQuote = facade.exchangeQuote(batchRequest)
+  assert.strictEqual(batchQuote.workspaceBytes, worker ? allRootRecords.reduce((sum, row) => sum + row.data.byteLength * 2, 0) : 0)
+  assert.deepStrictEqual((await facade.exchange(batchRequest).promise).statuses, new Array(8).fill(0))
   assert.deepStrictEqual(binary, frozen, 'Worker detached or modified borrowed input bytes')
   assert.deepStrictEqual(Array.from(initial.requests).filter(row => row.kind === 1), roots)
   let capture
@@ -149,6 +149,8 @@ async function main() {
     worker = new Worker(__filename, {workerData: {wasmPath}})
     remote = new TerrainCoreWorkerFacade({worker, tasks: hostTasks, packedCaptures: true, ...limits})
     await remote.ready
+    assert.strictEqual(remote.protocol, 9)
+    assert.strictEqual(remote.maximumRecordBatch, 32)
     const [a, b] = await Promise.all([exercise(direct, directTasks, false), exercise(remote, hostTasks, true)])
     assert.deepStrictEqual(b.draws, a.draws)
     assert.deepStrictEqual(b.geometry, a.geometry)

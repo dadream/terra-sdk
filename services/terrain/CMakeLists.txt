@@ -14,6 +14,8 @@ if(TERRA_SDK_ENABLE_TERRAIN_SERVICE)
         "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
     add_library(terra_terrain_service_core STATIC
+        src/availability_index.cpp
+        src/availability_index.hpp
         src/terrain_service.cpp
         include/terra/service/terrain_service.hpp)
     target_link_libraries(terra_terrain_service_core
@@ -53,6 +55,21 @@ if(TERRA_SDK_ENABLE_TERRAIN_SERVICE)
             COMMAND terra_terrain_service_contract
                 "${TERRA_SDK_SOURCE_ROOT}/testdata/datasets/ps_1k/reference/terrain"
                 "${TERRA_SDK_SOURCE_ROOT}/testdata/datasets/ps_1k/source/ps_texture_1k.png")
+
+        add_executable(terra_terrain_availability_index_test
+            tests/availability_index_test.cpp)
+        target_link_libraries(terra_terrain_availability_index_test
+            PRIVATE
+                terra_sdk_project_options
+                terra_terrain_service_core
+                vic_core_vfs)
+        target_include_directories(terra_terrain_availability_index_test
+            PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        add_test(
+            NAME terra_terrain_availability_index_test
+            COMMAND terra_terrain_availability_index_test
+                "${TERRA_SDK_SOURCE_ROOT}/testdata/datasets/ps_1k/reference/terrain")
     endif()
 
     message(STATUS

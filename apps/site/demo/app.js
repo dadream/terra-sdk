@@ -766,6 +766,12 @@
         latitudeDegrees: 39.9042
       }
       options.atmosphere = environmentOptions()
+      const maxLevelParam = parameters.get('terrainDataMaxLevel')
+      if (maxLevelParam !== null && /^\d+$/.test(maxLevelParam)) {
+        options.terrainDataMaxLevel = Number(maxLevelParam)
+      } else if (window.location.port === '18766' || publicHttp) {
+        options.terrainDataMaxLevel = 20
+      }
     }
     state.viewer = await sdk.viewer.TerraViewer.create(options)
     wirePointerInteraction()

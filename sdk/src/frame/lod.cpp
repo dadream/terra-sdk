@@ -270,8 +270,14 @@ struct mesh_cut_cost {
   }
 };
 
+struct node_dem_state {
+  std::uint32_t data_level = 0U;
+  bool terminal = false;
+};
+
 struct selection_context {
   core::coordinate_transform transform;
+  double radius = 0.0;
   std::uint32_t patch_dimension;
   const camera_snapshot& camera;
   std::size_t maximum_level;
@@ -282,13 +288,17 @@ struct selection_context {
   double imagery_span = 0.0;
   float terrain_threshold = 0.0F;
   std::size_t maximum_imagery_anchor_depth = 0U;
+  std::size_t effective_maximum_data_level = 40U;
+  bool terminal_curvature_only = false;
+  const std::map<std::pair<std::size_t, core::grid_point>, node_dem_state>* node_dem_states = nullptr;
 
-  selection_context(double radius, std::uint32_t patch_dimension_value,
+  selection_context(double radius_value, std::uint32_t patch_dimension_value,
                     const camera_snapshot& camera_value,
                     std::size_t maximum_level_value,
                     std::size_t maximum_node_count_value,
                     const std::vector<lod_detail_key>& unavailable)
-      : transform(core::coordinate_transform::cylindrical(radius)),
+      : transform(core::coordinate_transform::cylindrical(radius_value)),
+        radius(radius_value),
         patch_dimension(patch_dimension_value),
         camera(camera_value),
         maximum_level(maximum_level_value),
@@ -311,6 +321,33 @@ lod_patch priority(std::size_t level, const node& value,
       result.fragment_mask |= std::uint8_t(1U) << fragment;
     }
   }
+  bool has_node_dem = false;
+  std::size_t node_data_level = level;
+  if (context.node_dem_states) {
+    const auto found = context.node_dem_states->find({level, value.diamond.id()});
+    if (found != context.node_dem_states->end()) {
+      has_node_dem = true;
+      node_data_level = found->second.data_level;
+    }
+  }
+  const bool post_dem = (has_node_dem && level > node_data_level) ||
+                        (context.effective_maximum_data_level < 40U &&
+                         level >= context.effective_maximum_data_level + 1U);
+  double imagery_span_scale = 0.0;
+  if (context.imagery_span > 0.0) {
+    if ((level & 1U) != 0U) {
+      if (level / 2U < context.maximum_imagery_anchor_depth) imagery_span_scale = 1.0;
+    } else if (!post_dem && !context.terminal_curvature_only) {
+      if (level / 2U < context.maximum_imagery_anchor_depth) imagery_span_scale = 1.0;
+    } else if (level / 2U + 6U <= context.maximum_imagery_anchor_depth) {
+      // Shallow even leaves (e.g. L <= 18 on Tianditu maxDepth=15) split only
+      // when dyadic subtiles cannot meet target error; keep L <= 16 at 4x span
+      // (k <= 3) so grazing horizon quadrants stay within tile budget, L=18 at
+      // 32x span (k <= 6), and L >= 20 never splits for imagery.
+      imagery_span_scale = level <= 16U ? 4.0 : 32.0;
+    }
+  }
+  const bool allow_imagery_split = imagery_span_scale > 0.0;
   for (std::size_t f = 0U; f < 2U; ++f) {
     if (f && value.has_fragment[0] && value.fragment_minimum[0] == value.fragment_minimum[1] &&
         value.fragment_maximum[0] == value.fragment_maximum[1]) continue;
@@ -320,11 +357,13 @@ lod_patch priority(std::size_t level, const node& value,
     const auto& bounds = value.bounds[f];
     const double distance = distance_to(bounds, context.camera.position);
     if (distance == 0.0) {
-      result.priority = std::max(result.priority, static_cast<float>(std::uint32_t(1) << 30U));
+      if (!(post_dem && context.terminal_curvature_only && !allow_imagery_split)) {
+        result.priority = std::max(result.priority, static_cast<float>(std::uint32_t(1) << 30U));
+      }
       continue;
     }
     const vector3 direction = normalized(subtract(bounds.center, context.camera.position));
-    if (context.imagery_span > 0.0 && level / 2U < context.maximum_imagery_anchor_depth) {
+    if (allow_imagery_split) {
       double extent = 0.0;
       for (std::size_t axis = 0U; axis < 3U; ++axis) {
         const double alignment = dot(direction, bounds.axes[axis]);
@@ -333,11 +372,20 @@ lod_patch priority(std::size_t level, const node& value,
       // Only visible, spatially oversized fragments compete for a split.
       // The ordinary dependency and complete-cut budgets still admit it.
       result.priority = std::max(result.priority, static_cast<float>(
-          context.terrain_threshold * extent / (distance * context.imagery_span)));
+          context.terrain_threshold * extent / (distance * imagery_span_scale * context.imagery_span)));
     }
-    result.priority = std::max(result.priority, static_cast<float>(
-        std::sqrt(projected_area(bounds, direction)) /
-        (static_cast<double>(context.patch_dimension) * distance)));
+    if (post_dem && context.terminal_curvature_only) {
+      // Spherical chord sagitta error for zero-residual patches past DEM + 1:
+      // e_curve = (edge / N)^2 / (8 * R), projected by 1 / distance.
+      const double edge = std::max(2.0 * bounds.half_side[0U], 2.0 * bounds.half_side[1U]);
+      const double step = edge / static_cast<double>(context.patch_dimension);
+      const double sagitta = (step * step) / (8.0 * context.radius);
+      result.priority = std::max(result.priority, static_cast<float>(sagitta / distance));
+    } else {
+      result.priority = std::max(result.priority, static_cast<float>(
+          std::sqrt(projected_area(bounds, direction)) /
+          (static_cast<double>(context.patch_dimension) * distance)));
+    }
   }
   return result;
 }
@@ -710,6 +758,12 @@ struct cylindrical_lod_controller::implementation {
   float evaluated_threshold = 0.0F;
   double evaluated_imagery_span = 0.0;
   std::size_t evaluated_imagery_depth = 0U;
+  std::size_t data_level_count = 0U;
+  std::size_t evaluated_maximum_data_level = 40U;
+  bool evaluated_terminal_curvature_only = false;
+  bool evaluated_allow_speculative = false;
+  bool evaluated_has_data_cap = false;
+  std::map<resource_key, node_dem_state> node_dem_states;
   bool view_initialized = false;
   bool scanning_priorities = false;
   std::size_t scan_level = 0U;
@@ -736,6 +790,9 @@ struct cylindrical_lod_controller::implementation {
     float inherited_priority = 0.0F;
     std::array<dependency_frame, 41U> path;
     std::size_t depth = 0U;
+    std::array<lod_record_request, 16U> speculative;
+    std::size_t speculative_total = 0U;
+    std::size_t speculative_emitted = 0U;
     bool consistent = true, converged = true, finished = false;
   } requests;
 
@@ -784,6 +841,12 @@ struct cylindrical_lod_controller::implementation {
     resource_revision = 0U;
     height_revision = 0U;
     view_initialized = false;
+    data_level_count = 0U;
+    evaluated_maximum_data_level = 40U;
+    evaluated_terminal_curvature_only = false;
+    evaluated_allow_speculative = false;
+    evaluated_has_data_cap = false;
+    node_dem_states.clear();
     scanning_priorities = false;
     scan_level = 0U;
     scan_remaining = 0U;
@@ -1110,6 +1173,27 @@ struct cylindrical_lod_controller::implementation {
     if (present) indexed_resources.height_ranges[indexed] = range;
     else indexed_resources.height_ranges.erase(indexed);
     if (key.first < levels.size() && levels[key.first].count(key.second)) pending_height_changes.insert(key);
+    return true;
+  }
+
+  void set_data_level_count(std::size_t count) {
+    data_level_count = std::min<std::size_t>(count, 41U);
+  }
+
+  bool set_node_data_level(const lod_detail_key& key, std::uint32_t data_level, bool terminal, bool present) {
+    if (!configured() || input_mode == resource_mode::vectors || !valid_resource_key(key) ||
+        (present && data_level > maximum_level)) return false;
+    const resource_key index_key(key.level, key.id);
+    const auto found = node_dem_states.find(index_key);
+    if (present && found == node_dem_states.end() && node_dem_states.size() >= maximum_node_count) return false;
+    input_mode = resource_mode::incremental;
+    if ((!present && found == node_dem_states.end()) ||
+        (present && found != node_dem_states.end() &&
+         found->second.data_level == data_level && found->second.terminal == terminal)) return true;
+    changed_incremental_input();
+    if (present) node_dem_states[index_key] = {data_level, terminal};
+    else node_dem_states.erase(found);
+    if (key.level < levels.size() && levels[key.level].count(key.id)) dirty_nodes.insert(index_key);
     return true;
   }
 
@@ -1546,6 +1630,48 @@ struct cylindrical_lod_controller::implementation {
       item.kind = kind;
       item.patch = evaluated_patches.at(key);
       item.patch.priority = std::max(item.patch.priority, inherited_priority);
+      item.speculative = false;
+    };
+    const auto queue_speculative = [&](std::size_t level, const node& parent, float parent_priority) {
+      if (!evaluated_allow_speculative || !evaluated_has_data_cap ||
+          evaluated_maximum_data_level >= 40U ||
+          level + 1U >= evaluated_maximum_data_level || level + 1U >= maximum_level ||
+          parent_priority <= 2.0F * evaluated_threshold ||
+          requests.speculative_total >= requests.speculative.size()) return;
+      const core::coordinate_transform transform = core::coordinate_transform::cylindrical(radius);
+      for (std::size_t f = 0U; f < 2U && requests.speculative_total < requests.speculative.size(); ++f) {
+        if (!parent.has_fragment[f]) continue;
+        for (std::size_t c = 0U; c < 2U && requests.speculative_total < requests.speculative.size(); ++c) {
+          const core::grid_diamond child = parent.diamond.cylindrical_child_diamond(f, c);
+          const core::grid_point child_id = child.id();
+          if (indexed_resources.detail_available(level + 1U, child_id) ||
+              indexed_resources.detail_unavailable(level + 1U, child_id)) continue;
+          bool duplicate = false;
+          for (std::size_t s = 0U; s < requests.speculative_total; ++s) {
+            if (requests.speculative[s].patch.level == level + 1U &&
+                requests.speculative[s].patch.id == child_id) {
+              requests.speculative[s].patch.priority = std::max(
+                  requests.speculative[s].patch.priority, parent_priority * 0.5F);
+              duplicate = true;
+              break;
+            }
+          }
+          if (duplicate) continue;
+          const oriented_box child_box = make_box(child, transform,
+              parent.fragment_minimum[f], parent.fragment_maximum[f]);
+          if (!is_visible(child_box, evaluated_camera.clip_planes)) continue;
+          auto& req = requests.speculative[requests.speculative_total++];
+          req = lod_record_request();
+          req.kind = lod_record_kind::detail;
+          req.speculative = true;
+          req.patch.level = level + 1U;
+          req.patch.id = child_id;
+          req.patch.visible = true;
+          req.patch.priority = parent_priority * 0.5F;
+          for (std::size_t corner = 0U; corner < 4U; ++corner) req.patch.corners[corner] = child.corner(corner);
+          req.patch.fragment_mask = std::uint8_t(1U) << fragment_from_parent(child, parent.diamond.id());
+        }
+      }
     };
     while (!requests.finished && batch.work_count < maximum_work_count && batch.written < capacity) {
       ++batch.work_count;
@@ -1563,6 +1689,10 @@ struct cylindrical_lod_controller::implementation {
         if (requests.frontier == desired_refinements.end() ||
             requests.frontier_count >= published_request_frontier_count) {
           if (requests.frontier != desired_refinements.end()) requests.converged = false;
+          if (requests.speculative_emitted < requests.speculative_total) {
+            output[batch.written++] = requests.speculative[requests.speculative_emitted++];
+            continue;
+          }
           requests.finished = true;
           continue;
         }
@@ -1597,7 +1727,10 @@ struct cylindrical_lod_controller::implementation {
           finish_dependency(refinement_readiness::unavailable);
         } else if (level == 0U) {
           const bool available = indexed_resources.detail_available(level, id);
-          if (!available) emit(lod_record_kind::detail, current.key, requests.inherited_priority);
+          if (!available) {
+            emit(lod_record_kind::detail, current.key, requests.inherited_priority);
+            queue_speculative(level, found->second, requests.inherited_priority);
+          }
           finish_dependency(available && indexed_resources.root_available(id)
               ? refinement_readiness::ready : refinement_readiness::waiting);
         } else current.stage = 1U;
@@ -1618,6 +1751,7 @@ struct cylindrical_lod_controller::implementation {
         finish_dependency(current.readiness);
       } else {
         emit(lod_record_kind::detail, current.key, requests.inherited_priority);
+        queue_speculative(level, found->second, requests.inherited_priority);
         finish_dependency(refinement_readiness::waiting);
       }
     }
@@ -1642,6 +1776,12 @@ struct cylindrical_lod_controller::implementation {
     selection_context view(radius, patch_dimension, camera, maximum_level,
                            maximum_node_count,
                            resources.unavailable_details);
+    view.imagery_span = evaluated_imagery_span;
+    view.terrain_threshold = evaluated_threshold;
+    view.maximum_imagery_anchor_depth = evaluated_imagery_depth;
+    view.effective_maximum_data_level = evaluated_maximum_data_level;
+    view.terminal_curvature_only = evaluated_terminal_curvature_only;
+    view.node_dem_states = &node_dem_states;
     std::size_t graph_level_count = levels.size();
     while (graph_level_count > 1U &&
            levels[graph_level_count - 1U].empty()) {
@@ -1778,10 +1918,25 @@ struct cylindrical_lod_controller::implementation {
       coarsening_requests.clear();
       reclaim_cursor_valid = false;
     }
+    std::size_t effective_data_level = data_level_count ? data_level_count - 1U : 40U;
+    if (budget.maximum_data_level > 0U) {
+      effective_data_level = std::min(effective_data_level, budget.maximum_data_level);
+    }
+    const bool has_data_cap =
+        (budget.maximum_data_level > 0U && budget.maximum_data_level < 40U) ||
+        (data_level_count > 0U && data_level_count - 1U < maximum_level);
+    const bool speculative_changed = evaluated_allow_speculative != budget.allow_speculative_requests ||
+                                     evaluated_has_data_cap != has_data_cap;
+    evaluated_allow_speculative = budget.allow_speculative_requests;
+    evaluated_has_data_cap = has_data_cap;
     if (!same_view(threshold, camera) || evaluated_imagery_span != budget.imagery_anchor_span ||
-        evaluated_imagery_depth != budget.maximum_imagery_anchor_depth) {
+        evaluated_imagery_depth != budget.maximum_imagery_anchor_depth ||
+        evaluated_maximum_data_level != effective_data_level ||
+        evaluated_terminal_curvature_only != budget.terminal_curvature_only) {
       evaluated_imagery_span = budget.imagery_anchor_span;
       evaluated_imagery_depth = budget.maximum_imagery_anchor_depth;
+      evaluated_maximum_data_level = effective_data_level;
+      evaluated_terminal_curvature_only = budget.terminal_curvature_only;
       start_priority_scan(threshold, camera);
     }
     static const std::vector<lod_detail_key> no_unavailable;
@@ -1790,6 +1945,9 @@ struct cylindrical_lod_controller::implementation {
                            resources ? resources->unavailable_details : no_unavailable);
     view.imagery_span = evaluated_imagery_span; view.terrain_threshold = threshold;
     view.maximum_imagery_anchor_depth = evaluated_imagery_depth;
+    view.effective_maximum_data_level = evaluated_maximum_data_level;
+    view.terminal_curvature_only = evaluated_terminal_curvature_only;
+    view.node_dem_states = &node_dem_states;
     std::size_t changes = 0U;
     const auto report = [&](bool ready, bool exhausted) {
       progress.valid = true;
@@ -1806,7 +1964,7 @@ struct cylindrical_lod_controller::implementation {
       progress.patch_count = ready ? active_leaves.size() : 0U;
       return progress;
     };
-    if (!resources_changed && !capacity_changed &&
+    if (!resources_changed && !capacity_changed && !speculative_changed &&
         published_request_frontier_count == budget.maximum_request_frontier_count &&
         previous_progress.snapshot_ready && previous_progress.change_count == 0U &&
         !previous_progress.budget_exhausted &&
@@ -2069,6 +2227,17 @@ bool cylindrical_lod_controller::set_record_state(
 
 bool cylindrical_lod_controller::set_height_range(const lod_height_range& range, bool present) {
   return implementation_->set_height_range(range, present);
+}
+
+void cylindrical_lod_controller::set_data_level_count(std::size_t count) {
+  implementation_->set_data_level_count(count);
+}
+
+bool cylindrical_lod_controller::set_node_data_level(const lod_detail_key& key,
+                                                     std::uint32_t data_level,
+                                                     bool terminal,
+                                                     bool present) {
+  return implementation_->set_node_data_level(key, data_level, terminal, present);
 }
 
 bool cylindrical_lod_controller::read_active_patches(

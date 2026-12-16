@@ -45,6 +45,7 @@ struct terrain_dataset_config {
   std::string terrain_base_path;
   int minimum_level = 0;
   int maximum_level = 30;
+  bool prefix_closed = false;
   std::vector<texture_descriptor> textures;
 };
 

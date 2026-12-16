@@ -14,7 +14,7 @@ module.exports = async ({evaluate, call, deadline}) => {
     const v=window.__terraProductDemo?.viewer
     if (!v) return null
     const scene=v.runtime.scene, p=scene.pipeline, cut=p.displayedCut?.spec, nav=scene.navigation
-    const levels=cut?.draws.filter(d=>d.visible).flatMap(d=>d.bindings.map(b=>Number(b.texture.split('/')[2]))) || []
+    const levels=cut?.draws.filter(d=>d.visible).flatMap(d=>(d.subtiles?.length?d.subtiles:d.bindings).map(b=>Number((b.textureKey||b.texture||'').split('/')[2]))).filter(Number.isFinite) || []
     const sourceDisplayed=cut?.resources.some(r=>r.imageRequest?.source===scene.images) || false
     return {time:performance.now(), view:nav.version, presented:cut?.viewVersion, phase:nav.phase, sourceDisplayed,
       heldTerrainVersion:window.__wheelTerrainGate?.version,

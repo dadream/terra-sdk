@@ -170,7 +170,27 @@ function buildBootstrapScript(panQualityOracleSource) {
       if (!meta) continue
       if (!meta.isRoot && meta.terrainLevel > 0) ++detailDraws
       if (meta.terrainLevel > maxTerrainLevel) maxTerrainLevel = meta.terrainLevel
-      for (let q = 0; q < 4; ++q) {
+      const subs = Array.isArray(draw.subtiles) && draw.subtiles.length ? draw.subtiles : null
+      if (subs) {
+        for (let s = 0; s < subs.length; ++s) {
+          const st = subs[s]
+          const key = st && typeof st.textureKey === 'string' ? st.textureKey : null
+          const level = key ? parseImageryLevel(key) : -1
+          if (key) textures.add(key)
+          if (level < 0) continue
+          const w = st.count > 0 ? st.count : 1
+          hist[level] = (hist[level] || 0) + 1
+          weightedLevelSum += level * w
+          weightedCount += w
+          if (level > maxImageryLevel) maxImageryLevel = level
+          if (level > 0) {
+            ++nonRootQuads
+            if (level < minNonRootImageryLevel) minNonRootImageryLevel = level
+          } else {
+            ++rootQuads
+          }
+        }
+      } else for (let q = 0; q < 4; ++q) {
         // Support both legacy static spec bindings and future decoupled dynamic draw bindings.
         let level = meta.quadLevels[q]
         let key = meta.quadKeys[q]

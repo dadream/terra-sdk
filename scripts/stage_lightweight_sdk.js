@@ -4,6 +4,8 @@ const fs = require('fs'), path = require('path'), crypto = require('crypto')
 const {browserBundle, stripGeneratedComments, stripGeneratedIndentation} = require('./sdk_modules')
 const {instantiate, VERSION} = require('../adapters/wasm/lightweight/terra_abi')
 const {WORKER_PROTOCOL} = require('../adapters/wasm/lightweight/core_contract')
+if (VERSION !== 55 || WORKER_PROTOCOL !== 9)
+  throw Error(`Expected lightweight SDK ABI 55 / Worker 9, got ${VERSION} / ${WORKER_PROTOCOL}`)
 const {lightweightProfile} = require('../sdk/js/runtime/lightweight_profile')
 const root = path.resolve(__dirname, '..')
 const browser = {viewer: 'adapters/browser/lightweight_viewer.js', transport: 'adapters/browser/browser_request.js',
