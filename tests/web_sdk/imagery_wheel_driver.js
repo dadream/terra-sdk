@@ -41,27 +41,25 @@ module.exports = async ({evaluate, call, deadline}) => {
   }
   async function verifyCenter(label) {
     const end=Math.min(deadline,Date.now()+30000)
-    const readMask=fs.readFileSync(path.join(__dirname,'../benchmarks/web_performance/coverage.js'),'utf8')
-    await evaluate(readMask+'\ntrue')
     report.centerBindings=report.centerBindings || {}
     do {
-      const center=await evaluate(`(async()=>{
-        const scene=window.__terraProductDemo.viewer.runtime.scene
-        const version=scene.navigation.version, cut=scene.pipeline.displayedCut?.spec
-        if(!cut || cut.viewVersion!==version || cut.images!==scene.images) return null
-        const mask=window.coverageMask(scene), image=new Image()
-        image.src=mask.png;await image.decode()
-        const canvas=document.createElement('canvas');canvas.width=canvas.height=40
-        const ctx=canvas.getContext('2d')
-        ctx.drawImage(image,Math.floor(image.width/2)-20,Math.floor(image.height/2)-20,40,40,0,0,40,40)
-        const data=ctx.getImageData(0,0,40,40).data,levels={}
+      const center=await evaluate(`(() => {
+        const scene=window.__terraProductDemo.viewer.runtime.scene, p=scene.pipeline, hal=p.renderHAL
+        const version=scene.navigation.version, cut=p.displayedCut?.spec, frame=window.__wheelSubmission
+        if(!frame || hal.validating || p.lastPaintedCut!==p.displayedCut ||
+           !cut || cut.viewVersion!==version || cut.images!==scene.images) return null
+        // The actual sub-tile draws bind pool entries, not four static
+        // quadrant textures. The oracle validates every pinned GPU handle.
+        const raw=window.panQualityOracle(scene,frame,false,true).levelMap
+        const w=hal.gl.drawingBufferWidth, h=hal.gl.drawingBufferHeight, levels={}
+        const left=Math.floor(w/2)-20, bottom=h-Math.floor(h/2)-20
         let fine=0
-        for(let i=0;i<data.length;i+=4) {
-          const level=data[i]-1
+        for(let y=bottom;y<bottom+40;++y)for(let x=left;x<left+40;++x) {
+          const i=4*(y*w+x), level=raw[i+1]-1
           levels[level]=(levels[level]||0)+1
-          if(level>=4 && data[i+1]===mask.source+1) ++fine
+          if(raw[i+3] && level>=4 && raw[i+2]===1) ++fine
         }
-        return {version,source:mask.source,levels,fine,pixels:1600}
+        return {version,source:scene.imageryVersion,levels,fine,pixels:1600}
       })()`)
       if (center) {
         report.centerBindings[label]=center
@@ -76,6 +74,19 @@ module.exports = async ({evaluate, call, deadline}) => {
     if(source==='tianditu-img-c') {
       await evaluate("const select=document.querySelector('#imagery-profile');select.value='tianditu-img-c';select.dispatchEvent(new Event('change'));true")
       await waitFor(s=>s.source===source && s.sourceDisplayed && s.level>=0,'switch to Tianditu')
+    }
+    if (!calibrated) {
+      await evaluate(fs.readFileSync(path.join(__dirname,'pan_quality_oracle.js'),'utf8')+'\ntrue')
+      await evaluate(`(() => {
+        const hal=window.__terraProductDemo.viewer.runtime.scene.pipeline.renderHAL, draw=hal.drawBatch
+        hal.drawBatch=function(frame,offscreen) {
+          const ok=draw.call(this,frame,offscreen)
+          if(ok&&!offscreen) window.__wheelSubmission={...frame,draws:frame.draws.slice()}
+          return ok
+        }
+        window.__restoreWheelDraw=()=>{hal.drawBatch=draw;delete window.__wheelSubmission;delete window.__restoreWheelDraw}
+        return true
+      })()`)
     }
     const point=await evaluate("(()=>{const b=document.querySelector('canvas').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()")
     if(name.startsWith('flight-')) {
@@ -155,6 +166,7 @@ module.exports = async ({evaluate, call, deadline}) => {
   finally {
     try {
       report.cleanup=await evaluate(`(async()=>{const v=window.__terraProductDemo.viewer
+        window.__restoreWheelDraw?.()
         window.__wheelTerrainGate?.release()
         window.__terraProductDemo.destroy();await v.destroy()
         const p=v.diagnostics.snapshot().resources
