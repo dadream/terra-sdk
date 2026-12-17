@@ -112,19 +112,31 @@ class TileBindingResolver{
       if(cs.ps){r.previousHandle=cs.ps.handle;r.previousTile=cs.ps;r.previousTextureKey=cs.ps.textureKey;r.fadeStart=cs.t}
       return r
     }
-    const ra=t._ra()
+    const ra=t._ra(),ac={level:d.anchor[0]+lo,row:d.anchor[1],column:d.anchor[2]},acK=tileKey(ac)
+    const mkW=(wp,idx)=>{
+      const cl=ac.level>mx?parentCell(ac,mx):ac,r=pick(cl,mx)
+      const s={k:wp.k,subCol:wp.subCol,subRow:wp.subRow,offset:wp.offset,byteOffset:wp.byteOffset,count:wp.count,wholePatch:true,cell:cl,mix:r?.mix??1}
+      if(idx)s.indices=idx
+      if(r){s.texture=r.handle;s.rect=_sut(d.anchor,lo,r);s.tile=r;s.textureKey=r.textureKey;if(s.mix<1&&r.previousHandle!==undefined){s.previousTexture=r.previousHandle;s.previousRect=_sut(d.anchor,lo,r.previousTile);s.previousTextureKey=r.previousTextureKey}}
+      else s.rect=_sut(d.anchor,lo,cl)
+      return s
+    }
     let sls
-    if(d.oddSub){
+    sb.culled=false
+    if(!ra?.has(acK)&&!(sc&&o.settledAncestors?.has(acK))){
+      sls=[d.oddSub?mkW(d.oddSub.whole,d.indices):mkW(table.wholePatchSlice(1),null)]
+    }else if(d.oddSub){
       const os=d.oddSub,mk=(b,cl,r)=>{const s={k:b.k,subCol:b.subCol,subRow:b.subRow,offset:b.offset,byteOffset:b.byteOffset,count:b.count,indices:d.indices,cell:cl,mix:r?.mix??1};if(b.wholePatch)s.wholePatch=true;if(r){s.texture=r.handle;s.rect=_sut(d.anchor,lo,r);s.tile=r;s.textureKey=r.textureKey;if(s.mix<1&&r.previousHandle!==undefined){s.previousTexture=r.previousHandle;s.previousRect=_sut(d.anchor,lo,r.previousTile);s.previousTextureKey=r.previousTextureKey}}else s.rect=_sut(d.anchor,lo,cl);return s}
       sls=[]
-      for(let q=0;q<4;++q){
-        const qb0=os.quad[q];if(!qb0.count)continue
-        const qc=st.qs[di*4+q].c,qk=tileKey(qc),qx=q&1,qy=q>>1
-        const spl=sc&&o.settledTargets?.has(qk)?false:(sc&&o.settledAncestors?.has(qk))||(qc.level<mx&&!!ra?.has(qk))
-        if(!spl)sls.push(mk(qb0,qc,pick(qc,_mn(mx,qc.level))))
-        else for(let dy=0;dy<2;++dy)for(let dx=0;dx<2;++dx){const cx=qx*2+dx,cy=qy*2+dy,b=os.sub[cy*4+cx];if(!b.count)continue;const cl={level:qc.level+1,row:qc.row*2+dy,column:qc.column*2+dx};sls.push(mk(b,cl,pick(cl,_mn(mx,cl.level))))}
+      const visit=b=>{
+        const m=1<<b.k,cl={level:ac.level+b.k,row:ac.row*m+b.subRow,column:ac.column*m+b.subCol},key=tileKey(cl)
+        if(b.children.length&&b.k<msd&&cl.level<mx&&!(sc&&o.settledTargets?.has(key))&&
+            (ra?.has(key)||(sc&&o.settledAncestors?.has(key)))){
+          for(const c of b.children)visit(c)
+        }else sls.push(mk(b,cl,pick(cl,_mn(mx,cl.level))))
       }
-      if(sls.length>1&&sls[0].tile&&sls.every(s=>s.textureKey===sls[0].textureKey&&s.mix===sls[0].mix&&(s.mix>=1||s.previousTextureKey===sls[0].previousTextureKey)))sls=[mk(os.whole,{level:d.anchor[0]+lo,row:d.anchor[1],column:d.anchor[2]},sls[0].tile)]
+      for(const b of os.quad)visit(b)
+      if(sls.length>1&&sls[0].tile&&sls.every(s=>s.textureKey===sls[0].textureKey&&s.mix===sls[0].mix&&(s.mix>=1||s.previousTextureKey===sls[0].previousTextureKey)))sls=[mk(os.whole,ac,sls[0].tile)]
     }else{
       const org=d.worldOrigin||d.anchorOrigin||d.origin
       const crn=typeof o.patchCorners==='function'?o.patchCorners(d,met):d.patchCorners
@@ -137,9 +149,11 @@ class TileBindingResolver{
             else if((sc&&o.settledAncestors?.has(ck))||(cl.level<mx&&ra?.has(ck)))es.unitError=Infinity
             return es
           }
-      sls=_ess({table,pattern:d.uvPattern,anchor:d.anchor,levelOffset:lo,maxImageryLevel:mx,
+      const emitted=_ess({table,pattern:d.uvPattern,anchor:d.anchor,levelOffset:lo,maxImageryLevel:mx,
         maxSubGridDepth:msd,targetPixelError:tpe,tileSize:ts,metric:met,origin:org,
-        projection:proj,corners:crn,evaluateCell:evalFn,resolveResident:pick,coalesceWholePatch:true}).slices
+        projection:proj,corners:crn,evaluateCell:evalFn,resolveResident:pick,coalesceWholePatch:true})
+      sls=emitted.slices;sb.culled=emitted.culledCells>0
+      if(!sls.length&&d.baseRing)sls=[mkW(table.wholePatchSlice(1),null)]
     }
     for(const[ck,cs]of sb.cells)if(!seen.has(ck)){t._cf(st,cs,1);sb.cells.delete(ck)}
     let anyF=false,mm=1
@@ -249,12 +263,18 @@ class TileBindingResolver{
     const st=t._st(cut,a),p=t.pool,now=nm??t.nowMs()
     const ss=cut.boundSourceToken===p.sourceToken&&cut.boundImageryVersion===p.imageryVersion&&cut.boundEpoch===p.epoch
     const pS=!st.hasSub||st.proj===proj
-    if(!f&&ss&&cut.boundResidencyVersion===p.residencyVersion&&!st.dir&&!sc&&pS){
+    const samePolicy=st.maxLevel===ml&&st.settled===sc&&st.target===tgt&&st.allowDowngrade===ad&&
+      st.targets===o.settledTargets&&st.ancestors===o.settledAncestors&&st.error===o.targetPixelError&&st.depth===o.maxSubGridDepth&&st.fade===ef
+    const unchanged=!f&&ss&&cut.boundResidencyVersion===p.residencyVersion&&!st.dir&&samePolicy
+    if(unchanged&&pS){
       const ch=st.af?t._sf(st,now):false;if(fs!==undefined)t._tc(st,fs)
       return{changed:ch,reboundQuadrants:0,activeFades:st.af,skipped:!ch&&!st.af}
     }
-    const flt=(f||!ss||st.full||sc||ad||!st.add.length||!pS)?null:st.add,lo=a?a.levelOffset:0;let rb=0
+    const flt=(f||!ss||!samePolicy||st.full||sc||ad||!st.add.length||!pS)?null:st.add,lo=a?a.levelOffset:0;let rb=0
     for(let di=0;di<cut.draws.length;++di){
+      // Resident descendants force subdivision independent of pixel error.
+      // Only a clipped patch can expose a new resident cell on reprojection.
+      if(unchanged&&st.proj&&proj&&!st.subs.get(di)?.culled)continue
       if(st.subs.has(di)){
         const d=cut.draws[di],ac={level:d.anchor[0]+lo,row:d.anchor[1],column:d.anchor[2]}
         if(flt&&pS&&!flt.some(s=>cellCovers(s,ac)||cellCovers(ac,s)))continue
@@ -267,6 +287,8 @@ class TileBindingResolver{
       }
     }
     const fa=t._sf(st,now);st.dir=st.full=false;st.add.length=0;st.proj=proj
+    st.maxLevel=ml;st.settled=sc;st.target=tgt;st.allowDowngrade=ad
+    st.targets=o.settledTargets;st.ancestors=o.settledAncestors;st.error=o.targetPixelError;st.depth=o.maxSubGridDepth;st.fade=ef
     Object.assign(cut,{boundSourceToken:p.sourceToken,boundImageryVersion:p.imageryVersion,boundEpoch:p.epoch,boundResidencyVersion:p.residencyVersion,activeFadeCount:st.af})
     if(fs!==undefined)t._tc(st,fs)
     return{changed:rb>0||fa,reboundQuadrants:rb,activeFades:st.af,skipped:false}

@@ -179,7 +179,7 @@ function createPreviewTestRuntime() {
   const pending = new Map(), selected = []
   const viewer = Object.create(LightweightViewerRuntime.prototype)
   const images = {}
-  viewer.profile = {name:'desktop'}
+  viewer.profile = {name:'desktop', maxHorizonFragments:150}
   viewer.budget = {lodThreshold:.001, terrainPixelError:1.25, devicePixelRatio:1}
   viewer.manifest = {radius:6378137}
   viewer.options = {}
@@ -187,8 +187,8 @@ function createPreviewTestRuntime() {
   viewer.scene = {flightActive:false, images, navigation:{version:5},
     pipeline:{surfaceStage:{state:'ready', spec:{viewVersion:5, images, viewRestricted:true}}},
     frame:{reusesProjection:() => true},
-    setView: camera => selected.push([now,camera.yaw])}
-  viewer.cameraInput = () => ({yaw:angle})
+    setView: (camera, _threshold, budget) => selected.push([now, camera.yaw, Boolean(budget?.continuous)])}
+  viewer.cameraInput = () => ({yaw:angle, tilt:0, range:10000, longitude:117, latitude:36})
   viewer.guardCamera = () => null
   viewer.frameClock = new FrameCoordinator({
     now:() => now, requestFrame:() => {}, cancelFrame:() => {},
@@ -222,20 +222,19 @@ function createPreviewTestRuntime() {
   const {advance, preview, selected} = createPreviewTestRuntime()
   preview(32, 1)
   preview(64, 2)
-  preview(96, 3)
-  advance(145)
+  advance(113)
   assert.deepEqual(selected, [])
-  advance(146)
-  assert.deepEqual(selected, [[146,3]], 'Preserved stage must yield at the final public preview deadline')
+  advance(114)
+  assert.deepEqual(selected, [[114, 2, false]], 'Preserved stage must yield at the final public preview deadline')
 }
 {
   const {advance, preview, selected} = createPreviewTestRuntime()
-  for (let at=32; at<=160; at+=32) preview(at, at)
-  advance(171)
+  for (let at=32; at<=128; at+=32) preview(at, at)
+  advance(131)
   assert.deepEqual(selected, [])
-  advance(172)
-  assert.deepEqual(selected, [[172,160]], 'Continued setters must retain the bounded periodic cadence')
-  advance(220)
+  advance(132)
+  assert.deepEqual(selected, [[132, 128, false]], 'Continued setters must retain the bounded 100 ms periodic cadence')
+  advance(200)
   assert.equal(selected.length, 1, 'A selected camera has no leftover quiet timer')
 }
 {
@@ -244,16 +243,19 @@ function createPreviewTestRuntime() {
   advance(40)
   viewer.refresh()
   advance(180)
-  assert.deepEqual(selected, [[40,3]], 'An independent refresh resolves the outstanding preview')
+  assert.deepEqual(selected, [[40, 3, false]], 'An independent refresh resolves the outstanding preview')
 }
 {
   const {advance, preview, viewer, selected} = createPreviewTestRuntime()
   viewer.interactionActive = true
   preview(32, 3)
-  advance(171)
-  assert.deepEqual(selected, [])
-  advance(172)
-  assert.deepEqual(selected, [[172,3]], 'Gestures retain the original periodic selection')
+  advance(32)
+  assert.deepEqual(selected, [[32, 3, true]], 'First continuous drag refresh selects immediately without waiting')
+  preview(64, 3.01)
+  advance(131)
+  assert.equal(selected.length, 1)
+  advance(132)
+  assert.deepEqual(selected, [[32, 3, true], [132, 3.01, true]], 'Continuous drag retains 100 ms streaming cadence')
 }
 async function testResidentTerrainLanding() {
   const threshold = Math.fround(.0005)
@@ -271,9 +273,7 @@ async function testResidentTerrainLanding() {
   }
   const scene = {
     navigation, flightActive:false, manifest:{radius:6378000}, preferVisible:true, targetPixelError:1.25,
-    adapter:{maximumDepth:12, source:{tile_size:256}}, images:{}, pipeline:{rootCut:{}},
-    hasDetailedPose:() => false,
-    primeLandingTexture(landing) { this.landingTexture = {landing} },
+    maxHorizonFragments:150, adapter:{maximumDepth:12, source:{tile_size:256}}, images:{}, pipeline:{rootCut:{}},
     selectTerrain:TerrainScene.prototype.selectTerrain
   }
   for (const pose of [destination, start]) {
@@ -290,32 +290,39 @@ async function testResidentTerrainLanding() {
   assert(!navigation.findResidentView({...destination, width:1279}, threshold))
   assert(!navigation.findResidentView(destination, threshold/2))
 
-  const prepared = []
-  scene.prepareLanding = (pose, threshold) => {
-    prepared.push({pose, threshold})
-    return navigation.version
+  // M3 removes legacy updateFlightLanding/prepareLanding in favor of HorizonBaseRing
+  // budget forwarding and edge-triggered idle regional warming.
+  assert.strictEqual(LightweightViewerRuntime.prototype.updateFlightLanding, undefined)
+  const warmStates = [], viewBudgets = []
+  const runtimeScene = {
+    flightActive:false, interactionActive:false, images:scene.images, previewVersion:1,
+    imageryWork:null, imageryFailure:null, targetPixelError:1.25, navigation:{version:1, phase:'settled', latest:null},
+    pipeline:{interactionActive:false, fading:false, surfacePendingUploads:0, surfaceLost:false,
+      displayedCut:{spec:{images:scene.images, viewVersion:1, achievedError:threshold, imageryError:1.0, imageryCoherence:{coherent:true}}}},
+    setRegionalWarmingReady(ready) { warmStates.push(ready) },
+    setView(_input, _thr, budget) { viewBudgets.push(budget) }
   }
   const viewer = Object.assign(Object.create(LightweightViewerRuntime.prototype), {
-    scene, camera:{}, profile:{name:'desktop'}, manifest:scene.manifest, fovRadians:destination.verticalFov,
-    budget:{lodThreshold:threshold, physicalWidth:destination.width, physicalHeight:destination.height},
-    normalizeView:view => view, guardCamera:camera => { camera.targetHeightMeters = destination.targetHeight },
-    frameClock:{cancelWork:name => assert.strictEqual(name, 'selection')}, tasks:{}
+    scene:runtimeScene, options:{}, profile:{name:'desktop', maxHorizonFragments:150}, manifest:scene.manifest,
+    budget:{lodThreshold:threshold, terrainPixelError:1.25, devicePixelRatio:1},
+    destroyed:false, paused:false, interactionActive:false, tasks:{},
+    cameraInput:() => destination, guardCamera:() => null, publishState:() => {},
+    frameClock:{now:() => 100, markCamera:() => {}}
   })
-  const landing = {progress:.955, revisitProgress:.94, imageryProgress:.85, prepareArc:true,
-    view:{target:{longitudeDegrees:destination.longitude, latitudeDegrees:destination.latitude, heightMeters:0},
-      rangeMeters:destination.range, headingDegrees:0, tiltDegrees:0}}
-  const earlyWindow = {mode:'flying', progress:.942}
-  viewer.updateFlightLanding(earlyWindow, landing)
-  viewer.updateFlightLanding(earlyWindow, landing)
-  assert.deepStrictEqual(prepared, [{pose:{...destination, tilt:-0}, threshold}])
-
-  viewer.plannedLanding = null
-  viewer.usedLandingPlan = null
-  ++navigation.metrics.evictions
-  viewer.updateFlightLanding(earlyWindow, landing)
-  assert.strictEqual(prepared.length, 1)
-  viewer.updateFlightLanding({...earlyWindow, progress:.96}, landing)
-  assert.strictEqual(prepared.length, 2)
+  viewer.refresh(true)
+  assert.deepStrictEqual(viewBudgets.at(-1), {horizonBaseRing:true, maxHorizonFragments:150, continuous:true})
+  viewer.setInteractionActive(true, false)
+  assert.strictEqual(runtimeScene.interactionActive, true)
+  assert.strictEqual(runtimeScene.pipeline.interactionActive, true)
+  viewer.setInteractionActive(false, false)
+  assert.strictEqual(runtimeScene.interactionActive, false)
+  assert.strictEqual(runtimeScene.pipeline.interactionActive, false)
+  assert.strictEqual(warmStates.at(-1), true)
+  viewer.setInteractionActive(true, true)
+  assert.strictEqual(runtimeScene.flightActive, true)
+  assert.strictEqual(warmStates.at(-1), false)
+  viewer.refresh(false)
+  assert.deepStrictEqual(viewBudgets.at(-1), {horizonBaseRing:false, maxHorizonFragments:150})
 }
 
 testResidentTerrainLanding().then(() => {

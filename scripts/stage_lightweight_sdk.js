@@ -1,7 +1,7 @@
 'use strict'
 
 const fs = require('fs'), path = require('path'), crypto = require('crypto')
-const {browserBundle, stripGeneratedComments, stripGeneratedIndentation} = require('./sdk_modules')
+const {webBundle} = require('./sdk_modules')
 const {instantiate, VERSION} = require('../adapters/wasm/lightweight/terra_abi')
 const {WORKER_PROTOCOL} = require('../adapters/wasm/lightweight/core_contract')
 if (VERSION !== 55 || WORKER_PROTOCOL !== 9)
@@ -53,13 +53,8 @@ async function stage(wasmPath, destination) {
   }
   try {
     write('web/terra_sdk.wasm', wasm)
-    // Keep source line numbers for desktop performance traces.
-    const browserCode = stripGeneratedComments(browserBundle(root, browser))
-    write('web/terra_browser_bundle.js', stripGeneratedIndentation(browserCode))
-    // Use the same comment/indentation stripping as the browser bundle;
-    // source line numbers and the private Worker ABI are preserved.
-    write('web/terra_worker.js', stripGeneratedIndentation(stripGeneratedComments(browserBundle(root, worker))) +
-      '\nself.TerraWebSdk.worker.install(self);\n')
+    write('web/terra_browser_bundle.js', await webBundle(root, browser))
+    write('web/terra_worker.js', await webBundle(root, worker) + 'self.TerraWebSdk.worker.install(self);\n')
     write('web/terra_viewer.d.ts', fs.readFileSync(path.join(root, 'sdk/js/api/terra_viewer.d.ts')))
     for (const name of ['LICENSE', 'NOTICE', 'spacelib/COPYING', 'ratman/LICENSE'])
       write('web/' + name, fs.readFileSync(path.join(root, name)))
@@ -69,8 +64,8 @@ async function stage(wasmPath, destination) {
     const webHashes = Object.fromEntries(webFiles.map(name => [name, files['web/' + name]]))
     const bytes = webAssets.reduce((sum, name) => sum + fs.statSync(path.join(tmp, 'web', name)).size, 0)
     const exports = WebAssembly.Module.exports(new WebAssembly.Module(wasm)).filter(row => row.name.startsWith('terra_'))
-    if (bytes > 800 * 1024 || wasm.length > 150 * 1024 || exports.length >= 25)
-      throw Error('Web SDK exceeds its lightweight release limits')
+    if (bytes > 650 * 1024 || wasm.length > 150 * 1024 || exports.length >= 25)
+      throw Error(`Web SDK exceeds its lightweight release limits (${bytes} B > ${650 * 1024} B, wasm ${wasm.length} B, exports ${exports.length})`)
     const {pipeline, framebufferBytes} = lightweightProfile('desktop')
     const desktopBudgetBytes = {cpu: pipeline.maximumCpuBytes, gpu: pipeline.maximumGpuBytes, framebuffer: framebufferBytes}
     write('web/manifest.json', JSON.stringify({schema: 'terra.web-release.v1', version, abi: VERSION,

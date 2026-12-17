@@ -23,7 +23,7 @@ import time
 from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw, ImageChops, ImageStat
-from workstation_web_state import upstream_state
+from workstation_web_state import browser_profile, upstream_state
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = (ROOT / 'viewer_verify_output').resolve()
@@ -142,6 +142,7 @@ def marker_tile(z, x, y, wheel_source=None, level_marker=False):
 
 def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False, headed=False):
     case=out/name
+    case.mkdir(parents=True,exist_ok=True)
     imagery_case = name.startswith(('wheel-', 'flight-'))
     sequence_case = name.startswith('interaction-')
     driver = ('orbit_tilt_continuity_driver.js' if name.startswith('interaction-orbit-tilt-') else
@@ -156,9 +157,7 @@ def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False, he
               'imagery_wheel_driver.js' if imagery_case else 'product_release_driver.js')
     width,height = ('1700','980') if name.startswith('interaction-coherent-') else ('1920','1080') if sequence_case else ('880','660')
     timeout = 235 if sequence_case else 230 if name.startswith('operations-') else 180
-    profile=case/'profile'
-    profile.mkdir(parents=True)
-    with (case/'runner.log').open('w') as stream:
+    with browser_profile(browser,case) as profile, (case/'runner.log').open('w') as stream:
         args_run=['node','scripts/run_chromium_evidence.js','--browser',browser,'--profile',profile,
             '--url',url,'--local-fixture','1','--width',width,'--height',height,
             '--driver-file',bootstrap,'--input-driver',ROOT/'tests/web_sdk'/driver,

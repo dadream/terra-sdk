@@ -47,7 +47,7 @@ void (async function () {
       baselineGeometrySha256: inputs.baselineGeometrySha256, fixtureBytes: binary.byteLength,
       closedSurfaceCounts: inputs.cuts.map(cut => cut.draws.length), viewport: inputs.viewport}
 
-    for (const type of ['webgl', 'webgl2']) for (const backend of ['bitmap', 'html-image-pool']) {
+    for (const type of ['webgl', 'webgl2']) for (const backend of ['bitmap', 'html-image-pool']) for (const tight of [true, false]) {
       const canvas = document.createElement('canvas'); canvas.width = inputs.viewport.width; canvas.height = inputs.viewport.height
       document.body.appendChild(canvas)
       const gl = canvas.getContext(type, {alpha: false, antialias: false, depth: true, preserveDrawingBuffer: true})
@@ -106,8 +106,10 @@ void (async function () {
       }
       const byteUnion = cuts => [...new Map(cuts.flatMap(cut => rowsFor(cut.draws, []).map(row => [row.key, row.bytes]))).values()]
         .reduce((sum, bytes) => sum + bytes, 0) + 256 * 256 * 4
-      const maximumGpuBytes = Math.max(byteUnion([rawCuts[0], rawCuts[2]]), byteUnion([rawCuts[0], rawCuts[3]])) + 4096
-      assert(byteUnion([rawCuts[0], rawCuts[2], rawCuts[3]]) > maximumGpuBytes, 'Full-cut fixture did not require root bridging')
+      const singleBytes = Math.max(byteUnion([rawCuts[0], rawCuts[2]]), byteUnion([rawCuts[0], rawCuts[3]])) + 4096
+      const handoffBytes = byteUnion([rawCuts[0], rawCuts[2], rawCuts[3]])
+      assert(handoffBytes > singleBytes, 'Fixture must require extra space during handoff')
+      const maximumGpuBytes = tight ? singleBytes : handoffBytes
       const pipeline = new api.pipeline.FramePipeline({tasks, transport, imageDecoder: decoder, renderHAL: hal,
         maximumInputBytes: 4 * 1024 * 1024, maximumGpuBytes, validateCut: spec => trusted.has(spec)})
       pipelines.push(pipeline)
@@ -150,9 +152,30 @@ void (async function () {
         if (result.error) throw result.error
         assert(result.value === spec.id && pipeline.stats().displayedCut === spec.id, 'Cut publication mismatch')
       }
-      await publish(specs[0], true); await publish(specs[2]); await publish(specs[3])
-      assert(JSON.stringify(displays) === JSON.stringify(['root', 'cut-1', 'root', 'cut-2']), 'Partial or unexpected cut was published')
-      assert(pipeline.stats().rootBridges === 1 && pipeline.stats().gpuBytes <= maximumGpuBytes, 'Complete-cut budget/bridge failed')
+      await publish(specs[0], true); await publish(specs[2])
+      if (tight) {
+        // M3 cannot discard a sharp view to fund its replacement. The same
+        // two cuts fit individually, but cannot coexist in this budget.
+        draw()
+        const previous = read()
+        const attempt = observe(pipeline.stageCut(specs[3]).promise)
+        await until(() => attempt.settled, draw)
+        assert(attempt.error?.code === 'gpu_capacity' && attempt.error.retryable, 'Unfunded handoff accepted')
+        draw()
+        assert(displays.join() === 'root,cut-1' && samePixels(previous, read()).differentBytes === 0,
+          'Unfunded handoff changed the displayed cut or pixels')
+        // After real context loss the next view fits on its own.
+        const loss = gl.getExtension('WEBGL_lose_context')
+        loss.loseContext()
+        await until(() => pipeline.stats().surfaceLost && pipeline.stats().gpuBytes === 0)
+        loss.restoreContext()
+        await until(() => !pipeline.stats().surfaceLost)
+        hal.setViewport(canvas.width, canvas.height); gl.disable(gl.DITHER)
+        await publish(specs[0], true)
+      }
+      await publish(specs[3])
+      assert(displays.join() === (tight ? 'root,cut-1,root,cut-2' : 'root,cut-1,cut-2'), 'Partial or unexpected cut was published')
+      assert(pipeline.stats().rootBridges === 0 && pipeline.stats().peakGpuBytes <= maximumGpuBytes, 'Complete-cut budget/bridge failed')
       const candidate = read()
       // Compare with the old ABI's visible+root membership and independent GL
       // commands. The shader itself has a separate CPU-partition pixel oracle.
@@ -233,6 +256,8 @@ void (async function () {
       assert(hal.stats().epoch > beforeLoss.epoch && leaseObservedAtUpload && imageUploads >= 2, 'Context/image ownership was not exercised')
       await pipeline.destroy(); await preparation.destroy()
       const stats = pipeline.stats(), renderer = hal.stats()
+      assert(stats.peakGpuGeometryBytes > 0 && stats.peakGpuGeometryBytes <= maximumGpuBytes,
+        'Geometry reservations were not included in the peak')
       for (const name of ['inputBytes', 'gpuBytes', 'gpuEntries', 'imageEntries', 'internalImageDemand', 'physicalInFlight',
         'surfacePlanning', 'surfacePreparing', 'surfacePendingUploads', 'surfacePendingRetirements', 'surfaceClosures'])
         assert(stats[name] === 0, 'Pipeline cleanup retained ' + name)
@@ -240,7 +265,7 @@ void (async function () {
         tasks.stats().pendingTasks === 0 && tasks.stats().pendingFrames === 0, 'GL/TaskRunner cleanup incomplete')
       if (renderer.retirementMode !== 'blocking-pressure-fallback')
         assert(renderer.blockingFinishes <= 8, 'Destroy performed a blocking finish per resource')
-      report.cases.push({type, backend, pixels, displays, maximumGpuBytes, peakGpuBytes: stats.peakGpuBytes,
+      report.cases.push({type, backend, tight, pixels, displays, maximumGpuBytes, peakGpuBytes: stats.peakGpuBytes,
         peakInputBytes: stats.peakInputBytes, fullCutResources: specs[3].resources.length, visibleDraws: inputs.referenceCuts[2].draws.length,
         preparationMs, fixtureLayouts: layouts.size, tasks: tasks.stats(), renderer, requests, imageUploads, nativeFailures,
         platformScope: backend === 'bitmap' ? 'Browser ImageBitmap' : 'Browser Image exercises Mini Program HAL; not WX device acceptance'})

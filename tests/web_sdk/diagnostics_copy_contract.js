@@ -83,6 +83,9 @@ module.exports = async function ({evaluate, call}) {
     assert(await evaluate("document.getElementById('debug-panel').hidden"))
     await click('debug-toggle')
     await until('diagnostic text',"document.getElementById('debug-text').textContent.includes('CPU') && document.getElementById('debug-text').textContent.includes('GPU')")
+    const panel=await text('debug-text')
+    assert(panel.includes('HTTP 200/404') && panel.includes('LRU') && !/NaN|undefined/.test(panel),
+      'Missing or invalid streaming diagnostics')
     const before=await evaluate(v+'.camera.getView()')
     const reads=await evaluate('window.__copyContract.reads')
     const selected=await dragSelection('debug-text',async()=>{

@@ -9,6 +9,7 @@ const bad = (z, y, x) => !(int(z) && z >= 0 && z <= 28 && int(y) && y >= 0 && in
 const insD = (a, v) => { let i = 0; while (i < a.length && a[i] > v) ++i; if (a[i] !== v) a.splice(i, 0, v) }
 const delV = (a, v) => { const i = a.indexOf(v); if (i >= 0) a.splice(i, 1) }
 const cmpE = (a, b, dv) => (a.lastDesiredVersion >= dv ? 1 : 0) - (b.lastDesiredVersion >= dv ? 1 : 0) ||
+  (a.lastSettled || 0) - (b.lastSettled || 0) ||
   a.lastUsedFrame - b.lastUsedFrame || b.effectiveLevel - a.effectiveLevel ||
   a.arrivedAtMs - b.arrivedAtMs || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
 const CP = 'epoch maximumTextureBytes tileSize mipmaps retireHandle retireHandles onCancelSlot nowMs'.split(' ')
@@ -78,6 +79,27 @@ class ImageryResidencyPool {
   onDelta(f) { invariant(typeof f === 'function', 'fn'); this.listeners.add(f); return () => this.listeners.delete(f) }
   advanceFrame(n = this.currentFrameSerial + 1) { invariant(safe(n) && n >= this.currentFrameSerial, 'frame'); return (this.currentFrameSerial = n) }
   markUsed(s, f = this.currentFrameSerial) { const x = this._get(s); if (x?.state !== 'resident') return false; if (f > x.lastUsedFrame) x.lastUsedFrame = f; return true }
+  // Give completed views priority over speculative ancestors on a reverse
+  // drag. This is an eviction preference, never a pin or a second GPU cut.
+  markSettled(keys) {
+    this.settledVersion = this.desiredVersion
+    for (const k of keys) {
+      const s = this.slots.get(k)
+      if (s?.state === 'resident') s.lastSettled = this.desiredVersion
+    }
+  }
+  // A measured reverse orbit can fit alongside the current view even
+  // when speculative ancestors temporarily occupy the remaining slots.
+  // Only a disjoint or oversized target needs to borrow that space early.
+  needsPreviousView(keys, bytes) {
+    let demand = keys.size * bytes
+    for (const s of this.slots.values()) {
+      if (s.state === 'resident' && !keys.has(s.key) &&
+          (s.pinnedByRoot || (s.lastSettled !== undefined && s.lastSettled === this.settledVersion)))
+        demand += s.bytes
+    }
+    return demand > this.maximumTextureBytes
+  }
   markDesired(it, dv = this.desiredVersion + 1) {
     invariant(safe(dv) && dv >= this.desiredVersion, 'dv'); this.desiredVersion = dv
     if (it) for (const v of it) { const s = this.slots.get(typeof v === 'string' ? v : v?.key || (v && tileKey(v))); if (s) s.lastDesiredVersion = dv }
@@ -133,11 +155,13 @@ class ImageryResidencyPool {
     const x = this._get(s); if (!x || x.state === 'resident' || x.state === 'retiring') return false
     this.slots.delete(x.key); this.onCancelSlot?.(x); return true
   }
-  evictForBytes(req, {excludeKeys: ex, desiredVersion: dv = this.desiredVersion, allowCurrentFrame: ac} = {}) {
+  evictForBytes(req, {excludeKeys: ex, desiredVersion: dv = this.desiredVersion, allowCurrentFrame: ac, allowPreviousView: ap} = {}) {
     const t = this; t._ok(); if (!(req > 0)) return []
     const cs = []
     for (const s of t.slots.values())
-      if (s.state === 'resident' && !s.pinnedByRoot && !s.fadePinCount && (ac || s.lastUsedFrame < t.currentFrameSerial) && !ex?.has(s.key)) cs.push(s)
+      if (s.state === 'resident' && !s.pinnedByRoot && !s.fadePinCount &&
+          (ac || (s.lastUsedFrame < t.currentFrameSerial &&
+            (ap || s.lastSettled === undefined || s.lastSettled !== t.settledVersion))) && !ex?.has(s.key)) cs.push(s)
     if (!cs.length) return []
     cs.sort((a, b) => cmpE(a, b, dv))
     const out = []; let f = 0; for (const s of cs) { out.push(s); if ((f += s.bytes) >= req) break }
@@ -181,6 +205,7 @@ class ImageryResidencyPool {
     return new ImageryResidencyPool({...c, ...o})
   }
   _drain(r, n, l) {
+    this.uniformViews = null
     const res = [], flt = []
     for (const s of this.slots.values()) if (s.state === 'resident') res.push(s); else if (FLT.has(s.state)) flt.push(s)
     for (const s of flt) { this.slots.delete(s.key); this.onCancelSlot?.(s) }

@@ -148,24 +148,7 @@ window.panQualityOracle = function (scene, submission, committed = false, withMa
     gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,raw)
     // The central half of the viewport stays inside the initial detailed
     // footprint for this small/medium translation, even with a 45-degree tilt.
-    const all={pixels:w*h,covered:0,wrongSource:0,terrain:{},imagery:{}}
-    const center={pixels:0,covered:0,wrongSource:0,terrain:{},imagery:{}}
-    const sampled=new Map()
-    const count=(region,offset)=>{
-      if(!raw[offset+3])return
-      const info=identity?metadata[raw[offset]+256*raw[offset+1]+65536*raw[offset+2]]:
-        {terrain:raw[offset]-1,imagery:raw[offset+1]-1,match:raw[offset+2]}
-      ++region.covered
-      if(info.match!==1)++region.wrongSource
-      for(const [kind,value] of [['terrain',info.terrain],['imagery',info.imagery]])
-        region[kind][value]=(region[kind][value]||0)+1
-      if(identity&&region===all)sampled.set(info.texture,(sampled.get(info.texture)||0)+1)
-    }
-    for(let y=0;y<h;++y)for(let x=0;x<w;++x) {
-      const offset=4*(y*w+x)
-      count(all,offset)
-      if(x>=w*.25&&x<w*.75&&y>=h*.25&&y<h*.75){++center.pixels;count(center,offset)}
-    }
+    const {all,center,sampled}=window.panQualityCounts(raw,w,h,identity?metadata:null)
     if(!all.covered)throw Error('No pixels from the submitted surface')
     let spatial
     if(identity){
@@ -200,4 +183,55 @@ window.panQualityOracle = function (scene, submission, committed = false, withMa
     gl.deleteVertexArray(vao);gl.deleteFramebuffer(fb);for(const rb of buffers)gl.deleteRenderbuffer(rb)
     gl.deleteProgram(program);for(const shader of shaders)gl.deleteShader(shader)
   }
+}
+
+// Retain the full resolution, draw order and exact central-half bounds.
+// Use integer counters so each pixel does not allocate a result object and
+// two key/value pairs on the browser thread during an interactive replay.
+window.panQualityCounts = function (raw, w, h, metadata) {
+  const sampled = new Map()
+  const left = Math.ceil(w * .25), right = Math.ceil(w * .75)
+  const bottom = Math.ceil(h * .25), top = Math.ceil(h * .75)
+  function region(pixels) {
+    return {pixels, covered: 0, wrongSource: 0, terrain: new Uint32Array(256), imagery: new Uint32Array(256)}
+  }
+  const all = region(w * h), center = region((right - left) * (top - bottom))
+  const tagged = metadata && new Uint32Array(metadata.length)
+  const seen = []
+  for (let y = 0, i = 0; y < h; ++y) {
+    const middle = y >= bottom && y < top
+    for (let x = 0; x < w; ++x, i += 4) {
+      if (!raw[i + 3]) continue
+      let terrain = raw[i], imagery = raw[i + 1], match = raw[i + 2]
+      if (metadata) {
+        const id = terrain + imagery * 256 + match * 65536, info = metadata[id]
+        if (!info) throw Error('Unknown texture tag in pixel witness')
+        if (!tagged[id]++) seen.push(id)
+        terrain = info.terrain + 1
+        imagery = info.imagery + 1
+        match = info.match
+        if (terrain >>> 8 || imagery >>> 8) throw Error('Invalid level in pixel witness')
+      }
+      ++all.covered
+      if (match !== 1) ++all.wrongSource
+      ++all.terrain[terrain]
+      ++all.imagery[imagery]
+      if (middle && x >= left && x < right) {
+        ++center.covered
+        if (match !== 1) ++center.wrongSource
+        ++center.terrain[terrain]
+        ++center.imagery[imagery]
+      }
+    }
+  }
+  for (const id of seen) {
+    const key = metadata[id].texture
+    sampled.set(key, (sampled.get(key) || 0) + tagged[id])
+  }
+  for (const counts of [all,center]) for (const key of ['terrain','imagery']) {
+    const buffer = counts[key], histogram = {}
+    for (let i = 0; i < buffer.length; ++i) if (buffer[i]) histogram[i - 1] = buffer[i]
+    counts[key] = histogram
+  }
+  return {all,center,sampled}
 }

@@ -134,8 +134,10 @@ uint32_t terra_get_camera_snapshot(const terra_context* context, terra_camera_sn
 }
 
 uint32_t terra_step(terra_context* context, const terra_budget* input, terra_progress* output) {
+  constexpr uint32_t valid_budget_flags = TERRA_BUDGET_TERMINAL_CURVATURE_ONLY |
+      TERRA_BUDGET_ALLOW_SPECULATIVE | TERRA_BUDGET_HORIZON_BASE_RING | (0x3FFU << 8U);
   if (!context || !input || !output || !context->camera_ready ||
-      (input->flags & ~(TERRA_BUDGET_TERMINAL_CURVATURE_ONLY | TERRA_BUDGET_ALLOW_SPECULATIVE)) ||
+      (input->flags & ~valid_budget_flags) ||
       input->coarsening_only > 1U ||
       input->height_operations > 32U || input->input_changes > 512U || input->priority_updates > 4096U ||
       input->topology_changes > 128U || input->request_frontier > 256U || input->maximum_data_level > 40U ||
@@ -153,6 +155,20 @@ uint32_t terra_step(terra_context* context, const terra_budget* input, terra_pro
   budget.lod.terminal_curvature_only = (input->flags & TERRA_BUDGET_TERMINAL_CURVATURE_ONLY) != 0U;
   budget.lod.allow_speculative_requests = (input->flags & TERRA_BUDGET_ALLOW_SPECULATIVE) != 0U;
   budget.lod.imagery_anchor_span = input->imagery_anchor_span;
+  if (context->config.radius > 0.0 && (input->flags & TERRA_BUDGET_HORIZON_BASE_RING) != 0U) {
+    const double pos_len = std::sqrt(
+        context->camera.position[0] * context->camera.position[0] +
+        context->camera.position[1] * context->camera.position[1] +
+        context->camera.position[2] * context->camera.position[2]);
+    const double range = context->camera.distance > 0.0
+        ? context->camera.distance : std::max(0.0, pos_len - context->config.radius);
+    if (range <= 150000.0) {
+      budget.lod.base_ring_radius_metres = std::min(600000.0, std::max(40000.0, 25.0 * range));
+      budget.lod.base_ring_threshold = std::max(float(input->threshold) * 12.0F, 0.015F);
+      const uint32_t packed_frags = (input->flags >> 8U) & 0x3FFU;
+      budget.lod.max_horizon_fragments = packed_frags ? packed_frags : 150U;
+    }
+  }
   const auto result = context->model.advance(float(input->threshold), context->camera, budget);
   context->latest = result.lod;
   *output = terra_progress();
@@ -327,7 +343,8 @@ uint32_t terra_read_draws(const terra_context* context, uint32_t handle, uint32_
     patch_surface_mesh description;
     if (describe_patch_surface(patch, uint8_t(f), context->config.dimension, context->config.radius > 0.0, context->config.radius,
         context->bounds, description) != surface_mesh_status::ok) return TERRA_INVALID;
-    row.flags = 1U | (patch.visible ? 2U : 0U);
+    row.flags = 1U | (patch.visible ? 2U : 0U) | (patch.base_ring ? TERRA_DRAW_BASE_RING : 0U) |
+        (patch.terminal_no_data ? TERRA_DRAW_TERMINAL_NO_DATA : 0U);
     texture_grid_pattern pattern;
     row.uv_pattern = context->config.radius && describe_cylindrical_texture_pattern(patch, uint8_t(f), context->config.dimension, pattern)
         ? pattern.orientation : std::numeric_limits<uint32_t>::max();

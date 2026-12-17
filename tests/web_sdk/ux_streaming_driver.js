@@ -201,6 +201,13 @@ module.exports = async ({ evaluate, call, deadline }) => {
         stages: e.stages,
         overviewPasses: e.overviewPasses,
         network: e.network,
+        // Extract aggregate timings after the gesture. Do not export tile
+        // URLs, provider parameters or headers to the test process.
+        imageryTransfers: performance.getEntriesByType('resource')
+          .filter(r => r.name.includes('/terra/v1/imagery/') && r.transferSize > 0 &&
+            r.requestStart > 0 && r.responseEnd > r.requestStart &&
+            (r.responseStatus === undefined || r.responseStatus === 200))
+          .map(r => [r.startTime, r.requestStart, r.responseEnd]),
         witnesses: e.witnesses,
         oracleStats: e.oracleStats,
         errors: e.errors,
@@ -283,6 +290,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
           evictions: trace.pipelineMetrics ? trace.pipelineMetrics.evicted : 0
         },
         maximumAtomicMs: round(trace.diagnostics?.tasks?.maximumAtomicMs),
+        maximumAtomicOperation: trace.diagnostics?.tasks?.maximumAtomicOperation,
         surfaceFailures,
         errors: trace.errors.length
       }
@@ -323,7 +331,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
 
         const legFrames = trace.frames.filter(f => f.label === legName)
         const prog = analyzeProgressiveSteps(legFrames, burst.endAt, settled.at, baselineFrame)
-        const net = summarizeNetworkWindow(trace.network, legName)
+        const net = summarizeNetworkWindow(trace.network, legName, burst.endAt, settled.at, trace.imageryTransfers)
         const input = analyzeInputLatency(trace.events, trace.flushes, legFrames, legName)
         const gpu = peakGpuForFrames(legFrames)
         const overviewPasses = trace.overviewPasses.filter(o => o.label === legName)
@@ -356,16 +364,23 @@ module.exports = async ({ evaluate, call, deadline }) => {
           terrainTotal: net.terrainTotal,
           terrain404Ratio: net.terrain404Ratio,
           imagery200: net.imagery200,
+          imageryByLevel: net.imageryByLevel,
+          residency: afterDiag?.imagery,
+          requestWindows: net.windows,
           imageryLatencyMs: net.imageryLatencyMs,
           overviewCameraPasses: overviewPasses.length,
           overviewCameraStages: overviewStages,
           overviewCameraBlockingMs: overviewBlockingMs,
           workerExchanges: exchangesDelta,
+          inputTimings: input,
           inputToSubmitP95Ms: inputP95,
           inputToSubmitMaxMs: round(input.flushToSubmitMs.max ?? input.eventToSubmitMs.max),
           sdkInputToSubmitP95Ms: sdkInputP95,
           allInputTrusted: input.allTrusted,
           maximumAtomicMs: maxAtomicMs,
+          maximumAtomicOperation: afterDiag?.tasks?.maximumAtomicOperation,
+          lifetimeMaximumAtomicMs: round(afterDiag?.tasks?.lifetimeMaximumAtomicMs),
+          lifetimeMaximumAtomicOperation: afterDiag?.tasks?.lifetimeMaximumAtomicOperation,
           gpu,
           lru: {
             hits: lruHitsDelta,
@@ -451,10 +466,25 @@ module.exports = async ({ evaluate, call, deadline }) => {
       const wRelease = await safeOracle('tilt-release', { committed: true, maxWaitMs: 200 })
       await screenshot('tilt-release')
 
+      // Observe convergence during the mandatory three-second witness window.
+      // Sampling only after the last screenshot puts a 3 s floor on ttTarget.
+      // Keep the start of the final uninterrupted settled interval for this cut.
+      let settledSince = null
+      const sampleTilt = state => {
+        if (!state || !state.settled) settledSince = null
+        else if (!settledSince || settledSince.desired !== state.desired ||
+          settledSince.cutId !== state.cutId) settledSince = state
+        return !!settledSince
+      }
       const waitOffset = async (offsetMs, tag) => {
-        const now = await safeEval('performance.now()')
-        const remaining = (releaseAt + offsetMs) - now
-        if (remaining > 5) await sleep(remaining)
+        for (;;) {
+          const state = await getState()
+          if (!state || state.error) throw new Error('cold tilt: ' + (state?.error || 'viewer unavailable'))
+          sampleTilt(state)
+          const remaining = releaseAt + offsetMs - state.at
+          if (remaining <= 5) break
+          await sleep(Math.min(50, remaining))
+        }
         return safeOracle(tag, { committed: true, maxWaitMs: 250 })
       }
       const w500 = await waitOffset(500, 'tilt-+500ms')
@@ -462,7 +492,8 @@ module.exports = async ({ evaluate, call, deadline }) => {
       await screenshot('tilt-+1500ms')
       const w3000 = await waitOffset(3000, 'tilt-+3000ms')
 
-      const coldSettled = await waitUntil('cold tilt 78 settled', s => s.settled, 70000, 50)
+      const coldConfirmed = await waitUntil('cold tilt 78 settled', sampleTilt, 70000, 50)
+      const coldSettled = settledSince
       await safeEval('window.__terraUxEval.enableAutoCutWitness(false); true')
       const coldEndMark = await setPhase('cold-tilt-witness')
       const wSettled = await safeOracle('tilt-settled', { committed: true, identity: true })
@@ -537,7 +568,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
       const horizonL0ClearedMs = clearedWitness ? round(clearedWitness.at - releaseAt) : null
       const horizonFirstDetailMs = trueDetailWitness ? round(trueDetailWitness.at - releaseAt) : round(coldSettled.at - releaseAt)
 
-      const coldNet = summarizeNetworkWindow(trace.network, 'cold-tilt-0-to-78')
+      const coldNet = summarizeNetworkWindow(trace.network, 'cold-tilt-0-to-78', releaseAt, coldSettled.at, trace.imageryTransfers)
       const coldGpu = peakGpuForFrames(coldFrames)
       const coldTtTargetMs = round(coldSettled.at - releaseAt)
 
@@ -591,10 +622,15 @@ module.exports = async ({ evaluate, call, deadline }) => {
           horizonL0ClearedMs,
           horizonFirstDetailMs,
           ttTargetMs: coldTtTargetMs,
+          confirmedAfterWitnessMs: round(coldConfirmed.at - releaseAt),
           terrain200: coldNet.terrain200,
           terrain404: coldNet.terrain404,
           terrain404Ratio: coldNet.terrain404Ratio,
           imagery200: coldNet.imagery200,
+          imageryByLevel: coldNet.imageryByLevel,
+          imageryLatencyMs: coldNet.imageryLatencyMs,
+          requestWindows: coldNet.windows,
+          residency: coldDiag?.imagery,
           workerExchanges: (coldEndMark.counters.exchanges || 0) - (coldMark.counters.exchanges || 0),
           gpu: coldGpu,
           surfaceFailures: coldSurfaceFailures
@@ -602,17 +638,23 @@ module.exports = async ({ evaluate, call, deadline }) => {
         warmRetilt: {
           ttfiMs: warmProg.ttfiMs,
           ttTargetMs: round(warmSettled.at - warmDrag.endAt),
+          inputTimings: warmInput,
           inputToSubmitP95Ms: warmInputP95,
           sdkInputToSubmitP95Ms: round(warmDiag?.frameCoordinator?.inputToSubmit?.p95Ms),
           gpu: peakGpuForFrames(warmFrames)
         },
         warmOrbit: {
           ttTargetMs: round(orbitSettled.at - orbitDrag.endAt),
+          inputTimings: orbitInput,
           inputToSubmitP95Ms: orbitInputP95,
           sdkInputToSubmitP95Ms: round(orbitDiag?.frameCoordinator?.inputToSubmit?.p95Ms),
           gpu: peakGpuForFrames(orbitFrames)
         },
         maximumAtomicMs: maxAtomicMs,
+        lifetimeMaximumAtomicMs: round(orbitDiag?.tasks?.lifetimeMaximumAtomicMs),
+        lifetimeMaximumAtomicOperation: orbitDiag?.tasks?.lifetimeMaximumAtomicOperation,
+        maximumAtomicOperation: [coldDiag, warmDiag, orbitDiag].map(d => d?.tasks)
+          .sort((a, b) => (b?.maximumAtomicMs || 0) - (a?.maximumAtomicMs || 0))[0]?.maximumAtomicOperation,
         totalSurfaceFailures,
         lru: {
           hits: trace.pipelineMetrics ? trace.pipelineMetrics.cacheHits : 0,
@@ -723,12 +765,16 @@ module.exports = async ({ evaluate, call, deadline }) => {
       report.metrics = {
         burstDurationMs: round(settleMark.at - burstStartAt),
         settleAfterBurstMs: round(finalSettled.at - settleMark.at),
+        inputTimings: input,
         inputToSubmitP95Ms: inputP95,
         inputToSubmitMaxMs: round(input.flushToSubmitMs.max ?? input.eventToSubmitMs.max),
         sdkInputToSubmitP95Ms: round(afterDiag?.frameCoordinator?.inputToSubmit?.p95Ms),
         allInputTrusted: input.allTrusted,
         eventCount: input.eventCount,
         maximumAtomicMs: maxAtomicMs,
+        maximumAtomicOperation: afterDiag?.tasks?.maximumAtomicOperation,
+        lifetimeMaximumAtomicMs: round(afterDiag?.tasks?.lifetimeMaximumAtomicMs),
+        lifetimeMaximumAtomicOperation: afterDiag?.tasks?.lifetimeMaximumAtomicOperation,
         progressiveStepsDuringSlowLoad: progSlow.progressiveStepCount,
         maxVisualFreezeMs: progSlow.maxVisualFreezeMs,
         cancelledStages,
@@ -770,6 +816,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
 
     // Global WebGL safety gate enforced across EVERY scenario.
     report.oracleStats = await safeEval('window.__terraUxEval ? window.__terraUxEval.oracleStats : null')
+    report.slowUploads = await safeEval('window.__terraUxEval?.slowUploads || []')
     report.gates.push(
       gate(
         'webgl.zeroOracleWhileValidating',

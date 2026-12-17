@@ -14,7 +14,7 @@ async function verifyBrowserFlightTurns() {
     clearTimeout(id) {timers.delete(id)}
   }
   const runner = createBrowserTaskRunner({ownerDocument: {defaultView: view, timeline}},
-    {frameWorkBudgetMs: 8, maximumSteps: 1, landingCredit: true})
+    {frameWorkBudgetMs: 8, maximumSteps: 1})
   function drainReady() {
     let turn, count = 0
     while ((turn = [...timers].find(([, timer]) => timer.delay === 0))) {
@@ -44,13 +44,14 @@ async function verifyBrowserFlightTurns() {
   drainReady()
   assert.strictEqual(runner.stats().pendingTasks, 0, 'A new display frame did not resume flight work')
   await flight.promise
-  runner.setLandingPreparation(true)
   const preparation = runner.runBackground(work())
+  drainReady()
+  assert.strictEqual(runner.stats().pendingTasks, 1, 'A second flight batch inherited fresh credit')
+  runner.setInteractionActive(false)
   drainReady()
   assert.strictEqual(runner.stats().pendingTasks, 0, 'Arrival preparation used the transit turn limit')
   await preparation.promise
 
-  runner.setLandingPreparation(false)
   runner.setInteractionActive(true)
   const gesture = runner.runBackground(work())
   drainReady()
@@ -58,18 +59,17 @@ async function verifyBrowserFlightTurns() {
   await gesture.promise
 
   nextFrame()
-  runner.setInteractionActive(true, true)
-  runner.setLandingPreparation(true)
-  let landingSteps = 0
+  runner.setInteractionActive(true)
+  let gestureSteps = 0
   const measuredPreparation = runner.runBackground((function* () {
-    for (let i = 0; i < 12; ++i) {
-      ++landingSteps
+    for (let i = 0; i < 8; ++i) {
+      ++gestureSteps
       time += .5
       yield
     }
   })())
   drainReady()
-  assert.strictEqual(landingSteps, 10, 'Landing did not use the available second time slice')
+  assert.strictEqual(gestureSteps, 5, 'Gesture work exceeded the 2.5 ms slice')
   assert(runner.stats().maximumAtomicMs <= .51)
   nextFrame()
   drainReady()
@@ -118,8 +118,23 @@ async function main(){
   assert.strictEqual(callbacks.size,0);assert.strictEqual(runner.stats().pendingTasks,0)
   assert.throws(()=>runner.scheduleFrame(()=>{}),/destroyed/)
   // An atomic overrun is observable; scheduling never claims to preempt it.
-  const other=new TaskRunner(platform),overrun=other.runBackground((function*(){clock+=4;yield})())
+  const other=new TaskRunner(platform),overrun=other.runBackground((function*(){clock+=4;yield 'surface-upload'})(),'pipeline')
   drain();await overrun.promise;assert.strictEqual(other.stats().overruns,1)
+  assert.strictEqual(other.stats().maximumAtomicOperation,'surface-upload')
+  const next = other.runBackground((function*(){ clock += 1 })(), 'decode')
+  other.resetMetrics()
+  const window = other.stats()
+  assert.strictEqual(window.pendingTasks, 1)
+  assert.strictEqual(window.steps + window.turns + window.overruns + window.maximumAtomicMs, 0)
+  assert.strictEqual(window.maximumAtomicOperation, undefined)
+  drain()
+  await next.promise
+  assert.strictEqual(other.stats().maximumAtomicMs, 1)
+  assert.strictEqual(other.stats().maximumAtomicOperation, 'decode')
+  assert.strictEqual(other.stats().lifetimeMaximumAtomicMs, 4)
+  assert.strictEqual(other.stats().lifetimeMaximumAtomicOperation, 'surface-upload')
+  other.resetMetrics()
+  assert.strictEqual(other.stats().lifetimeMaximumAtomicMs, 4)
   await other.destroy()
   // Browser bindings must retain each native method's owning realm/receiver.
   const performanceClock={now(){assert.strictEqual(this,performanceClock);return 17}}

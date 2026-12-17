@@ -18,8 +18,8 @@ module.exports=async({evaluate,call,deadline})=>{
   return {at:performance.now(),view:v.camera.getView(),ground:r.cameraGround,intent:r.requestedCamera,
    phase:n.phase,desired:n.version,presented:c?.viewVersion,preview:s.previewVersion,cut:c?.id,draws:p.lastDrawCount,
    scene:st.scene,active:r.interactionActive,pending:!!r.cameraGround?.pending,sampling:!!r.eyeGround.sampling,
-   imageryWork:!!s.imageryWork,fade:!!p.fading,cover:p.flightCut?.zoomCover&&p.flightCut.spec.id,
-   coverFrames:p.surfaceMetrics.zoomCoverFrames||0,rootBridges:p.surfaceMetrics.rootBridges,
+   imageryWork:!!s.imageryWork,fade:!!p.fading,
+   rootBridges:p.surfaceMetrics.rootBridges,
    capacityStops:n.metrics.capacityStops,error:st.error}
  })()`)
  const current=s=>s.scene.coverage.current&&s.presented===s.desired&&s.preview===s.desired
@@ -122,7 +122,7 @@ module.exports=async({evaluate,call,deadline})=>{
    const measure=h.measureImagery
    if(measure)h.measureImagery=async(...args)=>{
     if(!args[4]?.retainedSpec)return measure(...args)
-    const candidate=args[4].retainedSpec,old=p.flightCut?.spec
+    const candidate=args[4].retainedSpec,old=p.displayedCut?.spec
     const row={label:a.label,kind:'retained-demand',candidate:candidate.id,old:old?.id,
       candidateDraws:candidate.draws.length,oldDraws:old?.draws.length,preview:s.previewVersion,version:args[3]}
     a.decisions.push(row)
@@ -143,7 +143,7 @@ module.exports=async({evaluate,call,deadline})=>{
     const c=p.lastPaintedCut||p.displayedCut,spec=c?.spec,view=v.camera.getView()
     push('frames',{at:performance.now(),view,draws:submission.draws.length,triangles:submission.draws.reduce((i,d)=>i+d.count/3,0),cut:spec?.id,root:c===p.rootCut})
     if(a.kind!=='outward'||!a.label.startsWith('outward-')||!spec||c===p.rootCut)return ok
-    const current=c===p.displayedCut&&!spec.zoomOverview&&spec.viewVersion===n.version&&s.previewVersion===n.version
+    const current=c===p.displayedCut&&spec.viewVersion===n.version&&s.previewVersion===n.version
     const step=Math.round(Math.log(view.rangeMeters/${nearRange})/.12)
     let key
     if([1,4,8,12].includes(step)&&!a.keys.has(a.label+'-step-'+step))key=a.label+'-step-'+step
@@ -154,7 +154,7 @@ module.exports=async({evaluate,call,deadline})=>{
     if(!a.geometry.has(g))a.geometry.set(g,a.geometry.size+1)
     const witness=window.panQualityOracle(s,submission,true,true),{levelMap,...counts}=witness
     a.pixels.push({label:a.label,cut:spec.id,current,range:view.rangeMeters,step,cap:spec.coherentCap,
-     cover:!!c.zoomCover||(!spec.coherentTarget&&!spec.zoomOverview&&step<12),target:!!spec.coherentTarget,geometry:a.geometry.get(g),map:levelMap,...counts})
+     cover:!spec.coherentTarget&&step<12,target:!!spec.coherentTarget,geometry:a.geometry.get(g),map:levelMap,...counts})
     return ok
    }
    const guard=r.guardCamera.bind(r);r.guardCamera=function(c){const out=guard(c);if(!c||c===r.camera)push('guards',{at:performance.now(),view:v.camera.getView(),ground:{...r.cameraGround}});return out}

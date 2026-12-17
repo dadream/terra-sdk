@@ -17,6 +17,8 @@ struct lod_patch {
   std::size_t level = 0U;
   core::grid_point id{{0, 0, 0}};
   bool visible = false;
+  bool base_ring = false;
+  bool terminal_no_data = false;
   float priority = 0.0F;
   std::array<core::grid_point, 4> corners{{}};
   std::uint8_t fragment_mask = 0U;
@@ -115,6 +117,12 @@ struct lod_update_budget {
   // When true, emit bounded +1 speculative child detail requests strictly
   // below effective maximum_data_level.
   bool allow_speculative_requests = false;
+  // Unified omnidirectional HorizonBaseRing for off-frustum front-hemisphere
+  // surround (0 disables ring).
+  double base_ring_radius_metres = 0.0;
+  float base_ring_threshold = 0.0F;
+  std::size_t max_horizon_fragments = 150U;
+  std::size_t horizon_max_level = 18U;
 };
 
 struct lod_progress {

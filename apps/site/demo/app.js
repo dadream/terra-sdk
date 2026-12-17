@@ -596,16 +596,18 @@
         mib(resources.gpuBytes) + '/' + mib(limits.gpu) + ' MiB',
       text('demo.debug.geometry') + ' ' + mib(resources.gpuGeometryBytes) + '/' + mib(limits.geometry) + ' MiB · ' +
         text('demo.textures') + ' ' + mib(resources.gpuTextureBytes) + '/' + mib(limits.textures) + ' MiB',
-      ...(resources.gpuFeedbackBytes ? ['GPU feedback ' + mib(resources.gpuFeedbackBytes) + ' MiB'] : []),
-      'Terrain ' + (status.terrain.active || 0) + '/' + (status.terrain.queued || 0) + ' · Imagery ' +
+      ...(resources.gpuFeedbackBytes ? [text('demo.debug.feedback') + ' ' + mib(resources.gpuFeedbackBytes) + ' MiB'] : []),
+      text('demo.debug.activeQueued') + ' · ' + text('demo.debug.terrain') + ' ' +
+        (status.terrain.active || 0) + '/' + (status.terrain.queued || 0) + ' · ' + text('demo.imagery') + ' ' +
         (status.renderer.textures.active || 0) + '/' + (status.renderer.textures.queued || 0) +
-        ' · pending ' + (status.renderer.textures.pendingResources || 0),
+        ' · ' + text('demo.debug.pending') + ' ' + (status.renderer.textures.pendingResources || 0),
+      ...viewerStatus.streamingLines(snapshot, text),
       text('demo.debug.wasmMemory') + ' ' + mib(core.wasmMemoryBytes) + '/' + mib(core.wasmMaximumBytes) + ' MiB',
       ...(ground.constrained ? [text('demo.debug.constraint') + ' ' + number(ground.requestedTiltDegrees, 1) + '° → ' +
         number(ground.acceptedTiltDegrees, 1) + '° · ' + number(ground.requestedRangeMeters, 1) + ' → ' +
         number(ground.acceptedRangeMeters, 1) + ' m · ' + (ground.requestedConstraintSource || 'unknown') +
         ' → ' + (ground.constraintSource || 'unknown')] : []),
-      ...(ground.sampling ? ['Ground sample · resident / non-blocking'] : []),
+      ...(ground.sampling ? [text('demo.debug.groundSample')] : []),
       ...status.scene.waitingReasons, ...status.scene.limitationReasons,
       ...(status.resources.reason ? [status.resources.reason] : [])
     ].join('\n')

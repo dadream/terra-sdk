@@ -168,7 +168,7 @@ const cpuAssetMethods = {
     let contractError = null
     try {
       const work = entry.prepare(entry.dependencies)
-      entry.job = work && typeof work.next === 'function' ? this.tasks.runBackground(work) : work
+      entry.job = work && typeof work.next === 'function' ? this.tasks.runBackground(work, 'cpu-asset') : work
       if (!entry.job || !entry.job.promise || typeof entry.job.promise.then !== 'function')
         throw Error('Invalid physical CPU preparation job')
       if (typeof entry.job.cancel !== 'function') {

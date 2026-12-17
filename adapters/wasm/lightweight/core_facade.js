@@ -53,7 +53,7 @@ class TerrainCoreFacade {
     this.activeControl=this.controls.shift();this.start(this.activeControl)
   }
   start(e) {
-    try {e.task=this.tasks.runBackground(e.factory())} catch (err){this.finished(e,err);return}
+    try {e.task=this.tasks.runBackground(e.factory(),e.control?'core-step':'core-geometry')} catch (err){this.finished(e,err);return}
     e.task.promise.then(v=>this.finished(e,null,v),err=>this.finished(e,err))
   }
   finished(e,err,v) {

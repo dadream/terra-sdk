@@ -55,7 +55,8 @@ ALL_SCENARIOS = (
 )
 
 sys.path.insert(0, str(ROOT / 'scripts'))
-from workstation_web_state import upstream_state  # noqa: E402
+from workstation_web_state import (upstream_state, uses_workstation_container,
+                                   new_browser_profile, close_workstation_browser)  # noqa: E402
 
 
 def sha256_hex(data: bytes) -> str:
@@ -238,60 +239,6 @@ def load_merged_terrain_records():
                 assert sha256_hex(body) == row['sha256']
                 add(row['key'], 200, body)
     return manifest, records
-
-
-def uses_workstation_container(browser: str) -> bool:
-    path = Path(shutil.which(browser) or browser)
-    if not path.is_file():
-        return False
-    with path.open('rb') as stream:
-        return b'test_container="terra-sdk-chromium-hardware155-' in stream.read(4096)
-
-
-def new_browser_profile(fallback_dir: Path) -> Path:
-    shm = Path('/dev/shm')
-    try:
-        fs_type = subprocess.check_output(
-            ['findmnt', '-n', '-o', 'FSTYPE', '-T', str(shm)],
-            text=True, timeout=5
-        ).strip()
-        if fs_type == 'tmpfs':
-            return Path(tempfile.mkdtemp(prefix='terra-ux-profile-', dir=shm))
-    except Exception:
-        pass
-    profile = fallback_dir / 'profile'
-    profile.mkdir(parents=True, exist_ok=True)
-    return profile
-
-
-def close_workstation_browser(profile: Path, is_container_browser: bool):
-    """Guarantee zero leftover hardware Chromium containers and deleted profile."""
-    if is_container_browser:
-        selectors = [
-            'docker', 'ps', '-aq',
-            '--filter', 'name=terra-sdk-chromium-hardware155-',
-            '--filter', f'volume={profile}',
-        ]
-        containers = subprocess.check_output(selectors, text=True, timeout=10).split()
-        for container in containers:
-            inspect = subprocess.run(
-                ['docker', 'inspect', '--format', '{{json .Mounts}}', container],
-                capture_output=True, text=True, timeout=10
-            )
-            if inspect.returncode and 'no such' in inspect.stderr.lower():
-                continue
-            inspect.check_returncode()
-            mounts = json.loads(inspect.stdout)
-            if not any(m['Type'] == 'bind' and m['Source'] == m['Destination'] == str(profile) for m in mounts):
-                raise RuntimeError(f'Cannot verify ownership of Chromium container {container}')
-            rm = subprocess.run(['docker', 'rm', '-f', container], capture_output=True, text=True, timeout=20)
-            if rm.returncode and 'no such' not in rm.stderr.lower():
-                raise RuntimeError(f'Failed to remove Chromium container {container}: {rm.stderr.strip()}')
-        remaining = subprocess.check_output(selectors, text=True, timeout=10).split()
-        if remaining:
-            raise RuntimeError(f'Chromium containers still attached to {profile}: {remaining}')
-    if profile.exists():
-        shutil.rmtree(profile, ignore_errors=False)
 
 
 def resolve_default_site() -> Path:

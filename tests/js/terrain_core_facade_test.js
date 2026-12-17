@@ -5,6 +5,53 @@ const {instantiate} = require('../../adapters/wasm/lightweight/terra_abi')
 const {TerrainCoreFacade} = require('../../adapters/wasm/lightweight/core_facade')
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 const {quadrantLayoutSteps, remapPositions} = require('../../sdk/js/terrain/quadrant_mesh')
+const {oddSubtileLayoutSteps, oddSubtileRanges} = require('../../sdk/js/terrain/odd_subtile_layout')
+
+// A rotated, previously offscreen patch must be able to address a resident
+// L15 tile from its L11 anchor without changing the covered surface.
+function verifyOddLayout(original, {buffers, metadata}) {
+  const {uv, indices, weights, sources, cells} = buffers
+  assert.strictEqual(metadata.triangles, 4096)
+  assert(Object.values(buffers).reduce((n, x) => n + x.byteLength, 0) <= 220000)
+  for (let i = 0; i < uv.length / 2; ++i) {
+    for (let axis = 0; axis < 2; ++axis) {
+      let coordinate = 0
+      for (let j = i * 3; j < i * 3 + 3; ++j)
+        coordinate += weights[j] * original[2 * sources[j] + axis]
+      assert.strictEqual(coordinate, uv[2 * i + axis])
+    }
+  }
+  let offset = 0, area = 0
+  const triangles = new Set()
+  function visit(cell) {
+    assert.strictEqual(cell.offset, offset)
+    assert.strictEqual(cell.byteOffset, 2 * offset)
+    if (cell.children.length) cell.children.forEach(visit)
+    else {
+      assert(cell.k >= 4)
+      const scale = 1 << cell.k
+      for (const i of indices.subarray(offset, offset + cell.count)) {
+        const x = uv[2 * i] * scale - cell.subCol, y = uv[2 * i + 1] * scale - cell.subRow
+        assert(x >= 0 && x <= 1 && y >= 0 && y <= 1)
+        assert.strictEqual(cells[2 * i], cell.subCol >> (cell.k - 1))
+        assert.strictEqual(cells[2 * i + 1], cell.subRow >> (cell.k - 1))
+      }
+      for (; offset < cell.offset + cell.count; offset += 3) {
+        const ids = [2 * indices[offset], 2 * indices[offset + 1], 2 * indices[offset + 2]]
+        const [a, b, c] = ids
+        const cross = (uv[b] - uv[a]) * (uv[c + 1] - uv[a + 1]) - (uv[b + 1] - uv[a + 1]) * (uv[c] - uv[a])
+        assert(cross > 0)
+        area += cross / 2
+        triangles.add(ids.map(i => uv[i] + '/' + uv[i + 1]).sort().join(','))
+      }
+    }
+    assert.strictEqual(offset, cell.offset + cell.count)
+  }
+  oddSubtileRanges(indices).quad.forEach(visit)
+  assert.strictEqual(offset, indices.length)
+  assert.strictEqual(triangles.size * 3, indices.length)
+  assert.strictEqual(area, .25)
+}
 
 const observe = promise => {
   const result = {settled: false}
@@ -68,6 +115,11 @@ async function main() {
     const buffers = await result(facade.sharedBuffers([0,1,2,3,4,5,6,7,0xffffffff], quote))
     assert.strictEqual(buffers.reduce((sum, row) => sum + row.data.byteLength, 0), quote)
     const arrays = new Map(buffers.map(row => [row.pattern, row.data])), draw = captured.draws[0]
+    for (const pattern of [4, 5, 6, 7]) {
+      const uv = arrays.get(pattern)
+      const sliced = await result(tasks.runBackground(oddSubtileLayoutSteps(uv, arrays.get(0xffffffff))))
+      verifyOddLayout(uv, sliced)
+    }
     const layout = await result(tasks.runBackground(quadrantLayoutSteps(arrays.get(draw.uvPattern), arrays.get(0xffffffff))))
     const geometryQuote = facade.geometryQuote(layout)
     assert(geometryQuote.workspaceBytes > geometryQuote.bytes * 2)

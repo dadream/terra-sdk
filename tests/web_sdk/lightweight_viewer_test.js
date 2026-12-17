@@ -59,7 +59,13 @@ void (async () => {
         if(state.error) throw Error(state.error)
         const ready=state.renderer.quality.quiescent && state.scene.coverage.available && state.scene.coverage.current
         return ready && state
-      },()=> 'Public terrain did not settle ('+execution+'/'+type+'): '+JSON.stringify({scene:viewer.getSceneState(),status:viewer.getStatus(),diagnostics:viewer.diagnostics.snapshot()}))
+      },()=>{
+        const p=viewer.runtime.scene.pipeline, tile=p._pw?.peek()
+        const queue={workspace:tile && p._spc(tile), input:p.inputBytes(), capacity:p.inputCapacity(),
+          terrainActive:p.terrainActive, queued:p._pw?.length, action:p.action()?.kind}
+        return 'Public terrain did not settle ('+execution+'/'+type+'): '+JSON.stringify({queue,scene:viewer.getSceneState(),
+          status:viewer.getStatus(),diagnostics:viewer.diagnostics.snapshot()})
+      })
       await settle()
       const before=viewer.diagnostics.snapshot()
       const sample=await viewer.queryTerrain([-74,40],{maximumLevel:0,sampleSpacingMeters:1})

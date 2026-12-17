@@ -17,7 +17,7 @@ module.exports=async({evaluate,call,deadline})=>{
      preview:s.previewVersion,working:!!s.imageryWork,active:!!r.interactionActive,draws:p.lastDrawCount,cut:c?.id,
      viewport:[s.view.width,s.view.height],texture:p.gpuTextureBytes,geometry:p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes,
      gpu:p.gpuBytes,bridges:p.surfaceMetrics.rootBridges,limits:st.resources.limits,images:st.renderer.textures,
-     covers:(p.orbitCuts||[]).map(c=>({id:c.spec.id,heading:c.spec.camera.yaw*180/Math.PI,tilt:-c.spec.camera.tilt*180/Math.PI})),error:st.error}
+     poolTextures:p.stats().poolTextures,error:st.error}
  })()`)
  const terminal=s=>s?.scene.ready&&s.phase==='settled'&&s.scene.coverage.current&&!s.working&&!s.active&&s.presented===s.desired&&s.preview===s.desired
  async function until(label,predicate,ms=30000,bridges){
@@ -28,7 +28,10 @@ module.exports=async({evaluate,call,deadline})=>{
   throw Error(label+' timeout '+JSON.stringify(s))
  }
  async function drag(yaw,tilt,steps){
-  const p=await evaluate(`(()=>{const b=document.querySelector('canvas').getBoundingClientRect();return{x:b.x+b.width*.5,y:b.y+b.height*.55}})()`)
+  // CDP rounds coordinates to float32. At 937 px tall, y=515.35 and
+  // y-175 have different rounding errors. Use an exact integer anchor so
+  // the requested 35-degree movement is identical on both window sizes.
+  const p=await evaluate(`(()=>{const b=document.querySelector('canvas').getBoundingClientRect();return{x:Math.round(b.x+b.width*.5),y:Math.round(b.y+b.height*.55)}})()`)
   const dx=yaw/.25,dy=-tilt/.2
   await call('Input.dispatchMouseEvent',{type:'mousePressed',...p,button:'right',buttons:2,clickCount:1})
   for(let i=1;i<=steps;++i){await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:p.x+dx*i/steps,y:p.y+dy*i/steps,button:'right',buttons:2});await sleep(24)}
@@ -39,7 +42,7 @@ module.exports=async({evaluate,call,deadline})=>{
   await evaluate(fs.readFileSync(path.join(__dirname,'pan_quality_oracle.js'),'utf8')+'\ntrue')
   await evaluate(`(()=>{
    const v=${viewer},s=v.runtime.scene,p=s.pipeline,h=p.renderHAL,n=s.navigation
-   const a=window.__tiltAudit={label:'initial',end:null,frames:[],stages:[],prices:[],poolAdmissions:[],events:[],witnesses:[],errors:[],kinds:new Map(),seen:new Set(),maps:[]}
+   const a=window.__tiltAudit={label:'initial',end:null,frames:[],stages:[],poolAdmissions:[],events:[],witnesses:[],errors:[],kinds:new Map(),seen:new Set(),maps:[]}
    const push=(key,row)=>a[key].push({at:performance.now(),label:a.label,...row})
    const pool=()=>({texture:p.gpuTextureBytes,gpu:p.gpuBytes,geometry:p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes,
      surface:p.gpuBytes-p.gpuFeedbackBytes,limits:[p.maximumTextureBytes,p.maximumGpuBytes,p.maximumGeometryBytes,p.maximumSurfaceGpuBytes]})
@@ -48,17 +51,12 @@ module.exports=async({evaluate,call,deadline})=>{
      return {texture,geometry,total:texture+geometry,entries:seen.size,fits:texture<=p.maximumTextureBytes&&geometry<=p.maximumGeometryBytes&&texture+geometry<=p.maximumSurfaceGpuBytes&&seen.size<=p.maximumSurfaceEntries}}
    const build=s.build.bind(s)
    s.build=function*(...args){const spec=yield* build(...args);if(spec?.id)a.kinds.set(spec.id,args[4]?'fine':'geometry');return spec}
-   if(s.imageryHandoff){const price=s.imageryHandoff.bind(s);s.imageryHandoff=function*(target,shown,root,geometryOnly){
-     const result=yield* price(target,shown,root,geometryOnly)
-     if(!geometryOnly)push('prices',{id:target.id,shown:shown.id,final:quote(root,target),handoff:quote(root,shown,target),fits:result.fits})
-     return result
-   }}
    const stage=p.stageCut.bind(p)
    p.stageCut=(spec,options)=>{const root=p.rootForImages(spec.images)?.spec,shown=p.displayedCut?.spec
-     push('stages',{id:spec.id,version:spec.viewVersion,kind:options?.root?'root':spec.residentOnly?'resident':spec.localGapPreview?'gap':a.kinds.get(spec.id)||'wave',
-       tilt:-spec.camera?.tilt*180/Math.PI,heading:spec.camera?.yaw*180/Math.PI,coherence:spec.imageryCoherence,local:!!spec.localOrbit,
-       achieved:spec.achievedError,preserve:!!spec.preserveCoverage,active:!!v.runtime.interactionActive,
-       priorDetail:!!shown?.orbitDetail,priorError:shown?.achievedError,final:quote(root,spec),handoff:quote(root,shown,spec),pool:pool()})
+     push('stages',{id:spec.id,version:spec.viewVersion,kind:options?.root?'root':a.kinds.get(spec.id)||'wave',
+       tilt:-spec.camera?.tilt*180/Math.PI,heading:spec.camera?.yaw*180/Math.PI,coherence:spec.imageryCoherence,
+       achieved:spec.achievedError,active:!!v.runtime.interactionActive,priorDetail:!!shown&&!p.displayedCut.root,
+       priorError:shown?.achievedError,final:quote(root,spec),handoff:quote(root,shown,spec),pool:pool()})
      return stage(spec,options)
    }
    if(typeof p.admitPoolTexture==='function'){
@@ -117,13 +115,13 @@ module.exports=async({evaluate,call,deadline})=>{
    assert(Math.abs(row.after.view.target.longitudeDegrees-target.longitudeDegrees)<1e-8&&Math.abs(row.after.view.target.latitudeDegrees-target.latitudeDegrees)<1e-8)
    save();console.log(label,row.after.view.headingDegrees,row.after.view.tiltDegrees,row.after.texture/1048576)
   }
-  report.trace=await evaluate(`(({frames,stages,prices,poolAdmissions,events,witnesses,errors})=>({frames,stages,prices,poolAdmissions,events,witnesses,errors}))(window.__tiltAudit)`)
+  report.trace=await evaluate(`(({frames,stages,poolAdmissions,events,witnesses,errors})=>({frames,stages,poolAdmissions,events,witnesses,errors}))(window.__tiltAudit)`)
   const t=report.trace,frames=t.frames.filter(f=>f.label!=='initial')
   assert(t.events.length&&t.events.every(e=>e.trusted)&&!t.errors.length)
   assert(frames.length&&frames.every(f=>!f.root&&f.draws>16&&f.source&&f.pool.texture<=f.pool.limits[0]&&f.pool.gpu<=f.pool.limits[1]&&f.pool.geometry<=f.pool.limits[2]&&f.pool.surface<=f.pool.limits[3]))
   assert(t.stages.filter(s=>s.label!=='initial').every(s=>s.handoff.fits),'An over-budget local stage was submitted')
   assert(t.stages.filter(s=>s.label!=='initial'&&s.active&&s.kind==='geometry'&&s.priorDetail).every(s=>s.achieved<=s.priorError),
-    'Active orbit replaced settled geometry with a less expressive coarse cut')
+    'Terrain error increased during active local rotation')
   assert(t.poolAdmissions.filter(x=>x.label==='turn-2').length>=2,'Mixed pitch/heading did not stream progressive pool imagery')
   for(const action of report.actions){
    const ws=t.witnesses.filter(w=>w.label===action.label);assert(ws.length,'No actual same-pose witnesses')
@@ -161,7 +159,7 @@ module.exports=async({evaluate,call,deadline})=>{
   report.status='passed'
  }catch(error){report.error=String(error);console.log(report.error)}
  finally{
-  try{if(!report.trace)report.trace=await evaluate(`window.__tiltAudit?(({frames,stages,prices,poolAdmissions,events,witnesses,errors})=>({frames,stages,prices,poolAdmissions,events,witnesses,errors}))(window.__tiltAudit):null`)}catch(error){report.traceError=String(error)}
+  try{if(!report.trace)report.trace=await evaluate(`window.__tiltAudit?(({frames,stages,poolAdmissions,events,witnesses,errors})=>({frames,stages,poolAdmissions,events,witnesses,errors}))(window.__tiltAudit):null`)}catch(error){report.traceError=String(error)}
   try{report.cleanup=await evaluate(`(async()=>{const v=${viewer};if(window.__tiltAudit)window.__tiltAudit.end=null;window.__terraProductDemo.destroy();await v.destroy();const r=v.diagnostics.snapshot().resources;return{cpu:r.cpuBytes,gpu:r.gpuBytes,requests:r.physicalInFlight,core:r.coreDrained}})()`);assert.deepEqual(report.cleanup,{cpu:0,gpu:0,requests:0,core:true})}catch(error){report.status='failed';report.cleanupError=String(error)}
   save();await evaluate('document.documentElement.dataset.terraEvidenceStatus='+JSON.stringify(report.status))
  }

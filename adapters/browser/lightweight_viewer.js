@@ -41,7 +41,7 @@ async function createRuntime(options) {
     imageTransport: createBrowserTransport(imagePlatform, {cacheMode}),
     manifest: async url => { rawManifest = await viewerManifest(request, url); return rawManifest },
     createTasks: () => createBrowserTaskRunner(canvas, {frameWorkBudgetMs:desktop ? (worker ? 8 : 12) : undefined,
-      idleWorkBudgetMs: desktop && worker ? 5 : undefined, landingCredit: desktop}),
+      idleWorkBudgetMs: desktop && worker ? 5 : undefined}),
     createDecoder: () => createBrowserImageDecoder(view, {maximumConcurrent: maximumConcurrentDecodes}),
     createRenderer: tasks => {
       const hal = viewerRenderHAL(canvas, tasks, options)
@@ -49,7 +49,7 @@ async function createRuntime(options) {
         hal.validateAfterFence = (check, version, epoch, interruptedGroup, quietGroup) =>
           validateAfterDraw(tasks, hal, check, version, epoch, interruptedGroup, quietGroup)
         hal.uploadGrouping = {
-          select: () => tasks.landingPreparation || !tasks.workPriority && !tasks.isPreviewActive() ?
+          select: () => !tasks.workPriority && !tasks.isPreviewActive() ?
             idleUploadGroup : interactiveUploadGroup,
           schedule: (callback, delayMs) => tasks.platform.setTimer(callback, delayMs),
           cancel: handle => tasks.platform.clearTimer(handle)

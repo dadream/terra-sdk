@@ -32,12 +32,13 @@ class FrameCoordinator {
     }
   }
 
-  request(phase, callback) {
+  request(phase, callback, inputTime) {
     if (!this.actors[phase]) throw new Error('Unknown frame phase: ' + phase)
     if (this.destroyed) return null
     const id = ++this.nextId
     this.actors[phase].set(id, { callback, queuedAt: this.now() })
     this.schedule()
+    if (phase === 'input') this.submitInputPreview(inputTime)
     return id
   }
 
@@ -81,7 +82,7 @@ class FrameCoordinator {
       // Camera changes retain normal display order. A ready cut on the
       // same geometry can use the remainder of the current display budget.
       const displayTime = this.options.displayTime()
-      const interval = displayTime - this.lastDisplayTime
+      const interval = this.lastDisplayTime === null ? Infinity : displayTime - this.lastDisplayTime
       const elapsed = this.now() - displayTime
       const sameDisplay = residentSurface && interval === 0
       const budget = sameDisplay ? this.options.cameraPreviewBudgetMs :
@@ -89,6 +90,32 @@ class FrameCoordinator {
       if (Number.isFinite(displayTime) && (interval > 0 || sameDisplay) &&
           elapsed >= 0 && elapsed + this.lastSubmitMs <= budget)
         this.tick()
+    })
+  }
+
+  submitInputPreview(inputTime) {
+    const frame = this.frameHandle
+    if (!frame || this.running || frame.inputQueued || !this.options.displayTime ||
+        !(this.lastSubmitMs <= this.options.cameraPreviewBudgetMs)) return
+    // Coalesce synchronous pointer/wheel events in the current turn and submit
+    // immediately on a fresh display frame instead of bouncing to the next rAF.
+    frame.inputQueued = true
+    Promise.resolve().then(() => {
+      frame.inputQueued = false
+      if (this.frameHandle !== frame || this.paused || this.destroyed || this.running ||
+          !this.actors.input.size || this.actors.animation.size) return
+      const displayTime = this.options.displayTime()
+      const interval = this.lastDisplayTime === null ? Infinity : displayTime - this.lastDisplayTime
+      // A browser event can arrive just after a background redraw. Spend
+      // spare submission credit once, without accelerating inertia or rAF.
+      const same = interval === 0 && Number.isFinite(inputTime) &&
+        inputTime <= this.now() && this.lastInputDisplay !== displayTime &&
+        this.lastSubmitMs * 2 <= this.options.cameraPreviewBudgetMs
+      if (Number.isFinite(displayTime) && (interval > 0 || same)) {
+        this.lastInputDisplay = displayTime
+        frame.previewDisplayTime = displayTime
+        this.tick()
+      }
     })
   }
 
@@ -115,6 +142,12 @@ class FrameCoordinator {
     token.handle = this.options.requestFrame(() => {
       if (this.frameHandle !== token) return
       this.frameHandle = null
+      if (!this.hasPendingPresentation()) return
+      if (!this.actors.input.size && token.previewDisplayTime !== undefined && this.options.displayTime &&
+          this.options.displayTime() === token.previewDisplayTime) {
+        this.schedule()
+        return
+      }
       this.metrics.frameWait.record(this.now() - token.queuedAt)
       this.tick()
     })

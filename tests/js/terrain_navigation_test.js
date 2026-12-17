@@ -181,7 +181,7 @@ async function verifyCoveredWheelPreview() {
     navigation.displayCamera = previous
     navigation.recentViews.length = 0
     thresholds.length = 0
-    navigation.setView(camera, threshold, {}, false, reuseWheelCut, coveredPreview)
+    navigation.setView(camera, threshold, {}, {reuseDetailCut: reuseWheelCut, coveredPreview})
     assert.strictEqual(await navigation.whenIdle(), 'settled')
     return thresholds.slice()
   }
@@ -199,30 +199,31 @@ async function verifyCoveredWheelPreview() {
 function verifyCoveredFlightTransit() {
   const exact = .0009
   const camera = {width: 1280, height: 757, verticalFov: .5, range: 14000}
-  function select({cached = false, coversGlobe = true, compatible = true, landing = false,
-    lost = false, bridge = false, hasRoot = true} = {}) {
-    const source = {}, images = {}
+  function select({flightActive = true, reuseDisplayed = false, budget = {}, maxHorizonFragments = 150} = {}) {
     let selection
     const scene = {
-      manifest: {radius: 6378000}, flightActive: true, preferVisible: true, targetPixelError: 1.25,
-      source, images, adapter: {maximumDepth: 17, source: {tile_size: 256}},
-      navigation: {setView(view, threshold, budget, preparedLanding, reuseWheelCut, coveredPreview) {
-        selection = {threshold, preparedLanding, coveredPreview}
-      }},
-      pipeline: {surfaceLost: lost, surfaceBridge: bridge}
+      manifest: {radius: 6378000}, flightActive, preferVisible: true, targetPixelError: 1.25,
+      maxHorizonFragments, adapter: {maximumDepth: 17, source: {tile_size: 256}},
+      navigation: {setView(view, threshold, bud, options) {
+        selection = {threshold, budget: bud, ...options}
+      }}
     }
-    const overview = {state: 'displayed', spec: {source, images: compatible ? images : {}, flightCoverage: coversGlobe}}
-    scene.pipeline[cached ? 'flightCut' : 'displayedCut'] = overview
-    if (hasRoot) scene.pipeline.rootCut = {state: 'displayed', spec: {source, images}}
-    TerrainScene.prototype.selectTerrain.call(scene, camera, exact, {}, landing)
+    TerrainScene.prototype.selectTerrain.call(scene, camera, exact, budget, reuseDisplayed)
     return selection
   }
-  const transit = {threshold: INTERMEDIATE_TERRAIN_THRESHOLD, preparedLanding: false}
-  assert.deepStrictEqual(select(), {...transit, coveredPreview: true})
-  assert.deepStrictEqual(select({cached: true}), {...transit, coveredPreview: true})
-  for (const options of [{hasRoot: false}, {coversGlobe: false}, {compatible: false}, {lost: true}, {bridge: true}])
-    assert.deepStrictEqual(select(options), {...transit, coveredPreview: false})
-  assert.deepStrictEqual(select({landing: true}), {threshold: exact, preparedLanding: true, coveredPreview: false})
+  const flight = select({flightActive: true})
+  assert.strictEqual(flight.threshold, INTERMEDIATE_TERRAIN_THRESHOLD)
+  assert.strictEqual(flight.budget.horizonBaseRing, false)
+  assert.strictEqual(flight.rememberView, false)
+  assert.strictEqual(flight.reuseDetailCut, false)
+
+  const browse = select({flightActive: false, reuseDisplayed: true, budget: {continuous: true}})
+  assert.strictEqual(browse.threshold, exact)
+  assert.strictEqual(browse.budget.horizonBaseRing, true)
+  assert.strictEqual(browse.budget.maxHorizonFragments, 150)
+  assert.strictEqual(browse.budget.continuous, true)
+  assert.strictEqual(browse.reuseDetailCut, true)
+  assert.strictEqual(browse.rememberView, true)
 }
 
 async function verifyCapacityLiveness() {
@@ -265,6 +266,8 @@ async function verifyOutOfOrderStreamingAndCheckpoints() {
     core: {onCaptureRelease: onChange},
     onSurfaceChange: onChange,
     fetchTerrainRecord(row) {
+      if (deferreds.size >= 4) return null
+      assert(!deferreds.has(row.key), 'Duplicate in-flight terrain record')
       if (missing404.has(row.key)) {
         return {immediate: true, cancel() {}, promise: Promise.resolve({row, status: 404, missing: true,
           descendantTermination: missing404.get(row.key), release() {}})}
@@ -293,7 +296,7 @@ async function verifyOutOfOrderStreamingAndCheckpoints() {
             requestBatch: {converged: !pending}, stats: {captures: 0}
           }
         }
-        const initialReqs = revision === 1 ? [0, 1, 2, 3].map(i => ({kind: 2, level: 3, id: [i, 0, 0],
+        const initialReqs = revision === 1 ? [0, 1, 2, 3, 4, 5].map(i => ({kind: 2, level: 3, id: [i, 0, 0],
           priority: 10 - i, status: 0, inputPresent: false, ready: false, failed: false})) : []
         const done = revision > 1 && deferreds.size === 0
         return {
@@ -320,18 +323,26 @@ async function verifyOutOfOrderStreamingAndCheckpoints() {
     deferreds.delete(k2); deferreds.delete(k3)
     d2.resolve({row: d2.row, status: 200, data: new Uint8Array(4), missing: false, descendantTermination: false, release() {}})
     d3.resolve({row: d3.row, status: 404, missing: true, descendantTermination: true, release() {}})
+    await Promise.resolve()
+    assert.equal(deferreds.size, 4, 'New requests must start before the next core exchange')
+    assert(deferreds.has('2/3/4/0/0') && deferreds.has('2/3/5/0/0'))
     for (let i = 0; i < 40 && captures.length < 1; ++i) await new Promise(r => setImmediate(r))
     assert(submitted.length >= 1, 'Out-of-order arrivals did not submit while slow keys 0/1 were still in flight')
     assert.deepStrictEqual(submitted[0], [[k2, 0, false], [k3, 1, true]])
     assert(captures.length >= 1, 'Streaming checkpoint did not publish before network completion')
     assert(nav.metrics.checkpointsPublished >= 1)
-    // Finish remaining slow keys 0 & 1 and converge.
+    // Finish the refills plus the remaining slow keys 0 & 1 and converge.
+    for (const k of ['2/3/4/0/0', '2/3/5/0/0']) {
+      const d = deferreds.get(k)
+      deferreds.delete(k)
+      d.resolve({row: d.row, status: 200, data: new Uint8Array(4), release() {}})
+    }
     const d0 = deferreds.get(k0), d1 = deferreds.get(k1)
     deferreds.delete(k0); deferreds.delete(k1)
     d0.resolve({row: d0.row, status: 200, data: new Uint8Array(4), missing: false, descendantTermination: false, release() {}})
     d1.resolve({row: d1.row, status: 200, data: new Uint8Array(4), missing: false, descendantTermination: false, release() {}})
     assert.strictEqual(await nav.whenIdle(), 'settled')
-    assert.strictEqual(fetched, 4)
+    assert.strictEqual(fetched, 6)
   } finally { await nav.destroy() }
 }
 

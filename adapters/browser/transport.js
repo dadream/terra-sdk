@@ -92,9 +92,15 @@ function createBrowserTransport(platform, {shareDeadlines = false, cache, cacheM
       const expire = () => abort(Object.assign(new Error('Request timed out'), {name: 'TimeoutError'}))
       const deadline = deadlines && deadlines.schedule(expire, timeoutMs)
       const timer = deadline ? null : platform.setTimeout(expire, timeoutMs)
+      const get = () => platform.fetch(url, {method: 'GET', headers, signal: controller.signal, cache: requestCache})
       const promise = Promise.resolve().then(() => {
         if (reason) throw reason
-        return platform.fetch(url, {method: 'GET', headers, signal: controller.signal, cache: requestCache})
+        // A rejected GET before headers has no response body to retire.
+        // Retry once within this same deadline, transport slot and signal.
+        return Promise.resolve(get()).catch(error => {
+          if (reason || error?.name !== 'TypeError') throw error
+          return get()
+        })
       }).then(async response => {
         let reader = null, complete = false
         try {

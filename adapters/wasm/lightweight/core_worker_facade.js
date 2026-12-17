@@ -106,7 +106,7 @@ class TerrainCoreWorkerFacade {
           yield
         }
       } finally {for (const r of prep) f.finish(r.entry,abortError())}
-    })())
+    })(),'worker-dispatch')
     this.pump.promise.then(()=>{this.pump=null;this.flush();this.finishDestroy()},err=>{this.pump=null;this.fail(err);this.finishDestroy()})
   }
   writeLayout(e,op,lays,tx) {
@@ -205,7 +205,7 @@ class TerrainCoreWorkerFacade {
     }
   }
   local(e,it) {
-    e.state='local';e.task=this.tasks.runBackground(it)
+    e.state='local';e.task=this.tasks.runBackground(it,'worker-reply')
     e.task.promise.then(v=>this.finish(e,null,v),err=>this.finish(e,err))
   }
   *captureResult(e,v) {
@@ -224,7 +224,7 @@ class TerrainCoreWorkerFacade {
       for (let at=0;at<p.length;at+=DRAW_BYTES) {
         const slot=drawSlot(dv,at);if (slot!==n++) throw Error('Invalid worker capture slot sequence')
         const fl=dv.getUint32(at+24,true)
-        if (fl&1){slots.add(slot);if (dt) dt.addRow(i,at,Boolean(fl&2));else {prev=readDrawRow(dv,at,prev);draws.push(prev)}}
+        if (fl&1){slots.add(slot);if (dt) dt.addRow(i,at,Boolean(fl&2),Boolean(fl&4));else {prev=readDrawRow(dv,at,prev);draws.push(prev)}}
         if (n%32===0) yield
       }
       c.pages[i]=null

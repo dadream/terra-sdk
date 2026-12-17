@@ -100,18 +100,22 @@ async function main() {
   await flush(); assert.deepStrictEqual([...normalState.value.data], [1, 2, 3]); assert.strictEqual(normalState.value.headers['x-test'], 'ok')
   assert.strictEqual(normalCancelled, 0); assert.strictEqual(browser.timers.size, 0)
 
-  // Failure to allocate an admitted collector still owns the locked stream.
-  // It must cancel and await that stream before the physical promise settles.
+  // The bounded collector allocates on the first chunk, using the declared
+  // size as a hint. Allocation failure must cancel and await the locked
+  // stream before another read or settlement of the physical promise.
   const allocation = transport.fetch('/allocation', {maxBytes: 8}), allocationState = observe(allocation.promise)
-  const allocationClosed = deferred(); let allocationCancelled = 0, allocationReleased = 0
+  const allocationClosed = deferred(); let allocationCancelled = 0, allocationReleased = 0, allocationReads = 0
   const NativeBytes = global.Uint8Array
   await flush()
   try {
     global.Uint8Array = class extends NativeBytes {
       constructor(size) { if (size === 8) throw Error('collector allocation failed'); super(size) }
     }
-    browser.calls[5].resolve({status: 200, headers: {}, body: {getReader() { return {
-      read() { throw Error('Unfunded collector attempted a read') },
+    browser.calls[5].resolve({status: 200, headers: {'Content-Length': '8'}, body: {getReader() { return {
+      read() {
+        if (++allocationReads > 1) throw Error('Unfunded collector attempted another read')
+        return Promise.resolve({value: new NativeBytes([1]), done: false})
+      },
       cancel() { ++allocationCancelled; return allocationClosed.promise },
       releaseLock() { ++allocationReleased }
     }}}})
@@ -119,6 +123,7 @@ async function main() {
     assert.strictEqual(allocationReleased, 0)
     allocationClosed.resolve(); await flush()
     assert.strictEqual(allocationState.error.message, 'collector allocation failed')
+    assert.strictEqual(allocationReads, 1)
     assert.strictEqual(allocationReleased, 1); assert.strictEqual(browser.timers.size, 0)
   } finally { global.Uint8Array = NativeBytes; allocationClosed.resolve() }
 
@@ -131,6 +136,28 @@ async function main() {
   await flush(); assert.strictEqual(malformedCancelled, 1); assert(!malformedState.done)
   malformedClosed.resolve(); await flush(); assert.strictEqual(malformedState.error.message, 'header iteration failed')
   assert.strictEqual(browser.timers.size, 0)
+
+  const recovery = browserHost(), retryTransport = createBrowserTransport(recovery.host)
+  const recovered = retryTransport.fetch('/lost', {maxBytes: 16})
+  await flush()
+  recovery.calls[0].reject(new TypeError('Failed to fetch')); await flush()
+  assert.strictEqual(recovery.calls.length, 2)
+  assert.strictEqual(recovery.calls[0].options.signal, recovery.calls[1].options.signal)
+  assert.strictEqual(recovery.timers.size, 1)
+  recovery.calls[1].resolve({status: 204, headers: {}})
+  assert.strictEqual((await recovered.promise).status, 204)
+  assert.strictEqual(recovery.timers.size, 0)
+  const failed = observe(retryTransport.fetch('/persistent', {maxBytes: 16}).promise)
+  await flush()
+  for (const i of [2, 3]) { recovery.calls[i].reject(new TypeError('Failed to fetch')); await flush() }
+  assert.strictEqual(failed.error.name, 'TypeError')
+  assert.strictEqual(recovery.calls.length, 4)
+  const stopped = retryTransport.fetch('/stopped', {maxBytes: 16}), stopState = observe(stopped.promise)
+  await flush(); stopped.abort()
+  recovery.calls[4].reject(new TypeError('Aborted by the host')); await flush()
+  assert.strictEqual(stopState.error.name, 'AbortError')
+  assert.strictEqual(recovery.calls.length, 5)
+  assert.strictEqual(recovery.timers.size, 0)
 
   const mini = miniHost(), wxTransport = createMiniProgramTransport(mini.host)
   const request = wxTransport.fetch('/record', {maxBytes: 16, timeoutMs: 21}), state = observe(request.promise)

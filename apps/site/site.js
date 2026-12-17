@@ -117,6 +117,7 @@
     'quickstart.native.intro': ['解压原生归档，并让 CMake 指向其安装包目录。', 'Extract the native archive and point CMake at its installed package directory.'],
     'quickstart.native.body': ['稳定的 C 边界使用 Terra::c_api，仓库解码使用 Terra::codec。可运行的 C 与 C++ 消费端示例安装在 share/doc/TerraSdk/examples。', 'Use Terra::c_api for the stable C boundary or Terra::codec for repository decoding. Working C and C++ consumers are installed under share/doc/TerraSdk/examples.'],
     'quickstart.web.title': ['桌面 Web', 'Desktop Web'],
+    'quickstart.terrainLevel': ['示例中的数据最高为 20 级。接入其他地形库时，请填写其实际最高层级，未知时省略 terrainDataMaxLevel。', 'The sample terrain ends at level 20. For other datasets, use their actual maximum level or omit terrainDataMaxLevel if unknown.'],
     'quickstart.web.intro': ['解压 Web 发行包，通过 HTTP 打开 example.html。页面加载 terra_browser_bundle.js，按示例配置地形、影像服务及同版 Worker 和 Wasm 的路径。', 'Extract the Web archive and serve example.html over HTTP. It loads terra_browser_bundle.js and configures the terrain service, imagery, Worker and Wasm URLs.'],
     'quickstart.web.body': ['通过 viewer.interaction 绑定指针或触控事件；通过 viewer.camera 提供确定性控制；并将 viewer.resize、pause、resume 与 destroy 接入宿主生命周期。', 'Bind pointer or touch events through viewer.interaction, use viewer.camera for deterministic controls, and call viewer.resize, pause, resume, and destroy with the host lifecycle.'],
     'quickstart.verify.title': ['验证下载内容', 'Verify the download'],
@@ -288,6 +289,17 @@
     'demo.debug.cameraSubmit': ['相机到提交 P95', 'Camera to submit P95'],
     'demo.debug.inputApply': ['输入到应用 P95', 'Input to apply P95'],
     'demo.debug.inputSubmit': ['输入到提交 P95', 'Input to submit P95'],
+    'demo.debug.atomic': ['最长单步', 'Longest task step'],
+    'demo.debug.feedback': ['GPU 可见性反馈', 'GPU visibility feedback'],
+    'demo.debug.activeQueued': ['进行中/排队', 'Active/queued'],
+    'demo.debug.pending': ['待提交', 'Pending'],
+    'demo.debug.residency': ['影像驻留/加载中', 'Imagery resident/loading'],
+    'demo.debug.tileHits': ['目标瓦片命中率', 'Target tile hit rate'],
+    'demo.debug.subtiles': ['本帧子瓦片绘制', 'Subtile draws this frame'],
+    'demo.debug.evictions': ['纹理淘汰', 'Texture evictions'],
+    'demo.debug.workspace': ['CPU 输入工作区', 'CPU input workspace'],
+    'demo.debug.staticIndex': ['静态索引缓冲', 'Static index buffer'],
+    'demo.debug.groundSample': ['正在异步采样驻留地形', 'Sampling resident terrain asynchronously'],
     'demo.debug.drawCpu': ['绘制规划/命令/记账 P95', 'Draw plan/commands/commit P95'],
     'demo.debug.performance': ['性能', 'performance'],
     'demo.debug.full': ['完整更新', 'full'],
@@ -400,6 +412,9 @@
   }
 
   function assignRelease(release) {
+    document.querySelectorAll('[data-runtime-version]').forEach(element => {
+      element.textContent = 'WebAssembly ABI ' + release.runtime.abi + ' · Worker ' + release.runtime.workerProtocol
+    })
     document.querySelectorAll('[data-release-version]').forEach((element) => {
       element.textContent = release.version
     })
@@ -418,7 +433,7 @@
 
   function loadRelease() {
     if (!document.querySelector(
-      '[data-release-version], [data-release-url], [data-release-asset]')) return
+      '[data-release-version], [data-release-url], [data-release-asset], [data-runtime-version]')) return
     fetch('/assets/release.json', { cache: 'no-store' })
       .then((response) => {
         if (!response.ok) {

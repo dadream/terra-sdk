@@ -170,15 +170,18 @@ int main(int argc, char** argv) {
       "32-record ABI 55 batch was rejected");
   require(terra_submit_records(ctx, max_batch.data(), 33U, max_statuses.data()) == TERRA_INVALID,
       "oversized decode batch (>32) was accepted before validating its envelope");
-  // Verify ABI 55 view-budget flags (terminal curvature + speculative) and maximum_data_level cap.
+  // Verify ABI 55 view-budget flags (terminal curvature + speculative + horizon base ring) and maximum_data_level cap.
   terra_budget abi55_budget = budget;
-  abi55_budget.flags = TERRA_BUDGET_TERMINAL_CURVATURE_ONLY | TERRA_BUDGET_ALLOW_SPECULATIVE;
+  abi55_budget.flags = TERRA_BUDGET_TERMINAL_CURVATURE_ONLY | TERRA_BUDGET_ALLOW_SPECULATIVE |
+      TERRA_BUDGET_HORIZON_BASE_RING | (72U << 8U);
   abi55_budget.maximum_data_level = 2U;
   abi55_budget.maximum_imagery_anchor_depth = 15U;
   abi55_budget.imagery_anchor_span = 0.001;
   require(terra_step(ctx, &abi55_budget, &progress) == TERRA_OK, "ABI 55 budget flags rejected");
-  abi55_budget.flags = 4U;
+  abi55_budget.flags = 8U;
   require(terra_step(ctx, &abi55_budget, &progress) == TERRA_INVALID, "unknown ABI 55 budget flag accepted");
+  abi55_budget.flags = 1U << 18U;
+  require(terra_step(ctx, &abi55_budget, &progress) == TERRA_INVALID, "out-of-range horizon fragment bits accepted");
   abi55_budget.flags = 0U; abi55_budget.maximum_data_level = 41U;
   require(terra_step(ctx, &abi55_budget, &progress) == TERRA_INVALID, "out-of-range maximum_data_level accepted");
   // Deliberately excludes pointer addresses and platform-dependent metadata

@@ -168,5 +168,37 @@ function stageModules(root, output, platform = 'all') {
   return files
 }
 
+async function webBundle(root, entries = browserExports) {
+  const terser = require('terser')
+  const modules = [...moduleGraph(root, entries)].sort(([a], [b]) => a.localeCompare(b))
+  const ids = new Map(modules.map(([id], i) => [id, i]))
+  const projectorIdx = modules.findIndex(([id]) => id === 'sdk/js/terrain/imagery_error.js')
+  const wrapped = []
+  for (let i = 0; i < modules.length; ++i) {
+    const [id, mod] = modules[i]
+    const keepBoundary = projectorIdx >= 0 && (i === projectorIdx || i === projectorIdx + 1)
+    const src = mod.source.replace(requirePattern, (match, quote, request) =>
+      `require(${ids.get(mod.dependencies[request])})`)
+    const result = await terser.minify(`globalThis.__m=function(require,module,exports){\n${src}\n};`, {
+      compress: {passes: 3, global_defs: {TERRA_DESKTOP_WEB: true}},
+      mangle: {reserved: keepBoundary ? ['require', 'module', 'exports'] : []},
+      keep_classnames: /^TerraViewer(?:Error)?$/, ecma: 2020,
+      output: {comments: /^!|@preserve|@license|@cc_on/}
+    })
+    if (result.error) throw result.error
+    const head = result.code.match(/^globalThis\.__m=function\(([^)]*)\)\{/)
+    if (!head) throw Error('Unexpected module wrapper for ' + id)
+    const body = result.code.slice(head[0].length).replace(/\}[\s;]*$/, '')
+    const params = keepBoundary ? 'require, module, exports' : head[1]
+    // These private module IDs must be non-integer keys. Object.keys keeps
+    // them in graph order alongside the two named projector-proof boundaries.
+    wrapped.push(keepBoundary
+      ? `${JSON.stringify(id)}: function (${params}) {\n${body}\n}`
+      : `m${i}:function(${params}){${body}}`)
+  }
+  const ex = Object.entries(entries).map(([name, id]) => `${JSON.stringify(name)}:r(${ids.get(id)})`).join(',')
+  return `(function(global){'use strict';const modules={\n${wrapped.join(',\n')}\n};\nconst cache = {};\nconst k=Object.keys(modules);function r(i){const n=typeof i==='number'?k[i]:i;if(!Object.prototype.hasOwnProperty.call(modules,n))throw Error('Unknown Terra module: '+i);if(!cache[n]){const m={exports:{}};cache[n]=m;modules[n](r,m,m.exports)}return cache[n].exports}global.TerraWebSdk={${ex}};})(typeof self!=='undefined'?self:window);\n`
+}
+
 module.exports = {requirePattern, browserExports, workerExports, miniprogramEntries, moduleGraph,
-  browserBundle, stripGeneratedComments, stripGeneratedIndentation, workerBundle, stageModules}
+  browserBundle, webBundle, stripGeneratedComments, stripGeneratedIndentation, workerBundle, stageModules}

@@ -15,6 +15,8 @@ case "${OUTPUT_DIR}" in
 esac
 
 bash "${ROOT_DIR}/scripts/build_product_site.sh"
+node "${ROOT_DIR}/tests/web_sdk/pan_quality_oracle_test.js"
+node "${ROOT_DIR}/tests/web_sdk/ux_streaming_common_test.js"
 docker run --rm \
   --user "$(id -u):$(id -g)" \
   -v "${ROOT_DIR}:/workspace:ro" \

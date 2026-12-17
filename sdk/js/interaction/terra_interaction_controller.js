@@ -342,7 +342,7 @@ class TerraInteractionController {
       this.frameHandle = this.requestFrame(() => {
         this.frameHandle = null
         this.flush()
-      })
+      }, timeMs)
     }
   }
 

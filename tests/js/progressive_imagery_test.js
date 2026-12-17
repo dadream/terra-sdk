@@ -5,9 +5,24 @@ const {ImageryResidencyPool} = require('../../sdk/js/imagery/imagery_residency_p
 const {TileBindingResolver} = require('../../sdk/js/imagery/tile_binding_resolver')
 const {computeSettledTarget, planProgressiveWaves, auditCoherence} = require('../../sdk/js/imagery/imagery_planner')
 const {rgbaBytes} = require('../../sdk/js/imagery/texture_bytes')
+const {TerrainScene} = require('../../sdk/js/terrain/terrain_scene')
 
 const tileBytes = rgbaBytes(256, 256, false)
 const source = {id: 'test-source'}
+
+// During a switch, requests for the incoming source cannot share the
+// descriptor cache of the still displayed source. Mini uses no cache.
+{
+  const tile = {level: 0, row: 0, column: 0}
+  const incoming = {id: 'new-source'}
+  const scene = {images: source, adapter: {source: {tile_size: 256}, requestTile: t => t},
+    resolveTile: () => '/new/0/0/0', _idsc: new Map([['0/0/0', {old: true}]])}
+  const request = src => TerrainScene.prototype._texFor.call(scene, tile, '0/0/0', src).imageRequest
+  assert.equal(request(incoming).source, incoming)
+  assert.equal(scene._idsc.get('0/0/0').old, true)
+  delete scene._idsc
+  assert.equal(request(source).source, source)
+}
 
 // 1. Progressive Wave-0 gap fill + Wave-1 streaming into ImageryResidencyPool
 // updates draw bindings in-place without whole-cut restaging or L3 collapse.
@@ -45,6 +60,9 @@ const source = {id: 'test-source'}
   }
   const resolver = new TileBindingResolver({pool, fadeDurationMs: 150})
   resolver.registerCut(cut)
+  resolver.resolveCut(cut, {nowMs: 90, maxLevel: 3, enableFade: false})
+  assert.equal(cut.draws[0].bindings[0].texture.id, 'startup-l3')
+  // Lifting the preview cap must expose resident detail even if no tile arrived.
   resolver.resolveCut(cut, {nowMs: 100, frameSerial: 1, enableFade: false})
   assert.equal(cut.draws[0].bindings[0].texture, fgSlot.handle, 'Foreground L15 must stay sharp (never collapse to L3)')
 
@@ -105,4 +123,136 @@ const source = {id: 'test-source'}
   assert.equal(pool.gpuTextureBytes, 0)
 }
 
-console.log('Progressive decoupled imagery residency, anti-collapse guard, coherent settle, and tight-budget LRU passed')
+// A speculative ancestor touched more recently than the reverse-orbit
+// footprint must not displace that footprint. Neither is permanently pinned.
+{
+  const pool = new ImageryResidencyPool({sourceToken: source, imageryVersion: 1, epoch: 1,
+    maximumTextureBytes: 3 * tileBytes, tileSize: 256, mipmaps: false})
+  const add = level => pool.admitTile({level, row: 0, column: 0, handle: {level}}).slot
+  add(0)
+  const previous = add(15)
+  pool.markDesired([previous.key])
+  pool.markSettled([previous.key])
+  const preview = add(11)
+  pool.markUsed(preview, pool.advanceFrame())
+  // Neither tile is explicitly requested by the next selection yet.
+  pool.markDesired([])
+  pool.advanceFrame()
+  assert.deepEqual(pool.evictForBytes(tileBytes), [preview])
+  assert.deepEqual(pool.evictForBytes(tileBytes), [])
+  pool.markUsed(previous, pool.currentFrameSerial)
+  assert.deepEqual(pool.evictForBytes(tileBytes, {allowPreviousView: true}), [])
+  assert.deepEqual(pool.evictForBytes(tileBytes, {allowCurrentFrame: true}), [previous])
+  assert.equal(pool.residentCount, 1)
+  const away = add(12), back = add(13)
+  pool.markSettled([away.key, back.key])
+  pool.advanceFrame()
+  const excludeKeys = new Set([back.key])
+  assert.equal(pool.needsPreviousView(excludeKeys, tileBytes), false, 'A shared view fits beside the pinned root')
+  assert.equal(pool.needsPreviousView(new Set([back.key, 'new']), tileBytes), true, 'An additional target must borrow space')
+  assert.deepEqual(pool.evictForBytes(2 * tileBytes, {allowPreviousView: true, excludeKeys}), [away])
+  assert.equal(pool.getResident(13, 0, 0, false), back)
+  pool.destroy()
+}
+
+// Hold the terrain checkpoint while the current cut already has all imagery.
+// Also simulate pointer-up during a yielding demand scan: the obsolete
+// unmeasured target must never enter the request queue.
+async function checkpoint(releaseDuringScan) {
+  const root = {level: 0, row: 0, column: 0}
+  const cell = {level: 12, row: 0, column: 0}
+  const pool = new ImageryResidencyPool({sourceToken: source, imageryVersion: 1, epoch: 1,
+    maximumTextureBytes: 8 * tileBytes, tileSize: 256, mipmaps: false})
+  pool.admitTile({...root, handle: {id: 'root'}, pinnedByRoot: true})
+  pool.admitTile({...root, level: 2, handle: {id: 'preview'}})
+  const sharp = pool.admitTile({...cell, handle: {id: 'sharp'}}).slot
+  const resolver = new TileBindingResolver({pool})
+  const draws = [{visible: true, quadrantCells: Array(4).fill(cell)}]
+  const cut = {draws}
+  const spec = {draws, dynamicBindings: true, images: source, viewVersion: 7, revision: 3, coherentCap: 2,
+    groundCapture: {retain() {return this}, release() {}}}
+  const plan = {spec}
+  resolver.resolveCut(cut, {maxLevel: 2, enableFade: false})
+  assert.equal(draws[0].bindings[0].texture.id, 'preview')
+  let measurements = 0, waits = 0, releases = 0
+  const scene = {
+    images: source, preferVisible: true, interactionActive: releaseDuringScan, previewVersion: 7,
+    navigation: {version: 7, phase: 'refining', view: {threshold: .001}},
+    selectionProjection: {}, targetPixelError: 1.25, maximumTiles: 8, mipmaps: false,
+    adapter: {source: {tile_size: 256, maximum_level: 17}, rootTiles: () => [root]},
+    pipeline: {displayedCut: plan, gpuBytes: 0, gpuTextureBytes: 0, gpuFeedbackBytes: 0,
+      maximumSurfaceGpuBytes: 8 * tileBytes, renderHAL: {measureImagery() {
+        ++measurements
+        return {release() {++releases}}
+      }}},
+    tasks: {nowMs: () => 100, runBackground: iterator => iterator.next().value},
+    tileResolver: resolver, _pf: 0, _pFor: () => pool, _wrap: () => cut,
+    _sync() {}, _subO() {}, _wFr() {}, scheduleFrame() {},
+    *_demands(p, projection, feedback) {
+      this.interactionActive = false
+      const requested = feedback || !releaseDuringScan ? cell : {...cell, column: 1}
+      return {demands: [{cell: requested, rootError: 2 ** 12}]}
+    },
+    _admit() {assert.fail('Requested an obsolete target after pointer-up')},
+    _waitNav() {
+      ++waits
+      assert.equal(spec.coherentCap, undefined)
+      assert.equal(draws[0].bindings[0].texture, sharp.handle)
+      this.navigation.phase = 'settled'
+    }
+  }
+  try {
+    await TerrainScene.prototype._stream.call(scene, 3, 7, releaseDuringScan ? .001 : .01, {check() {}, wait: x => x})
+    assert.equal(waits, 1)
+    assert.equal(measurements, Number(releaseDuringScan))
+    assert.equal(releases, measurements)
+    assert(spec.coherentTarget)
+  } finally {
+    resolver.destroy()
+    pool.destroy()
+  }
+}
+
+async function warmAfterFinalFrame() {
+  const pool = new ImageryResidencyPool({sourceToken: source, imageryVersion: 1, epoch: 1,
+    maximumTextureBytes: 64 * tileBytes, tileSize: 256, mipmaps: false})
+  const pending = []
+  const scene = Object.assign(Object.create(TerrainScene.prototype), {
+    images: source, imageryPool: pool, imageryJobs: new Set(), _mt: new Set(),
+    manifest: {radius: 6378000}, navigation: {version: 7}, preferVisible: true,
+    view: {longitude: 117, latitude: 36, range: 6000},
+    adapter: {global: true, source: {tile_size: 256, maximum_level: 17, level_zero_rows: 1, level_zero_columns: 2}},
+    pipeline: {displayedCut: {spec: {id: 1, images: source, draws: [], imageryCoherence: {maximumLevel: 15}}},
+      poolTextureCapacity: () => ({availableBytes: 64 * tileBytes})},
+    async _stream() {},
+    onImageryIdle() {
+      assert.equal(this.imageryWork, null)
+      this.setRegionalWarmingReady(true)
+    },
+    _admit(p, tile, priority, work, options) {
+      assert.equal(priority, -10)
+      assert.equal(options.noEvict, true)
+      return new Promise(resolve => pending.push(resolve))
+    }
+  })
+  scene.refineImagery(3, 7, .001)
+  await Promise.all([...scene.imageryJobs])
+  assert.equal(pending.length, 2)
+  const oldJobs = [...scene.imageryJobs]
+  scene.setRegionalWarmingReady(false)
+  scene.setRegionalWarmingReady(true)
+  await Promise.resolve()
+  pending.splice(0, 2).forEach(resolve => resolve())
+  await Promise.all(oldJobs)
+  assert.equal(scene.regionalWarmingActive, 2, 'Old receipts must not clear the next warm job')
+  scene.setRegionalWarmingReady(false)
+  pending.forEach(resolve => resolve())
+  await Promise.all([...scene.imageryJobs])
+  assert.equal(scene.regionalWarmingActive, 0)
+  assert.equal(scene.imageryJobs.size, 0)
+  pool.destroy()
+}
+
+Promise.all([checkpoint(false), checkpoint(true), warmAfterFinalFrame()]).then(() =>
+  console.log('Progressive imagery, held checkpoints, gesture release, coherent settle and tight-budget LRU passed')
+).catch(error => {console.error(error); process.exitCode = 1})

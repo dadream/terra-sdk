@@ -25,6 +25,8 @@ module.exports = async ({evaluate, call, deadline}) => {
       cut:c?.id,root:p.displayedCut===p.rootCut,desired:n.version,presented:c?.viewVersion,preview:s.previewVersion,
       imageryWork:!!s.imageryWork,fading:!!p.fading,geometryTarget:q.geometryTargetComplete,
       sourceLimited:c?.sourceLimited,tileLimited:c?.tileLimited,anchorLimited:c?.anchorLimited,
+      terrainError:c?.achievedError,threshold:n.view?.threshold,measured:c?.imageryCoherence?.measured,
+      wanted:s.settledImagery?.settled.targetTiles.length,
       imageryError:q.resolvedMaxPixelError,target:q.targetPixelError,maximum:s.adapter.source.maximumLevel,
       capacity:st.resources.limitedByCapacity,capacityStops:d.navigation.capacityStops,
       capacityReason:st.resources.reason,navError:n.error?{code:n.error.code,message:n.error.message}:null,
@@ -40,8 +42,6 @@ module.exports = async ({evaluate, call, deadline}) => {
       navigationDebug:{runner:!!n.runner,work:n.work?.handles.size,latest:n.latest,metrics:n.metrics,
         captures:d.resources.core?.lastCoreStats?.captures,coreJobs:p.coreEntries.size,coreQueued:p.coreQueue.length,
         corePhysical:p.corePhysicalJobs,continuation:p.coreContinuationBytes},
-      cover:p.flightCut?{id:p.flightCut.spec.id,zoom:!!p.flightCut.zoomCover,
-        camera:p.flightCut.spec.camera,resources:p.flightCut.spec.resources.length}:null,
       feedback:Object.fromEntries(Object.entries(d.resources).filter(([k])=>k.startsWith('imageryFeedback'))),
       limits:st.resources.limits,input:d.frameCoordinator.inputToSubmit,error:st.error}
   })()`)
@@ -214,7 +214,7 @@ module.exports = async ({evaluate, call, deadline}) => {
         const measure=hal.measureImagery.bind(hal)
         hal.measureImagery=async(...args)=>{
           const stats=()=>({gpu:p.gpuBytes,input:p.inputBytes(),inputCapacity:p.inputCapacity(),
-            idle:p.idleGpuAssets?.size,cover:p.flightCut?.spec.id,
+            idle:p.idleGpuAssets?.size,
             counters:Object.fromEntries(Object.entries(p.surfaceMetrics).filter(([k])=>k.startsWith('imageryFeedback')))})
           const row={at:performance.now(),version:args[3],cacheOnly:!!args[4]?.cacheOnly,before:stats()}
           audit.feedback.push(row)

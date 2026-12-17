@@ -241,9 +241,11 @@ struct node {
   // 0..7 are certified shared UV patterns; 8 is an independent allocation.
   std::array<std::uint8_t, 2> texture_patterns{{8U, 8U}};
   std::uint8_t accounted_fragment_mask = 0U;
+  std::uint8_t accounted_ring_fragment_mask = 0U;
   std::size_t active_leaf_slot = std::numeric_limits<std::size_t>::max();
   std::size_t active_parent_slot = std::numeric_limits<std::size_t>::max();
   bool accounted_split = false;
+  bool base_ring_suppressed = false;
 };
 
 void refresh_bounds(node& value, const core::coordinate_transform& transform) {
@@ -275,6 +277,25 @@ struct node_dem_state {
   bool terminal = false;
 };
 
+vector3 compute_ground_target(const camera_snapshot& camera, double radius) {
+  if (camera.distance > 0.0) {
+    const vector3 target = inverse_rigid_transform_point(
+        camera.view, vector3{{0.0, 0.0, -camera.distance}});
+    if (std::isfinite(target[0]) && std::isfinite(target[1]) &&
+        std::isfinite(target[2]) && length(target) > 0.5 * radius) {
+      return target;
+    }
+  }
+  const double pos_len = length(camera.position);
+  return pos_len > 0.0 ? scale(camera.position, radius / pos_len)
+                       : vector3{{0.0, 0.0, 0.0}};
+}
+
+double compute_ring_range(const camera_snapshot& camera, double radius) {
+  if (camera.distance > 0.0) return std::max(1.0, camera.distance);
+  return std::max(1.0, length(camera.position) - radius);
+}
+
 struct selection_context {
   core::coordinate_transform transform;
   double radius = 0.0;
@@ -290,6 +311,11 @@ struct selection_context {
   std::size_t maximum_imagery_anchor_depth = 0U;
   std::size_t effective_maximum_data_level = 40U;
   bool terminal_curvature_only = false;
+  double base_ring_radius_metres = 0.0;
+  float base_ring_threshold = 0.0F;
+  std::size_t horizon_max_level = 18U;
+  double ring_range = 1.0;
+  vector3 ground_target{{0.0, 0.0, 0.0}};
   const std::map<std::pair<std::size_t, core::grid_point>, node_dem_state>* node_dem_states = nullptr;
 
   selection_context(double radius_value, std::uint32_t patch_dimension_value,
@@ -304,7 +330,9 @@ struct selection_context {
         maximum_level(maximum_level_value),
         maximum_node_count(maximum_node_count_value),
         node_count(0U),
-        unavailable_details(unavailable) {}
+        unavailable_details(unavailable),
+        ring_range(compute_ring_range(camera_value, radius_value)),
+        ground_target(compute_ground_target(camera_value, radius_value)) {}
 };
 
 lod_patch priority(std::size_t level, const node& value,
@@ -323,16 +351,19 @@ lod_patch priority(std::size_t level, const node& value,
   }
   bool has_node_dem = false;
   std::size_t node_data_level = level;
+  bool node_terminal = false;
   if (context.node_dem_states) {
     const auto found = context.node_dem_states->find({level, value.diamond.id()});
     if (found != context.node_dem_states->end()) {
       has_node_dem = true;
       node_data_level = found->second.data_level;
+      node_terminal = found->second.terminal;
     }
   }
   const bool post_dem = (has_node_dem && level > node_data_level) ||
                         (context.effective_maximum_data_level < 40U &&
                          level >= context.effective_maximum_data_level + 1U);
+  result.terminal_no_data = node_terminal || post_dem;
   double imagery_span_scale = 0.0;
   if (context.imagery_span > 0.0) {
     if ((level & 1U) != 0U) {
@@ -348,44 +379,73 @@ lod_patch priority(std::size_t level, const node& value,
     }
   }
   const bool allow_imagery_split = imagery_span_scale > 0.0;
+  const bool ring_enabled = context.base_ring_radius_metres > 0.0 &&
+                            context.base_ring_threshold > 0.0F;
+  const std::size_t ring_max_level = std::min(
+      context.maximum_level,
+      std::min(context.horizon_max_level, context.effective_maximum_data_level));
+  float ring_priority = 0.0F;
+  bool in_ring = false;
   for (std::size_t f = 0U; f < 2U; ++f) {
     if (f && value.has_fragment[0] && value.fragment_minimum[0] == value.fragment_minimum[1] &&
         value.fragment_maximum[0] == value.fragment_maximum[1]) continue;
-    if (!value.has_fragment[f] || !is_visible(value.bounds[f], context.camera.clip_planes)) continue;
-    result.visible = true;
-    if (level >= context.maximum_level) continue;
+    if (!value.has_fragment[f]) continue;
     const auto& bounds = value.bounds[f];
-    const double distance = distance_to(bounds, context.camera.position);
-    if (distance == 0.0) {
-      if (!(post_dem && context.terminal_curvature_only && !allow_imagery_split)) {
-        result.priority = std::max(result.priority, static_cast<float>(std::uint32_t(1) << 30U));
+    if (is_visible(bounds, context.camera.clip_planes)) {
+      result.visible = true;
+      if (level >= context.maximum_level) continue;
+      const double distance = distance_to(bounds, context.camera.position);
+      if (distance == 0.0) {
+        if (!(post_dem && context.terminal_curvature_only && !allow_imagery_split)) {
+          result.priority = std::max(result.priority, static_cast<float>(std::uint32_t(1) << 30U));
+        }
+        continue;
       }
-      continue;
-    }
-    const vector3 direction = normalized(subtract(bounds.center, context.camera.position));
-    if (allow_imagery_split) {
-      double extent = 0.0;
-      for (std::size_t axis = 0U; axis < 3U; ++axis) {
-        const double alignment = dot(direction, bounds.axes[axis]);
-        extent += 2.0 * bounds.half_side[axis] * std::sqrt(std::max(0.0, 1.0 - alignment * alignment));
+      const vector3 direction = normalized(subtract(bounds.center, context.camera.position));
+      if (allow_imagery_split) {
+        double extent = 0.0;
+        for (std::size_t axis = 0U; axis < 3U; ++axis) {
+          const double alignment = dot(direction, bounds.axes[axis]);
+          extent += 2.0 * bounds.half_side[axis] * std::sqrt(std::max(0.0, 1.0 - alignment * alignment));
+        }
+        // Only visible, spatially oversized fragments compete for a split.
+        // The ordinary dependency and complete-cut budgets still admit it.
+        result.priority = std::max(result.priority, static_cast<float>(
+            context.terrain_threshold * extent / (distance * imagery_span_scale * context.imagery_span)));
       }
-      // Only visible, spatially oversized fragments compete for a split.
-      // The ordinary dependency and complete-cut budgets still admit it.
-      result.priority = std::max(result.priority, static_cast<float>(
-          context.terrain_threshold * extent / (distance * imagery_span_scale * context.imagery_span)));
+      if (post_dem && context.terminal_curvature_only) {
+        // Spherical chord sagitta error for zero-residual patches past DEM + 1:
+        // e_curve = (edge / N)^2 / (8 * R), projected by 1 / distance.
+        const double edge = std::max(2.0 * bounds.half_side[0U], 2.0 * bounds.half_side[1U]);
+        const double step = edge / static_cast<double>(context.patch_dimension);
+        const double sagitta = (step * step) / (8.0 * context.radius);
+        result.priority = std::max(result.priority, static_cast<float>(sagitta / distance));
+      } else {
+        result.priority = std::max(result.priority, static_cast<float>(
+            std::sqrt(projected_area(bounds, direction)) /
+            (static_cast<double>(context.patch_dimension) * distance)));
+      }
+    } else if (ring_enabled && !result.visible) {
+      if (dot(bounds.center, context.camera.position) <= 0.0) continue;
+      const double d_target = distance_to(bounds, context.ground_target);
+      if (d_target > context.base_ring_radius_metres) continue;
+      in_ring = true;
+      if (level < ring_max_level && !result.terminal_no_data) {
+        const double ring_area = 4.0 * bounds.half_side[0U] * bounds.half_side[1U];
+        const double denom = static_cast<double>(context.patch_dimension) *
+                             std::max(d_target, context.ring_range);
+        if (denom > 0.0 && ring_area > 0.0) {
+          const double raw = std::sqrt(ring_area) / denom;
+          const double scaled = raw * (static_cast<double>(context.terrain_threshold) /
+                                       static_cast<double>(context.base_ring_threshold));
+          ring_priority = std::max(ring_priority, static_cast<float>(scaled));
+        }
+      }
     }
-    if (post_dem && context.terminal_curvature_only) {
-      // Spherical chord sagitta error for zero-residual patches past DEM + 1:
-      // e_curve = (edge / N)^2 / (8 * R), projected by 1 / distance.
-      const double edge = std::max(2.0 * bounds.half_side[0U], 2.0 * bounds.half_side[1U]);
-      const double step = edge / static_cast<double>(context.patch_dimension);
-      const double sagitta = (step * step) / (8.0 * context.radius);
-      result.priority = std::max(result.priority, static_cast<float>(sagitta / distance));
-    } else {
-      result.priority = std::max(result.priority, static_cast<float>(
-          std::sqrt(projected_area(bounds, direction)) /
-          (static_cast<double>(context.patch_dimension) * distance)));
-    }
+  }
+  if (!result.visible && in_ring) {
+    result.base_ring = true;
+    result.priority = ring_priority;
   }
   return result;
 }
@@ -570,10 +630,14 @@ struct cylindrical_lod_controller::implementation {
     std::size_t level = 0U;
     core::grid_point id{{0, 0, 0}};
     std::uint64_t error_order = 0U;
+    bool visible = true;
   };
 
   struct refine_less {
     bool operator()(const candidate& left, const candidate& right) const {
+      if (left.visible != right.visible) {
+        return left.visible;
+      }
       if (left.error_order != right.error_order) {
         return left.error_order > right.error_order;
       }
@@ -717,6 +781,8 @@ struct cylindrical_lod_controller::implementation {
   std::size_t visible_mesh_capacity = 0U;
   std::size_t split_capacity = 0U;
   mesh_cut_cost visible_mesh_cost;
+  std::size_t horizon_ring_fragments = 0U;
+  bool any_ring_suppressed = false;
   std::size_t admitted_splits = 0U;
   bool admission_limited = false;
   bool coarsening_only = false;
@@ -736,7 +802,9 @@ struct cylindrical_lod_controller::implementation {
   // Capacity reclamation orders complete sibling closures by error rather
   // than the level-first order used by normal threshold coarsening.
   std::set<candidate, refine_less> reclaimable_coarsenings;
+  std::set<candidate, refine_less> reclaimable_ring_coarsenings;
   std::set<resource_key> dirty_nodes;
+  std::set<resource_key> ring_cap_blocked;
   // A split is protected on behalf of an unfinished requesting diamond, not
   // forever for this camera. Completed requests release their dependency pins.
   std::map<resource_key, resource_key> refinement_protected;
@@ -763,6 +831,10 @@ struct cylindrical_lod_controller::implementation {
   bool evaluated_terminal_curvature_only = false;
   bool evaluated_allow_speculative = false;
   bool evaluated_has_data_cap = false;
+  double evaluated_base_ring_radius_metres = 0.0;
+  float evaluated_base_ring_threshold = 0.0F;
+  std::size_t evaluated_max_horizon_fragments = 150U;
+  std::size_t evaluated_horizon_max_level = 18U;
   std::map<resource_key, node_dem_state> node_dem_states;
   bool view_initialized = false;
   bool scanning_priorities = false;
@@ -788,6 +860,8 @@ struct cylindrical_lod_controller::implementation {
     std::set<candidate, refine_less>::const_iterator frontier;
     std::size_t frontier_count = 0U;
     float inherited_priority = 0.0F;
+    bool inherited_visible = false;
+    bool visible_demand_pending = false;
     std::array<dependency_frame, 41U> path;
     std::size_t depth = 0U;
     std::array<lod_record_request, 16U> speculative;
@@ -827,9 +901,13 @@ struct cylindrical_lod_controller::implementation {
     ready_refinements.clear();
     ready_coarsenings.clear();
     reclaimable_coarsenings.clear();
+    reclaimable_ring_coarsenings.clear();
     visible_mesh_cost = mesh_cut_cost();
+    horizon_ring_fragments = 0U;
+    any_ring_suppressed = false;
     admitted_splits = 0U;
     dirty_nodes.clear();
+    ring_cap_blocked.clear();
     refinement_protected.clear();
     coarsening_requests.clear();
     reclaim_cursor_valid = false;
@@ -846,6 +924,10 @@ struct cylindrical_lod_controller::implementation {
     evaluated_terminal_curvature_only = false;
     evaluated_allow_speculative = false;
     evaluated_has_data_cap = false;
+    evaluated_base_ring_radius_metres = 0.0;
+    evaluated_base_ring_threshold = 0.0F;
+    evaluated_max_horizon_fragments = 150U;
+    evaluated_horizon_max_level = 18U;
     node_dem_states.clear();
     scanning_priorities = false;
     scan_level = 0U;
@@ -900,17 +982,24 @@ struct cylindrical_lod_controller::implementation {
     published_cut.leaf_count_by_level.push_back(8U);
   }
 
+  std::size_t current_ring_max_level() const {
+    return std::min(maximum_level,
+                    std::min(evaluated_horizon_max_level, evaluated_maximum_data_level));
+  }
+
   static candidate make_candidate(const lod_patch& patch, float threshold) {
     candidate result;
     result.level = patch.level;
     result.id = patch.id;
     result.error_order = priority_order_key(patch.priority, threshold);
+    result.visible = patch.visible;
     return result;
   }
 
   candidate make_reclaim_candidate(const lod_patch& patch) const {
     auto result = make_candidate(patch, evaluated_threshold);
     result.error_order = ~result.error_order;
+    result.visible = true;
     return result;
   }
 
@@ -919,11 +1008,13 @@ struct cylindrical_lod_controller::implementation {
     desired_refinements.erase(refine_key);
     ready_refinements.erase(refine_key);
     ready_coarsenings.erase(make_candidate(patch, evaluated_threshold));
-    reclaimable_coarsenings.erase(make_reclaim_candidate(patch));
+    const candidate reclaim_key = make_reclaim_candidate(patch);
+    reclaimable_coarsenings.erase(reclaim_key);
+    reclaimable_ring_coarsenings.erase(reclaim_key);
   }
 
   void classify(const lod_patch& patch, const node& state) {
-    if (state.leaf && patch.visible &&
+    if (state.leaf && (patch.visible || patch.base_ring) &&
         patch.priority > evaluated_threshold && patch.level < maximum_level) {
       const candidate key = make_candidate(patch, evaluated_threshold);
       desired_refinements.insert(key);
@@ -937,7 +1028,11 @@ struct cylindrical_lod_controller::implementation {
       }
     }
     if (!state.leaf && can_coarsen(patch.level, state)) {
-      reclaimable_coarsenings.insert(make_reclaim_candidate(patch));
+      const candidate reclaim_key = make_reclaim_candidate(patch);
+      reclaimable_coarsenings.insert(reclaim_key);
+      if (!patch.visible && patch.base_ring && patch.level < current_ring_max_level()) {
+        reclaimable_ring_coarsenings.insert(reclaim_key);
+      }
       // Selection has one requested error, like the desktop CBDAM cut. A
       // parent already meeting it must not retain optional finer children
       // forever after zooming out. Persistent queues, dependency protection
@@ -976,18 +1071,26 @@ struct cylindrical_lod_controller::implementation {
     }
   }
 
-  void account_node(std::size_t level, node& state, bool visible) {
+  void account_node(std::size_t level, node& state, bool visible, bool base_ring = false) {
     const bool present = state.has_fragment[0U] || state.has_fragment[1U];
     track_membership(active_leaves, &node::active_leaf_slot, level, state, present && state.leaf);
     track_membership(active_parents, &node::active_parent_slot, level, state, present && !state.leaf);
     admitted_splits -= state.accounted_split ? 1U : 0U;
+    const bool active_visible = visible || base_ring;
+    const bool ring_eligible = state.leaf && base_ring && !visible &&
+        level <= current_ring_max_level();
     for (std::uint8_t fragment = 0U; fragment < 2U; ++fragment) {
       const auto bit = std::uint8_t(1U << fragment);
       if (state.accounted_fragment_mask & bit) visible_mesh_cost.remove(state.texture_patterns[fragment]);
-      const bool charged = level > 0U && state.leaf && visible && state.has_fragment[fragment];
+      const bool charged = level > 0U && state.leaf && active_visible && state.has_fragment[fragment];
       if (charged) visible_mesh_cost.add(state.texture_patterns[fragment]);
       state.accounted_fragment_mask = charged ? state.accounted_fragment_mask | bit
           : state.accounted_fragment_mask & ~bit;
+      if (state.accounted_ring_fragment_mask & bit) --horizon_ring_fragments;
+      const bool ring_charged = ring_eligible && state.has_fragment[fragment];
+      if (ring_charged) ++horizon_ring_fragments;
+      state.accounted_ring_fragment_mask = ring_charged ? state.accounted_ring_fragment_mask | bit
+          : state.accounted_ring_fragment_mask & ~bit;
     }
     state.accounted_split = !state.leaf;
     admitted_splits += state.accounted_split ? 1U : 0U;
@@ -997,7 +1100,9 @@ struct cylindrical_lod_controller::implementation {
     const auto patch = evaluated_patches.find({level, state.diamond.id()});
     // New children reserve visible fragments until their bounded priority
     // work proves them invisible. Existing nodes retain their evaluated view.
-    account_node(level, state, patch == evaluated_patches.end() || patch->second.visible);
+    account_node(level, state,
+        patch == evaluated_patches.end() || patch->second.visible,
+        patch != evaluated_patches.end() && patch->second.base_ring);
   }
 
   void refresh_node(const resource_key& key, const selection_context& view) {
@@ -1016,7 +1121,7 @@ struct cylindrical_lod_controller::implementation {
       return;
     }
     const lod_patch patch = priority(key.first, found->second, view);
-    account_node(key.first, found->second, patch.visible);
+    account_node(key.first, found->second, patch.visible, patch.base_ring);
     evaluated_patches[key] = patch;
     if (request_priority(key) == 0.0F) release_refinement_request(key);
     classify(patch, found->second);
@@ -1042,7 +1147,10 @@ struct cylindrical_lod_controller::implementation {
   bool same_view(float threshold, const camera_snapshot& camera) const {
     return view_initialized && threshold == evaluated_threshold &&
         camera.position == evaluated_camera.position &&
-        camera.clip_planes == evaluated_camera.clip_planes;
+        camera.clip_planes == evaluated_camera.clip_planes &&
+        (evaluated_base_ring_radius_metres == 0.0 ||
+         (camera.distance == evaluated_camera.distance &&
+          camera.view == evaluated_camera.view));
   }
 
   void start_priority_scan(float threshold, const camera_snapshot& camera) {
@@ -1057,8 +1165,10 @@ struct cylindrical_lod_controller::implementation {
     ready_refinements.clear();
     ready_coarsenings.clear();
     reclaimable_coarsenings.clear();
+    reclaimable_ring_coarsenings.clear();
     // A full scan includes any mutations left by the previous step.
     dirty_nodes.clear();
+    ring_cap_blocked.clear();
     refinement_protected.clear();
     coarsening_requests.clear();
     reclaim_cursor_valid = false;
@@ -1284,7 +1394,7 @@ struct cylindrical_lod_controller::implementation {
     const auto state = levels[request.first].find(request.second);
     const auto patch = evaluated_patches.find(request);
     return state != levels[request.first].end() && state->second.leaf &&
-        patch != evaluated_patches.end() && patch->second.visible &&
+        patch != evaluated_patches.end() && (patch->second.visible || patch->second.base_ring) &&
         patch->second.priority > evaluated_threshold &&
         !indexed_resources.detail_unavailable(request.first, request.second)
         ? patch->second.priority : 0.0F;
@@ -1297,9 +1407,15 @@ struct cylindrical_lod_controller::implementation {
 
   bool refinement_deferred(const resource_key& key, const resource_key& request) const {
     const auto found = coarsening_requests.find(key);
-    return found != coarsening_requests.end() && found->second != request &&
-        request_priority(found->second) > 0.0F &&
-        request_priority(found->second) >= request_priority(request);
+    if (found == coarsening_requests.end() || found->second == request) return false;
+    const auto req_patch = evaluated_patches.find(request);
+    const auto owner_patch = evaluated_patches.find(found->second);
+    if (req_patch != evaluated_patches.end() && req_patch->second.visible &&
+        owner_patch != evaluated_patches.end() && !owner_patch->second.visible) {
+      return false;
+    }
+    const float owner_prio = request_priority(found->second);
+    return owner_prio > 0.0F && owner_prio >= request_priority(request);
   }
 
   void release_refinement_request(const resource_key& request) {
@@ -1370,6 +1486,7 @@ struct cylindrical_lod_controller::implementation {
     parent->second.leaf = true;
     unpublished_topology = true;
     refinement_protected.erase({level, id});
+    ring_cap_blocked.clear();
     reclaim_cursor_valid = false;
     account_mutation(level, parent->second);
     dirty_node_and_parents(level, id);
@@ -1399,7 +1516,7 @@ struct cylindrical_lod_controller::implementation {
         const auto patch = evaluated_patches.find({level + 1U, child.diamond.id()});
         // Match account_mutation: an unmeasured child is reserved as visible.
         // An existing child can already be owned by the neighbouring parent.
-        if (patch != evaluated_patches.end() && !patch->second.visible) continue;
+        if (patch != evaluated_patches.end() && !patch->second.visible && !patch->second.base_ring) continue;
         if (existing) {
           if (existing->leaf && !existing->has_fragment[child_fragment]) cost.add(existing->texture_patterns[child_fragment]);
         } else {
@@ -1413,7 +1530,7 @@ struct cylindrical_lod_controller::implementation {
 
   bool reclaim_for_refinement(const resource_key& request, std::size_t active_level,
                               const refinement_path& path, std::size_t& changes,
-                              const step_clock& clock) {
+                              const step_clock& clock, bool ring_only = false) {
     const auto goal = evaluated_patches.find(request);
     if (goal == evaluated_patches.end()) return false;
     const float maximum_loss = goal->second.priority * 0.75F;
@@ -1423,12 +1540,13 @@ struct cylindrical_lod_controller::implementation {
       // capacity-driven swaps that lose precision.
       return error <= evaluated_threshold || error < maximum_loss;
     };
-    auto it = reclaim_cursor_valid && reclaim_goal == request
-        ? reclaimable_coarsenings.upper_bound(reclaim_after) : reclaimable_coarsenings.begin();
-    while (it != reclaimable_coarsenings.end()) {
+    const auto& pool = ring_only ? reclaimable_ring_coarsenings : reclaimable_coarsenings;
+    auto it = !ring_only && reclaim_cursor_valid && reclaim_goal == request
+        ? pool.upper_bound(reclaim_after) : pool.begin();
+    while (it != pool.end()) {
       if (clock.expired()) return false;
       const candidate victim = *it++;
-      reclaim_goal = request; reclaim_after = victim; reclaim_cursor_valid = true;
+      if (!ring_only) { reclaim_goal = request; reclaim_after = victim; reclaim_cursor_valid = true; }
       const auto found = evaluated_patches.find({victim.level, victim.id});
       if (found == evaluated_patches.end()) continue;
       // Heap order is increasing own error; unfinished requests can only raise
@@ -1451,16 +1569,132 @@ struct cylindrical_lod_controller::implementation {
       ++changes;
       return true;
     }
-    reclaim_cursor_valid = false;
+    if (!ring_only) reclaim_cursor_valid = false;
+    return false;
+  }
+
+  selection_context make_view_context(
+      const camera_snapshot& camera, float threshold,
+      const std::vector<lod_detail_key>& unavailable) const {
+    selection_context view(radius, patch_dimension, camera, maximum_level,
+                           maximum_node_count, unavailable);
+    view.imagery_span = evaluated_imagery_span;
+    view.terrain_threshold = threshold;
+    view.maximum_imagery_anchor_depth = evaluated_imagery_depth;
+    view.effective_maximum_data_level = evaluated_maximum_data_level;
+    view.terminal_curvature_only = evaluated_terminal_curvature_only;
+    view.base_ring_radius_metres = evaluated_base_ring_radius_metres;
+    view.base_ring_threshold = evaluated_base_ring_threshold;
+    view.horizon_max_level = evaluated_horizon_max_level;
+    view.node_dem_states = &node_dem_states;
+    return view;
+  }
+
+  std::size_t count_closure_splits(std::size_t level, const core::grid_point& id,
+                                   std::array<resource_key, 32U>& visited,
+                                   std::size_t& visited_count) const {
+    if (level >= levels.size() || visited_count >= visited.size()) return 0U;
+    const resource_key key(level, id);
+    for (std::size_t i = 0U; i < visited_count; ++i) {
+      if (visited[i] == key) return 0U;
+    }
+    visited[visited_count++] = key;
+    const auto found = levels[level].find(id);
+    if (found == levels[level].end() || !found->second.leaf) return 0U;
+    std::size_t splits = 1U;
+    if (level > 0U) {
+      for (std::size_t f = 0U; f < 2U; ++f) {
+        if (!found->second.has_fragment[f] && valid_fragment(found->second.diamond, f)) {
+          splits += count_closure_splits(level - 1U, found->second.diamond.parent_id(f), visited, visited_count);
+        }
+      }
+    }
+    return splits;
+  }
+
+  std::size_t ring_fragments_after_split(std::size_t level, const node& parent,
+                                         const selection_context& view) const {
+    std::size_t count = horizon_ring_fragments;
+    const std::size_t ring_max = current_ring_max_level();
+    for (std::uint8_t f = 0U; f < 2U; ++f) {
+      if (parent.accounted_ring_fragment_mask & (1U << f)) --count;
+      if (!parent.has_fragment[f] || level + 1U > ring_max) continue;
+      for (std::size_t c = 0U; c < 2U; ++c) {
+        const core::grid_diamond child = parent.diamond.cylindrical_child_diamond(f, c);
+        const auto child_id = child.id();
+        const auto child_fragment = fragment_from_parent(child, parent.diamond.id());
+        const node* existing = nullptr;
+        if (level + 1U < levels.size()) {
+          const auto found = levels[level + 1U].find(child_id);
+          if (found != levels[level + 1U].end()) existing = &found->second;
+        }
+        if (existing) {
+          if (!existing->leaf || existing->has_fragment[child_fragment]) continue;
+          const auto patch = evaluated_patches.find({level + 1U, child_id});
+          if (patch == evaluated_patches.end() || (patch->second.base_ring && !patch->second.visible)) ++count;
+        } else {
+          const oriented_box child_box = make_box(child, view.transform,
+              parent.fragment_minimum[f], parent.fragment_maximum[f]);
+          if (!is_visible(child_box, view.camera.clip_planes) &&
+              dot(child_box.center, view.camera.position) > 0.0 &&
+              distance_to(child_box, view.ground_target) <= view.base_ring_radius_metres) {
+            ++count;
+          }
+        }
+      }
+    }
+    return count;
+  }
+
+  std::size_t projected_ring_fragments(std::size_t level, const node& leaf,
+                                       const selection_context& view) const {
+    if (level > 0U && ((!leaf.has_fragment[0U] && valid_fragment(leaf.diamond, 0U)) ||
+                       (!leaf.has_fragment[1U] && valid_fragment(leaf.diamond, 1U)))) {
+      std::array<resource_key, 32U> visited{};
+      std::size_t visited_count = 0U;
+      return horizon_ring_fragments + 2U * count_closure_splits(level, leaf.diamond.id(), visited, visited_count);
+    }
+    return ring_fragments_after_split(level, leaf, view);
+  }
+
+  bool has_reclaimable_ring_victim(float request_prio, const request_cursor* cursor = nullptr,
+                                   std::size_t needed = 1U) const {
+    const float maximum_loss = request_prio * 0.75F;
+    std::size_t available = 0U;
+    for (const candidate& victim : reclaimable_ring_coarsenings) {
+      const auto found = evaluated_patches.find({victim.level, victim.id});
+      if (found == evaluated_patches.end()) continue;
+      if (found->second.priority > evaluated_threshold &&
+          found->second.priority >= maximum_loss) break;
+      const float prot = protected_priority({victim.level, victim.id});
+      if (prot > evaluated_threshold && prot >= maximum_loss) continue;
+      if (cursor) {
+        bool on_path = false;
+        for (std::size_t i = 0U; i < cursor->depth && !on_path; ++i) {
+          const auto& frame = cursor->path[i];
+          if (frame.key.first != victim.level + 1U || frame.key.first >= levels.size()) continue;
+          const auto child = levels[frame.key.first].find(frame.key.second);
+          if (child == levels[frame.key.first].end()) continue;
+          for (std::size_t f = 0U; f < 2U; ++f) {
+            if (valid_fragment(child->second.diamond, f) &&
+                child->second.diamond.parent_id(f) == victim.id) on_path = true;
+          }
+        }
+        if (on_path) continue;
+      }
+      if (++available >= needed) return true;
+    }
     return false;
   }
 
   bool refine(std::size_t level, const core::grid_point& id,
               const resource_index& resources,
+              const selection_context& view,
+              bool request_is_base_ring,
               std::size_t& change_count,
               std::size_t maximum_change_count,
               const step_clock& clock, const resource_key& request,
-              refinement_path& path, bool& reclaimed) {
+              refinement_path& path, bool& reclaimed, bool& ring_blocked) {
     if (level >= maximum_level || level >= levels.size() ||
         change_count >= maximum_change_count ||
         clock.expired() ||
@@ -1475,6 +1709,23 @@ struct cylindrical_lod_controller::implementation {
     if (level == 0U && !resources.root_available(id)) {
       return false;
     }
+    if (request_is_base_ring && level == request.first && id == request.second &&
+        evaluated_base_ring_radius_metres > 0.0 && evaluated_max_horizon_fragments > 0U) {
+      const std::size_t projected = projected_ring_fragments(level, current->second, view);
+      if (projected > evaluated_max_horizon_fragments) {
+        const std::size_t needed = (projected - evaluated_max_horizon_fragments + 1U) / 2U;
+        const auto goal = evaluated_patches.find(request);
+        if (goal != evaluated_patches.end() &&
+            has_reclaimable_ring_victim(goal->second.priority, nullptr, needed)) {
+          reclaimed = reclaim_for_refinement(request, level, path, change_count, clock, true);
+        }
+        if (!reclaimed) {
+          ring_blocked = true;
+          release_refinement_request(request);
+        }
+        return false;
+      }
+    }
 
     if (level > 0U) {
       for (std::size_t fragment = 0U; fragment < 2U; ++fragment) {
@@ -1483,8 +1734,9 @@ struct cylindrical_lod_controller::implementation {
             valid_fragment(current->second.diamond, fragment)) {
           const core::grid_point parent_id =
               current->second.diamond.parent_id(fragment);
-          const bool ready = refine(level - 1U, parent_id, resources,
-              change_count, maximum_change_count, clock, request, path, reclaimed);
+          const bool ready = refine(level - 1U, parent_id, resources, view,
+              request_is_base_ring, change_count, maximum_change_count, clock,
+              request, path, reclaimed, ring_blocked);
           // Preserve one unresolved dependency path. Completing a different
           // branch must not reclaim the first branch while its data is pending.
           if (!ready) return false;
@@ -1503,6 +1755,16 @@ struct cylindrical_lod_controller::implementation {
       }
     }
     if (!resources.detail_available(level, id) || change_count >= maximum_change_count || clock.expired()) return false;
+    if (request_is_base_ring && evaluated_base_ring_radius_metres > 0.0 &&
+        evaluated_max_horizon_fragments > 0U &&
+        ring_fragments_after_split(level, current->second, view) > evaluated_max_horizon_fragments) {
+      reclaimed = reclaim_for_refinement(request, level, path, change_count, clock, true);
+      if (!reclaimed) {
+        ring_blocked = true;
+        release_refinement_request(request);
+      }
+      return false;
+    }
     // Quote this local closure with the same layout certificate as production.
     // This is a target-cut cost, not a refund of the displayed parent's buffers.
     if (node_count + 4U > admission_node_count ||
@@ -1544,7 +1806,12 @@ struct cylindrical_lod_controller::implementation {
         inserted.first->second.has_fragment[child_fragment] = true;
         const bool bounds_changed = synchronize_height(level + 1U, inserted.first->second);
         if (inserted.second && !bounds_changed) refresh_bounds(inserted.first->second, transform);
-        account_mutation(level + 1U, inserted.first->second);
+        if (view.base_ring_radius_metres > 0.0) {
+          const lod_patch child_patch = priority(level + 1U, inserted.first->second, view);
+          account_node(level + 1U, inserted.first->second, child_patch.visible, child_patch.base_ring);
+        } else {
+          account_mutation(level + 1U, inserted.first->second);
+        }
         dirty_node_and_parents(level + 1U, child.id());
       }
     }
@@ -1555,6 +1822,7 @@ struct cylindrical_lod_controller::implementation {
     refinement_protected[{level, id}] = request;
     coarsening_requests.erase({level, id});
     release_refinement_request({level, id});
+    ring_cap_blocked.clear();
     reclaim_cursor_valid = false;
     dirty_node_and_parents(level, id);
     return true;
@@ -1613,6 +1881,7 @@ struct cylindrical_lod_controller::implementation {
       requests.converged = false;
     } else if (readiness != refinement_readiness::unavailable) {
       requests.converged = false;
+      if (requests.inherited_visible) requests.visible_demand_pending = true;
       ++requests.frontier_count;
     }
   }
@@ -1673,6 +1942,9 @@ struct cylindrical_lod_controller::implementation {
         }
       }
     };
+    static const std::vector<lod_detail_key> no_unavailable;
+    const selection_context ring_view = make_view_context(
+        evaluated_camera, evaluated_threshold, no_unavailable);
     while (!requests.finished && batch.work_count < maximum_work_count && batch.written < capacity) {
       ++batch.work_count;
       if (requests.root != levels[0U].end()) {
@@ -1703,7 +1975,29 @@ struct cylindrical_lod_controller::implementation {
           requests.consistent = false; requests.converged = false;
           continue;
         }
+        if (!patch->second.visible && patch->second.base_ring &&
+            evaluated_base_ring_radius_metres > 0.0) {
+          if (requests.visible_demand_pending ||
+              (!ready_refinements.empty() && ready_refinements.begin()->visible)) {
+            requests.converged = false;
+            requests.frontier = desired_refinements.end();
+            continue;
+          }
+          if (evaluated_max_horizon_fragments > 0U && next.level < levels.size()) {
+            if (ring_cap_blocked.count(key) != 0U) continue;
+            const auto node_it = levels[next.level].find(next.id);
+            if (node_it != levels[next.level].end()) {
+              const std::size_t projected = projected_ring_fragments(next.level, node_it->second, ring_view);
+              if (projected > evaluated_max_horizon_fragments &&
+                  !has_reclaimable_ring_victim(patch->second.priority, nullptr,
+                      (projected - evaluated_max_horizon_fragments + 1U) / 2U)) {
+                continue;
+              }
+            }
+          }
+        }
         requests.inherited_priority = patch->second.priority;
+        requests.inherited_visible = patch->second.visible;
         requests.path[requests.depth++] = {key, 0U, refinement_readiness::ready};
         continue;
       }
@@ -1722,6 +2016,15 @@ struct cylindrical_lod_controller::implementation {
         continue;
       }
       if (current.stage == 0U) {
+        if (!requests.inherited_visible &&
+            evaluated_base_ring_radius_metres > 0.0 &&
+            evaluated_max_horizon_fragments > 0U &&
+            ring_fragments_after_split(level, found->second, ring_view) >
+                evaluated_max_horizon_fragments &&
+            !has_reclaimable_ring_victim(requests.inherited_priority, &requests)) {
+          finish_dependency(refinement_readiness::unavailable);
+          continue;
+        }
         if (indexed_resources.detail_unavailable(level, id)) {
           emit(lod_record_kind::detail, current.key, requests.inherited_priority);
           finish_dependency(refinement_readiness::unavailable);
@@ -1729,7 +2032,9 @@ struct cylindrical_lod_controller::implementation {
           const bool available = indexed_resources.detail_available(level, id);
           if (!available) {
             emit(lod_record_kind::detail, current.key, requests.inherited_priority);
-            queue_speculative(level, found->second, requests.inherited_priority);
+            if (requests.inherited_visible) {
+              queue_speculative(level, found->second, requests.inherited_priority);
+            }
           }
           finish_dependency(available && indexed_resources.root_available(id)
               ? refinement_readiness::ready : refinement_readiness::waiting);
@@ -1751,7 +2056,9 @@ struct cylindrical_lod_controller::implementation {
         finish_dependency(current.readiness);
       } else {
         emit(lod_record_kind::detail, current.key, requests.inherited_priority);
-        queue_speculative(level, found->second, requests.inherited_priority);
+        if (requests.inherited_visible) {
+          queue_speculative(level, found->second, requests.inherited_priority);
+        }
         finish_dependency(refinement_readiness::waiting);
       }
     }
@@ -1764,6 +2071,49 @@ struct cylindrical_lod_controller::implementation {
     return batch;
   }
 
+  void refresh_emitted_ring_cap(const selection_context& view) {
+    if (evaluated_base_ring_radius_metres <= 0.0 ||
+        evaluated_max_horizon_fragments == 0U ||
+        horizon_ring_fragments <= evaluated_max_horizon_fragments) {
+      if (any_ring_suppressed) {
+        for (const auto& leaf : active_leaves) leaf.state->base_ring_suppressed = false;
+        any_ring_suppressed = false;
+      }
+      return;
+    }
+    const std::size_t ring_max = current_ring_max_level();
+    for (const auto& leaf : active_leaves) {
+      leaf.state->base_ring_suppressed =
+          leaf.level <= ring_max && leaf.state->accounted_ring_fragment_mask != 0U;
+    }
+    std::size_t kept = 0U;
+    while (kept < evaluated_max_horizon_fragments) {
+      node* best = nullptr;
+      double best_d = std::numeric_limits<double>::max();
+      std::size_t best_level = 0U;
+      std::size_t best_frags = 0U;
+      for (const auto& leaf : active_leaves) {
+        if (!leaf.state->base_ring_suppressed) continue;
+        std::size_t frags = 0U;
+        double d = std::numeric_limits<double>::max();
+        for (std::size_t f = 0U; f < 2U; ++f) {
+          if (!leaf.state->has_fragment[f]) continue;
+          ++frags;
+          d = std::min(d, distance_to(leaf.state->bounds[f], view.ground_target));
+        }
+        if (kept + frags > evaluated_max_horizon_fragments) continue;
+        if (!best || d < best_d || (d == best_d && (leaf.level < best_level ||
+            (leaf.level == best_level && morton_less()(leaf.state->diamond.id(), best->diamond.id()))))) {
+          best = leaf.state; best_d = d; best_level = leaf.level; best_frags = frags;
+        }
+      }
+      if (!best) break;
+      best->base_ring_suppressed = false;
+      kept += best_frags;
+    }
+    any_ring_suppressed = true;
+  }
+
   lod_cut make_cut(const camera_snapshot& camera,
                    const lod_resource_state& resources,
                    bool converged,
@@ -1773,15 +2123,8 @@ struct cylindrical_lod_controller::implementation {
     if (!configured()) {
       return result;
     }
-    selection_context view(radius, patch_dimension, camera, maximum_level,
-                           maximum_node_count,
-                           resources.unavailable_details);
-    view.imagery_span = evaluated_imagery_span;
-    view.terrain_threshold = evaluated_threshold;
-    view.maximum_imagery_anchor_depth = evaluated_imagery_depth;
-    view.effective_maximum_data_level = evaluated_maximum_data_level;
-    view.terminal_curvature_only = evaluated_terminal_curvature_only;
-    view.node_dem_states = &node_dem_states;
+    const selection_context view = make_view_context(
+        camera, evaluated_threshold, resources.unavailable_details);
     std::size_t graph_level_count = levels.size();
     while (graph_level_count > 1U &&
            levels[graph_level_count - 1U].empty()) {
@@ -1799,7 +2142,9 @@ struct cylindrical_lod_controller::implementation {
     result.patches.reserve(active_leaves.size());
     for (const auto& leaf : active_leaves) {
       ++result.leaf_count_by_level[leaf.level];
-      result.patches.push_back(cached_patch(leaf.level, *leaf.state, view));
+      lod_patch p = cached_patch(leaf.level, *leaf.state, view);
+      if (leaf.state->base_ring_suppressed) p.base_ring = false;
+      result.patches.push_back(p);
     }
     // Complete publication still copies and sorts all current members for
     // the existing contract. It is distinct from O(changes) membership work.
@@ -1886,6 +2231,10 @@ struct cylindrical_lod_controller::implementation {
     if (!configured() || !std::isfinite(threshold) || threshold < 0.0F ||
         !std::isfinite(budget.maximum_elapsed_milliseconds) ||
         budget.maximum_elapsed_milliseconds < 0.0 ||
+        !std::isfinite(budget.base_ring_radius_metres) ||
+        budget.base_ring_radius_metres < 0.0 ||
+        !std::isfinite(budget.base_ring_threshold) ||
+        budget.base_ring_threshold < 0.0F ||
         (resources && input_mode == resource_mode::incremental) ||
         (!resources && input_mode == resource_mode::vectors)) {
       return progress;
@@ -1893,6 +2242,7 @@ struct cylindrical_lod_controller::implementation {
     const auto previous_capacity = admission_node_count;
     const auto previous_mesh_bytes = visible_mesh_capacity;
     const auto previous_splits = split_capacity;
+    const auto previous_max_horizon_fragments = evaluated_max_horizon_fragments;
     admission_node_count = budget.maximum_node_count == 0U ? maximum_node_count
         : std::min(maximum_node_count, budget.maximum_node_count);
     if (admission_node_count < 8U) return progress;
@@ -1907,15 +2257,18 @@ struct cylindrical_lod_controller::implementation {
     std::size_t priority_updates = 0U;
     visible_mesh_capacity = budget.maximum_visible_mesh_bytes;
     split_capacity = budget.maximum_split_count;
+    evaluated_max_horizon_fragments = budget.max_horizon_fragments;
     admission_limited = false;
     const bool capacity_changed = coarsening_only != budget.coarsening_only || previous_capacity != admission_node_count ||
-        previous_mesh_bytes != visible_mesh_capacity || previous_splits != split_capacity;
+        previous_mesh_bytes != visible_mesh_capacity || previous_splits != split_capacity ||
+        previous_max_horizon_fragments != evaluated_max_horizon_fragments;
     coarsening_only = budget.coarsening_only;
     if (capacity_changed) {
       for (const auto& guard : refinement_protected) dirty_nodes.insert(guard.first);
       refinement_protected.clear();
       for (const auto& waiting : coarsening_requests) dirty_nodes.insert(waiting.first);
       coarsening_requests.clear();
+      ring_cap_blocked.clear();
       reclaim_cursor_valid = false;
     }
     std::size_t effective_data_level = data_level_count ? data_level_count - 1U : 40U;
@@ -1929,25 +2282,30 @@ struct cylindrical_lod_controller::implementation {
                                      evaluated_has_data_cap != has_data_cap;
     evaluated_allow_speculative = budget.allow_speculative_requests;
     evaluated_has_data_cap = has_data_cap;
+    const double ring_radius = budget.base_ring_radius_metres > 0.0 && budget.base_ring_threshold > 0.0F
+        ? budget.base_ring_radius_metres : 0.0;
+    const float ring_threshold = ring_radius > 0.0 ? budget.base_ring_threshold : 0.0F;
+    const std::size_t ring_max_level = std::min<std::size_t>(budget.horizon_max_level, maximum_level);
     if (!same_view(threshold, camera) || evaluated_imagery_span != budget.imagery_anchor_span ||
         evaluated_imagery_depth != budget.maximum_imagery_anchor_depth ||
         evaluated_maximum_data_level != effective_data_level ||
-        evaluated_terminal_curvature_only != budget.terminal_curvature_only) {
+        evaluated_terminal_curvature_only != budget.terminal_curvature_only ||
+        evaluated_base_ring_radius_metres != ring_radius ||
+        evaluated_base_ring_threshold != ring_threshold ||
+        evaluated_horizon_max_level != ring_max_level) {
       evaluated_imagery_span = budget.imagery_anchor_span;
       evaluated_imagery_depth = budget.maximum_imagery_anchor_depth;
       evaluated_maximum_data_level = effective_data_level;
       evaluated_terminal_curvature_only = budget.terminal_curvature_only;
+      evaluated_base_ring_radius_metres = ring_radius;
+      evaluated_base_ring_threshold = ring_threshold;
+      evaluated_horizon_max_level = ring_max_level;
       start_priority_scan(threshold, camera);
     }
     static const std::vector<lod_detail_key> no_unavailable;
-    selection_context view(radius, patch_dimension, evaluated_camera,
-                           maximum_level, maximum_node_count,
-                           resources ? resources->unavailable_details : no_unavailable);
-    view.imagery_span = evaluated_imagery_span; view.terrain_threshold = threshold;
-    view.maximum_imagery_anchor_depth = evaluated_imagery_depth;
-    view.effective_maximum_data_level = evaluated_maximum_data_level;
-    view.terminal_curvature_only = evaluated_terminal_curvature_only;
-    view.node_dem_states = &node_dem_states;
+    const selection_context view = make_view_context(
+        evaluated_camera, threshold,
+        resources ? resources->unavailable_details : no_unavailable);
     std::size_t changes = 0U;
     const auto report = [&](bool ready, bool exhausted) {
       progress.valid = true;
@@ -2017,6 +2375,33 @@ struct cylindrical_lod_controller::implementation {
       if (!flush_priorities(view, budget, clock, priority_updates))
         return report(false, true);
     }
+    // Reclaim excess off-frustum HorizonBaseRing parents if the ring fragment
+    // count exceeds max_horizon_fragments (e.g. after camera rotation or budget shrink).
+    bool excess_ring_reclaimed = false;
+    while (!publish_checkpoint &&
+           evaluated_base_ring_radius_metres > 0.0 &&
+           evaluated_max_horizon_fragments > 0U &&
+           horizon_ring_fragments > evaluated_max_horizon_fragments &&
+           changes < budget.maximum_change_count && !clock.expired()) {
+      bool coarsened_any = false;
+      for (auto it = reclaimable_ring_coarsenings.begin();
+           it != reclaimable_ring_coarsenings.end(); ++it) {
+        const auto victim = *it;
+        if (protected_priority({victim.level, victim.id}) > 0.0F) continue;
+        if (coarsen(victim.level, victim.id, true)) {
+          ++changes;
+          coarsened_any = true;
+          excess_ring_reclaimed = true;
+          break;
+        }
+      }
+      if (!coarsened_any) break;
+      if (!flush_priorities(view, budget, clock, priority_updates))
+        return report(false, true);
+    }
+    if (!publish_checkpoint && !coarsening_only && budget.maximum_change_count > 0U) {
+      ring_cap_blocked.clear();
+    }
     std::vector<candidate> blocked;
     bool reclaimed_for_refinement = false;
     bool refinement_interrupted = false;
@@ -2024,11 +2409,21 @@ struct cylindrical_lod_controller::implementation {
            changes < budget.maximum_change_count && !clock.expired()) {
       const candidate next = *ready_refinements.begin();
       ready_refinements.erase(ready_refinements.begin());
-      refinement_path path{};
-      if (!refine(next.level, next.id, indexed_resources, changes,
-                  budget.maximum_change_count, clock, {next.level, next.id},
-                  path, reclaimed_for_refinement)) {
+      const auto next_patch = evaluated_patches.find({next.level, next.id});
+      const bool next_is_base_ring = next_patch != evaluated_patches.end() &&
+          next_patch->second.base_ring && !next_patch->second.visible;
+      if (excess_ring_reclaimed && next_is_base_ring) {
         blocked.push_back(next);
+        ring_cap_blocked.insert({next.level, next.id});
+        continue;
+      }
+      refinement_path path{};
+      bool ring_blocked = false;
+      if (!refine(next.level, next.id, indexed_resources, view, next_is_base_ring,
+                  changes, budget.maximum_change_count, clock, {next.level, next.id},
+                  path, reclaimed_for_refinement, ring_blocked)) {
+        blocked.push_back(next);
+        if (ring_blocked) ring_cap_blocked.insert({next.level, next.id});
         // A recursive dependency can yield after removing its requesting
         // candidate. Preserve that continuation separately from data waits.
         refinement_interrupted = changes >= budget.maximum_change_count || clock.expired();
@@ -2048,8 +2443,17 @@ struct cylindrical_lod_controller::implementation {
     // every refinement is waiting for records. Retrying that identical cut
     // cannot make progress; record arrival will dirty its priorities instead.
     // Inspect the queues before restoring attempted, blocked refinements.
+    const bool ring_over_cap = evaluated_base_ring_radius_metres > 0.0 &&
+        evaluated_max_horizon_fragments > 0U &&
+        horizon_ring_fragments > evaluated_max_horizon_fragments &&
+        std::any_of(reclaimable_ring_coarsenings.begin(),
+                    reclaimable_ring_coarsenings.end(),
+                    [&](const candidate& c) {
+                      return protected_priority({c.level, c.id}) == 0.0F;
+                    });
     const bool topology_pending = !ready_coarsenings.empty() ||
         (!coarsening_only && !ready_refinements.empty()) ||
+        ring_over_cap ||
         (!reclaimable_coarsenings.empty() &&
          (node_count > admission_node_count ||
           visible_mesh_over_capacity() ||
@@ -2066,6 +2470,7 @@ struct cylindrical_lod_controller::implementation {
     }
     published_request_frontier_count = budget.maximum_request_frontier_count;
     unpublished_topology = false;
+    refresh_emitted_ring_cap(view);
     return report(true, work_interrupted);
   }
 
@@ -2080,7 +2485,9 @@ struct cylindrical_lod_controller::implementation {
       const auto& leaf = active_leaves[first + i];
       // A coherent priority pass evaluated every present leaf. Reading only
       // cached rows keeps this operation independent of camera evaluation.
-      output[i] = evaluated_patches.at({leaf.level, leaf.state->diamond.id()});
+      lod_patch p = evaluated_patches.at({leaf.level, leaf.state->diamond.id()});
+      if (leaf.state->base_ring_suppressed) p.base_ring = false;
+      output[i] = p;
     }
     written = count;
     return true;
@@ -2100,7 +2507,8 @@ struct cylindrical_lod_controller::implementation {
       if (next_cut.patches.size() == published_cut.patches.size() &&
           std::equal(next_cut.patches.begin(), next_cut.patches.end(), published_cut.patches.begin(),
             [](const lod_patch& a, const lod_patch& b) {
-              return a.level == b.level && a.id == b.id && a.fragment_mask == b.fragment_mask && a.visible == b.visible;
+              return a.level == b.level && a.id == b.id && a.fragment_mask == b.fragment_mask &&
+                     a.visible == b.visible && a.base_ring == b.base_ring;
             })) {
         next_cut.core_all = published_cut.core_all;
         next_cut.core_visible = published_cut.core_visible;

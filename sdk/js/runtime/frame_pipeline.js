@@ -23,8 +23,8 @@ function label(value, maximum, name) {
 // logical cancellation never proves that native work or disposal has finished.
 class FramePipeline {
   constructor(options) {
-    const {tasks, transport, maximumConcurrentRequests = 6, maximumInputBytes = 8 * 1024 * 1024,
-      maximumResidentInputBytes = 0,
+    const {tasks, transport, maximumConcurrentRequests = 6, terrainConcurrentRequests, imageryConcurrentRequests,
+      maximumInputBytes = 8 * 1024 * 1024, maximumResidentInputBytes = 0,
       maximumCpuBytes = 64 * 1024 * 1024, maximumEntries = 4096, maximumDemands = 8192, maximumSources = 16,
       imageDecoder = null, maximumConcurrentDecodes = 2, maximumImageEntries = 256} = options
     for (const method of ['runBackground', 'destroy'])
@@ -32,6 +32,9 @@ class FramePipeline {
     if (!transport || typeof transport.fetch !== 'function') throw Error('Pipeline requires TransportHAL')
     this.tasks = tasks; this.transport = transport
     this.maximumConcurrentRequests = positive(maximumConcurrentRequests, 256, 'request concurrency')
+    this._splitPools = terrainConcurrentRequests !== undefined || imageryConcurrentRequests !== undefined
+    this.terrainConcurrentRequests = positive(terrainConcurrentRequests ?? this.maximumConcurrentRequests, 256, 'terrain request concurrency')
+    this.imageryConcurrentRequests = positive(imageryConcurrentRequests ?? this.maximumConcurrentRequests, 256, 'imagery request concurrency')
     this.maximumInputBytes = positive(maximumInputBytes, Number.MAX_SAFE_INTEGER, 'input byte budget')
     if (!Number.isSafeInteger(maximumResidentInputBytes) || maximumResidentInputBytes < 0 ||
         maximumResidentInputBytes >= this.maximumInputBytes)
@@ -74,31 +77,28 @@ class FramePipeline {
     return ++this.serial
   }
   createSource(identity, transport = this.transport) {
-    if (this.destroyed) throw Error('Pipeline is destroyed')
-    label(identity, 1024, 'source identity')
-    if (!transport || typeof transport.fetch !== 'function') throw Error('Invalid source transport')
-    if (this.sources.size === this.maximumSources) throw capacityError('Source count is full')
+    if (this.destroyed) throw Error('Pipeline destroyed')
+    label(identity, 1024, 'source')
+    if (!transport || typeof transport.fetch !== 'function') throw Error('Invalid transport')
+    if (this.sources.size === this.maximumSources) throw capacityError('Sources full')
     const token = Object.freeze({id: this.nextSerial(), identity})
     this.sources.set(token, {active: true, transport, entries: new Map(), images: new Map(), assets: new Map(), physical:0, queued:0})
     return token
   }
   prepareInput({source, key, url, maxBytes, timeoutMs, headers, priority = 0}) {
-    if (this.destroyed) throw Error('Pipeline is destroyed')
+    if (this.destroyed) throw Error('Pipeline destroyed')
     const owner = this.sources.get(source)
     if (!owner) throw Error('Unknown or released source')
-    label(key, 1024, 'content key'); label(url, 8192, 'request URL')
-    if (!Number.isFinite(priority)) throw Error('Invalid request priority')
+    label(key, 1024, 'key'); label(url, 8192, 'URL')
+    if (!Number.isFinite(priority)) throw Error('Invalid priority')
     const options = requestOptions({maxBytes, timeoutMs, headers})
-    // The browser collector and exact-size result can coexist. Reserve both
-    // before dispatch. Native browser/WX socket and allocator overhead is not
-    // represented as a JS-managed payload or a measured device memory total.
     const workspaceBytes = options.maxBytes * 2
     if (!Number.isSafeInteger(workspaceBytes) || !this.canReserveInputWorkspace(workspaceBytes))
-      throw capacityError('One response workspace exceeds the input budget')
+      throw capacityError('Workspace exceeds input budget')
     options.headers = headerObject(options.headers)
     const headerKeys = Object.keys(options.headers).sort()
     if (headerKeys.length > 32 || headerKeys.reduce((sum, name) => sum + name.length + options.headers[name].length, 0) > 16384)
-      throw Error('Request headers exceed the metadata limit')
+      throw Error('Headers exceed limit')
     Object.freeze(options.headers)
     const signature = JSON.stringify([url, maxBytes, options.timeoutMs, headerKeys.map(name => [name, options.headers[name]])])
     const prepared = {owner, key, url, options, signature, workspaceBytes, priority}
@@ -108,14 +108,14 @@ class FramePipeline {
   checkInputIdentity({owner, key, signature}) {
     if (!owner.active) throw Error('Unknown or released source')
     const entry = owner.entries.get(key)
-    if (entry && entry.signature !== signature) throw Error('Content identity has inconsistent request parameters')
+    if (entry && entry.signature !== signature) throw Error('Content identity inconsistent')
     const image = owner.images.get(key)
-    if (image && image.prepared.signature !== signature) throw Error('Content identity has inconsistent request parameters')
+    if (image && image.prepared.signature !== signature) throw Error('Content identity inconsistent')
   }
   requireDemand() {
     if (this.logicalDemand - this.internalInputDemand + this.imageLogicalDemand - this.internalImageDemand +
         this.coreLogicalDemand + this.cpuLogicalDemand - this.internalCpuDemand >= this.maximumDemands)
-      throw capacityError('Logical demand count is full')
+      throw capacityError('Demand full')
   }
   request(spec) { return this.requestInput(this.prepareInput(spec)).handle }
   // Derived buffers use private symbol keys, share the byte-cache LRU and
@@ -276,6 +276,10 @@ class FramePipeline {
     this.metrics.peakInputBytes = Math.max(this.metrics.peakInputBytes, this.inputBytes())
     this.metrics.peakCpuBytes = Math.max(this.metrics.peakCpuBytes || 0, this.cpuBytes())
   }
+  canStartInput(owner, isImage = false) {
+    if (!this._splitPools) return this.physicalInFlight < this.maximumConcurrentRequests
+    return owner.physical < (isImage ? this.imageryConcurrentRequests : this.terrainConcurrentRequests)
+  }
   action() {
     if (this.destroyed) return null
     const surface = this.surfaceAction()
@@ -292,10 +296,10 @@ class FramePipeline {
     if (image) {
       const input = image.owner.entries.get(image.key), needsRequest = !input || input.state === 'queued'
       const needsEntry = !input && this.entries.size >= this.maximumEntries
-      if ((!needsRequest || this.physicalInFlight < this.maximumConcurrentRequests) && (!needsEntry || this.lruHead))
+      if ((!needsRequest || this.canStartInput(image.owner, true)) && (!needsEntry || this.lruHead))
         candidates.push({kind: 'image', entry: image, bytes: image.maximumQuote.workBytes + (needsRequest ? image.prepared.workspaceBytes : 0), needsEntry})
     }
-    if (raw && this.physicalInFlight < this.maximumConcurrentRequests)
+    if (raw && this.canStartInput(raw.owner, false))
       candidates.push({kind: 'input', entry: raw, bytes: raw.workspaceBytes})
     candidates.sort((a, b) => b.entry.priority - a.entry.priority || a.entry.serial - b.entry.serial)
     for (const candidate of candidates)
@@ -322,9 +326,9 @@ class FramePipeline {
         else if (next.kind === 'decode') pipeline.startDecode(next.entry)
         else if (next.kind === 'image') pipeline.admitImage(next.entry)
         else pipeline.start(next.entry)
-        yield // One dispatch, admission or cache eviction per cooperative step.
+        yield next.kind // Attribute the slowest cooperative step to its operation.
       }
-    })())
+    })(), 'pipeline')
     this.pump = handle
     handle.promise.then(() => { this.pump = null; this.wake() }, error => {
       this.pump = null
@@ -529,13 +533,16 @@ class FramePipeline {
     // Decoding and disposal continue with their bytes and native slot charged.
     this.wake()
   }
-  failImage(entry, error) {
-    for (const consumer of entry.consumers) {
-      consumer.active = false; --this.imageLogicalDemand
-      if (consumer.internalGpu) --this.internalImageDemand
-      if (!consumer.delivered) consumer.reject(error)
+  _failImgC(entry, error) {
+    for (const c of entry.consumers) {
+      c.active = false; --this.imageLogicalDemand
+      if (c.internalGpu) --this.internalImageDemand
+      if (!c.delivered) c.reject(error)
     }
     entry.consumers.clear()
+  }
+  failImage(entry, error) {
+    this._failImgC(entry, error)
     if (entry.job) this.retireImage(entry); else this.dropImage(entry)
   }
   releaseImageInput(entry) {
@@ -567,12 +574,7 @@ class FramePipeline {
     }, error => {
       --this.imageRetirements; ++this.metrics.imageDisposalFailures
       entry.state = 'quarantined'; entry.cleanupError = error
-      for (const consumer of entry.consumers) {
-        consumer.active = false; --this.imageLogicalDemand
-        if (consumer.internalGpu) --this.internalImageDemand
-        if (!consumer.delivered) consumer.reject(error)
-      }
-      entry.consumers.clear()
+      this._failImgC(entry, error)
       this.wake(); this.finishDestroy()
     })
   }

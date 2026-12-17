@@ -1,5 +1,7 @@
 const fs = require('fs')
 const path = require('path')
+const {createHash} = require('crypto')
+const {execFileSync} = require('child_process')
 
 const output = process.argv[2] && path.resolve(process.argv[2])
 if (!output) throw new Error('Missing product site output directory')
@@ -43,6 +45,24 @@ if (release.schema !== 'terra.product-site-release.v1' ||
     !/^\d+\.\d+\.\d+$/.test(release.version) ||
     release.tag !== `v${release.version}`) {
   throw new Error('Product site release metadata is invalid')
+}
+// Check bytes in the archive users actually download against the served
+// demo, including the Worker and Wasm ABI pairing.
+const hash = data => createHash('sha256').update(data).digest('hex')
+const webPath = '/downloads/terra-sdk-' + release.version + '-web.tar.gz'
+const archive = path.join(output, webPath)
+if (release.web !== webPath || hash(fs.readFileSync(archive)) !== release.webSha256)
+  throw Error('Web archive checksum mismatch')
+const unpack = name => execFileSync('tar', ['-xOzf', archive, name], {maxBuffer: 2 * 1024 * 1024})
+const web = JSON.parse(unpack('manifest.json'))
+if (web.schema !== 'terra.web-release.v1' || web.version !== release.version ||
+    web.abi !== release.runtime.abi || web.protocol !== release.runtime.workerProtocol ||
+    web.files['terra_sdk.wasm'] !== release.runtime.wasmSha256)
+  throw Error('Web archive and demo runtime metadata differ')
+for (const file of ['terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.wasm']) {
+  const actual = hash(fs.readFileSync(path.join(output, 'assets', file)))
+  if (actual !== web.files[file] || actual !== hash(unpack(file)))
+    throw Error('Web archive and demo differ for ' + file)
 }
 const home = fs.readFileSync(path.join(output, 'index.html'), 'utf8')
 for (const href of ['/demo/globe/', '/demo/planar/', '/docs/quickstart/',

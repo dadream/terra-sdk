@@ -38,6 +38,18 @@ async function verifyPresentations() {
   good.frame(116.7)
   assert.equal(good.draws.length,3)
   clock.destroy()
+  const input = display()
+  input.setClock(102)
+  const move = () => input.coordinator.invalidate()
+  input.coordinator.request('input', move, 101)
+  await Promise.resolve()
+  assert.equal(input.draws.length, 2, 'A fresh pointer event can follow a cheap background draw')
+  input.coordinator.request('input', move, 102)
+  await Promise.resolve()
+  assert.equal(input.draws.length, 2, 'Repeated events must coalesce until the next frame')
+  input.frame(116.7)
+  assert.equal(input.draws.length, 3)
+  input.coordinator.destroy()
   for (const mode of ['camera','late','cancelled','input']) {
     const host = display(), coordinator = host.coordinator
     let active = true
@@ -53,33 +65,52 @@ async function verifyPresentations() {
     assert.equal(host.draws.length,2)
     coordinator.destroy()
   }
+  // Fresh display frame input preview submits via microtask without waiting for next rAF;
+  // same-display input holds for the next display callback.
+  const fresh = display()
+  fresh.setClock(116.7)
+  let ranInput = 0
+  fresh.coordinator.request('input', () => { ++ranInput; fresh.coordinator.invalidate() })
+  await Promise.resolve()
+  assert.equal(ranInput, 0, 'Same-display input must hold for next display callback')
+  fresh.frame(116.7)
+  assert.equal(ranInput, 1)
+  assert.equal(fresh.draws.length, 2)
+  // Advance displayTime to a fresh frame before rAF arrives.
+  const fresh2 = (() => {
+    let now = 0, visibleAt = 0, id = 0
+    const requests = new Map(), draws = []
+    const coordinator = new FrameCoordinator({now:() => now, displayTime:() => visibleAt,
+      cameraPreviewBudgetMs:8,
+      requestFrame(cb) { requests.set(++id,cb); return id },
+      cancelFrame(handle) { requests.delete(handle) },
+      render() { draws.push({begin:now, displayAt:visibleAt}); now += .4; return true }})
+    coordinator.invalidate()
+    now = visibleAt = 100
+    for (const cb of [...requests.values()]) { requests.clear(); cb() }
+    return {coordinator, draws, set(t, d) { now = t; visibleAt = d }}
+  })()
+  fresh2.set(117.0, 116.7)
+  fresh2.coordinator.request('input', () => fresh2.coordinator.invalidate())
+  await Promise.resolve()
+  assert.equal(fresh2.draws.length, 2, 'Fresh-display input preview should submit in the current turn')
+  fresh.coordinator.destroy(); fresh2.coordinator.destroy()
 }
 
 function verifyReadyCut() {
-  const geometry = [{slot:1}], images = {}, version = 17
-  const shown = {images, draws:[{}], groundCapture:{draws:geometry}}
-  const spec = {...shown, viewVersion:version, camera:{yaw:.7}}
-  const stage = {state:'ready', admission:{missingCount:0}, spec}
+  const calls = []
   const scene = Object.assign(Object.create(TerrainScene.prototype), {
-    manifest:{radius:1}, preferVisible:true, images, navigation:{version}, frameTask:null,
-    frame:{viewVersion:null,reusesProjection:(value,building) => value===spec&&building},
-    pipeline:{displayedCut:{spec:shown},surfaceStage:stage},
-    requestPresentation: callback => { scene.resumeReadyDraw=callback }
+    closed: false, paused: false, frame: {viewVersion: 17}, frameTask: null,
+    pipeline: {surfaceLost: false},
+    requestPresentation: arg => { calls.push(arg) }
   })
-  scene.scheduleFrame(true)
-  assert.equal(scene.resumeReadyDraw(),true)
-  scene.pipeline.surfaceStage=null
-  assert.equal(scene.resumeReadyDraw(),false)
-  scene.pipeline.surfaceStage=stage
-  const patches = [
-    [{...stage,admission:{missingCount:1}},'unfunded texture'],
-    [{...stage,state:'preparing'},'pending physical work'],
-    [{...stage,spec:{...spec,images:{}}},'other source'],
-    [{...stage,spec:{...spec,groundCapture:{draws:[]}}},'different geometry'],
-    [{...stage,spec:{...spec,fade:true}},'active blend'],
-    [{...stage,spec:{...spec,viewVersion:version+1}},'different view']
-  ]
-  for (const [candidate,label] of patches) assert(!scene.canSubmitResidentCut(candidate),label)
+  assert.strictEqual(TerrainScene.prototype.canSubmitResidentCut, undefined)
+  scene.scheduleFrame()
+  assert.deepEqual(calls, [null])
+  scene.paused = true; scene.scheduleFrame()
+  scene.paused = false; scene.pipeline.surfaceLost = true; scene.scheduleFrame()
+  scene.pipeline.surfaceLost = false; scene.frame = null; scene.scheduleFrame()
+  assert.strictEqual(calls.length, 1)
 }
 
 module.exports = async function verifyResidentSurfaceSubmit() {

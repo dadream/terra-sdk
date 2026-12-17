@@ -464,15 +464,21 @@ docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
 docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
   tests/wasm/terrain_input_receipt_contract.js workspace_old/package/miniprogram/wasm/terra_sdk.wasm
-for contract in globe_motion_timing globe_capabilities terra_interaction_controller terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
+for contract in globe_motion_timing terra_interaction_controller terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
   terra_worker_scheduling terra_globe_runtime native_record_budget height_work_batch resource_ledger resource_cache resource_reclamation shared_mesh_coordinates native_mesh_budget resource_pressure height_queries ground_demands terrain_walk depth_encoding submission_queue texture_reservation encoded_texture_store imagery_group_admission resource_workspace partition_groups surface_replacement mesh_receipts mesh_transfer region_compaction abi_teardown; do
   docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
     "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
     "tests/js/${contract}_test.js"
 done
-docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
-  "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js tests/js/frame_coordinator_test.js
+# These contracts also exercise lightweight Web classes absent from the
+# reference package. Bind the exact release verified by the core gate above.
+for contract in globe_capabilities frame_coordinator; do
+  docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
+    -v "$(realpath "${ROOT_DIR}/viewer_verify_output/lightweight_batch/verified-release"):/verified:ro" \
+    -e LIGHTWEIGHT_TEST_RELEASE=/verified \
+    "${WASM_IMAGE}" node -r ./tests/js/use_packaged_globe.js "tests/js/${contract}_test.js"
+done
 
 wasm_sha256=$(sha256sum "${PACKAGE_DIR}/wasm/terra_sdk.wasm" | awk '{print $1}')
 core_size=${wasm_size}

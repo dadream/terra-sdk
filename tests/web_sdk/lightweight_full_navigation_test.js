@@ -21,7 +21,7 @@ void (async () => {
       maximumNodes:65536,recordBytes:16*1048576,heightBytes:64*1048576,maximumMemoryBytes:96*1048576})})
     decoder=api.browserImage.createBrowserImageDecoder(window,{maximumConcurrent:1})
     const errors=[], transports=api.transport.createBrowserTransport(window), observed=new Set(), cuts=[]
-    scene=new api.scene.TerrainScene({tasks,core,renderHAL:hal,imageDecoder:decoder,transport:transports,shaded:true,
+    scene=new api.scene.TerrainScene({tasks,core,renderHAL:hal,imageDecoder:decoder,transport:transports,shaded:true,preferVisible:true,
       maximumCpuBytes:144*1048576,maximumInputBytes:16*1048576,maximumGpuBytes:128*1048576,maximumGeometryBytes:20*1048576,maximumTileBytes:32768,
       manifest:{datasetId:'globe',transform:'cylindrical',radius:6378000,patchDimension:64},imagery:fixture,
       recordUrl:row=>'/records/'+[row.kind,...row.id].join('_')+'.bin',tileUrl:()=>'/tile.jpg',
@@ -36,9 +36,14 @@ void (async () => {
         const draws=capture.draws, keys=draws.map(d=>[d.level,...d.id,d.fragment].join('/')).sort().join('\n')
         cuts.push({count:draws.length,visible:draws.filter(d=>d.visible).length,keys})
       }})
-    scene.setView(camera,reference.cuts[2].threshold,{meshBytes:16*1048576,heightOperations:1,priorityUpdates:128})
-    assert(await scene.whenIdle()==='settled','Full navigation failed: '+JSON.stringify(errors))
+    // This is a membership comparison with capture_batch_surface's original
+    // full CBDAM traversal. Match that traversal including its horizon policy.
     for(const expected of reference.cuts) {
+      // The visible renderer may go straight to the requested precision.
+      // Request every frozen precision explicitly and verify its exact cut.
+      scene.setView(camera,expected.threshold,{meshBytes:16*1048576,heightOperations:1,priorityUpdates:128,
+        horizonBaseRing:false,terminalCurvatureOnly:false})
+      assert(await scene.whenIdle()==='settled','Full navigation failed: '+JSON.stringify(errors))
       const row=cuts.find(c=>c.count===expected.closedSurfaceCount)
       assert(row && row.visible===expected.visibleSurfaces,'Missing presented cut '+expected.closedSurfaceCount+' among '+cuts.map(c=>c.count))
       const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(row.keys))
@@ -54,6 +59,7 @@ void (async () => {
     const displayedCapture=projected.groundCapture.retain()
     assert(displayedCapture.revision===projected.revision,'Displayed surface lost its terrain lease')
     displayedCapture.release()
+    assert(scene.pipeline.stats().peakGpuGeometryBytes<=20*1048576,'Dual-surface handoff exceeded the fixture quota')
     assert(projected.viewRestricted && projected.draws.length===reference.cuts[2].visibleSurfaces &&
       scene.pipeline.stats().gpuGeometryBytes<=20*1048576,'Visible-cut geometry exceeded its quota or dropped a visible member')
     scene.preview({...camera,yaw:camera.yaw+Math.PI})

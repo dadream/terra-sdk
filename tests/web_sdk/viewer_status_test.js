@@ -2,6 +2,19 @@
 const assert = require('assert')
 const status = require('../../apps/site/demo/viewer_status')
 
+const stats = {
+  tasks: {maximumAtomicMs: 1.97, maximumAtomicOperation: 'core-step'},
+  resources: {terrainCache: {http200: 12, http404: 2}, inputWorkspaceBytes: 1572864, lruBytes: 1048576},
+  imagery: {resident: 11, loading: 3, cacheHits: 4, targetTiles: 5, evictions: 2},
+  renderer: {lastSubtileDrawCalls: 21, subtileIndexBytes: 524288}
+}
+const lines = status.streamingLines(stats, key => key.split('.').pop())
+assert.deepStrictEqual(lines, ['atomic 2.0 ms · core-step', 'terrain HTTP 200/404 12/2',
+  'residency 11/3 · tileHits 80.0%', 'subtiles 21 · evictions 2',
+  'workspace 1.5 MiB · LRU 1.0 MiB', 'staticIndex 0.5 MiB'])
+stats.imagery.targetTiles = 0
+assert(status.streamingLines(stats, key => key)[2].endsWith('—'))
+
 assert.strictEqual(status.distance(null), '—')
 assert.strictEqual(status.distance(0), '0 米')
 assert.strictEqual(status.distance(12345, true), '12.3 km')

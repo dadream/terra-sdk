@@ -115,7 +115,11 @@ class TerrainBatchCore {
   step(threshold, budget = {}) {
     const p = this.workspace(), out = p + 128
     const value = (key, fallback) => budget[key] === undefined ? fallback : budget[key]
-    const budgetFlags = (budget.terminalCurvatureOnly ? 1 : 0) | (budget.allowSpeculativeRequests ? 2 : 0)
+    const horizonBaseRing = !!budget.horizonBaseRing, maxHorizonFragments = value('maxHorizonFragments', 0)
+    requireValue(Number.isInteger(maxHorizonFragments) && maxHorizonFragments >= 0 && maxHorizonFragments <= 1023,
+      'Invalid horizon base ring fragment limit')
+    const budgetFlags = (budget.terminalCurvatureOnly ? 1 : 0) | (budget.allowSpeculativeRequests ? 2 : 0) |
+      (horizonBaseRing ? 4 | ((maxHorizonFragments & 0x3ff) << 8) : 0)
     this.u32(p, [value('heightOperations', 2), value('inputChanges', 32), value('priorityUpdates', 256),
       value('topologyChanges', 32), value('requestFrontier', 32), value('maximumNodes', 0),
       value('meshBytes', 0), value('maximumSplits', 0), budget.coarseningOnly ? 1 : 0, budgetFlags])

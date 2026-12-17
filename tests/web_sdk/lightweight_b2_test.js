@@ -58,6 +58,8 @@ void (async()=>{
     report.observationMs=options.b2ObservationMs ?? config.acceptanceMs
     report.imagery='B1 local 256-pixel tile'
     for(const execution of ['direct','worker']) {
+      performance.setResourceTimingBufferSize(4096)
+      performance.clearResourceTimings()
       const canvas=document.createElement('canvas');document.body.prepend(canvas)
       const terrain=window.TerraNavigationTerrain.create(catalogue,payload,sdk.common.fnv1a64)
       const request=options.terrainUpstream ? input=>{
@@ -78,6 +80,17 @@ void (async()=>{
           terrainPixelError:config.terrainPixelError,imageryPixelError:config.imageryPixelError,
           onDiagnostic:(phase,detail)=>row.diagnostics.push({ms:performance.now(),phase,...detail})})
         const gl=canvas.getContext('webgl2'), debug=gl && gl.getExtension('WEBGL_debug_renderer_info')
+        const hal=viewer.runtime.hal, check=hal.uploadError
+        row.slowChecks=[]
+        hal.uploadError=function(...args){
+          const at=performance.now()
+          try{return check.apply(this,args)}finally{
+            const ms=performance.now()-at
+            if(ms>1&&row.slowChecks.length<24)row.slowChecks.push({at,ms,age:at-hal.lastDrawAt,
+              active:!!viewer.runtime.tasks.workPriority,group:hal.uploadGroup?.count,
+              buffers:!!hal.uploadGroup?.hasBuffers,draw:hal.drawVersion,upload:hal.uploadGroup?.drawVersion})
+          }
+        }
         if(debug)row.renderer=gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)
         if(tracing){
           const trace=row.rendererTrace={frameTimes:[],frames:[],phases:[],motionStart:{}}
@@ -109,11 +122,19 @@ void (async()=>{
           return s
         }
         async function settle(name,view,start=performance.now()) {
-          const transitions=[]
+          const transitions=[],progress=[]
           let from=null, state, previous
           do {
             state=observe()
             const {terrain,imagery,waitingReasons,limitationReasons}=state.scene
+            if(name==='after-flight' && progress.length<80) {
+              const s=viewer.runtime.scene,p=s.pipeline,h=p.renderHAL
+              progress.push({ms:Math.round(performance.now()-start),stage:p.surfaceStage?.state,
+                cuts:p.surfaceMetrics.cutsPublished,preparing:p.surfacePreparing,
+                textures:p.surfaceMetrics.progressiveImageryCuts||0,queued:p._pw.length,
+                draws:h.drawVersion,uploads:h.metrics.uploads,validations:h.metrics.validationQueries,
+                pendingGroup:h.uploadGroup?.count||0,exchanges:s.navigation.metrics.exchanges})
+            }
             const key=JSON.stringify([terrain.targetMet,imagery.targetMet,waitingReasons,limitationReasons])
             if(key!==previous) {
               transitions.push({ms:performance.now()-start,terrain:terrain.targetMet,imagery:imagery.targetMet,
@@ -129,7 +150,7 @@ void (async()=>{
             await wait(100)
           }while(performance.now()-start<report.observationMs)
           row.phases.push({name,ms:performance.now()-start,stableFromMs:from===null?null:from-start,ready:from!==null&&performance.now()-from>=config.stableMs,
-            transitions,tileAudit:window.tileAudit?await auditTiles(viewer.runtime.scene):undefined,
+            transitions,progress,tileAudit:window.tileAudit?await auditTiles(viewer.runtime.scene):undefined,
             endpoint:same(state.view,view),scene:state.scene,terrain:state.resources,profile:state.profile})
           writeReport()
         }
@@ -173,12 +194,20 @@ void (async()=>{
           })))
         }
         const metrics=viewer.diagnostics.snapshot(),timing=metrics.frameCoordinator
+        // Capture timing only after the measured phases. Include connection
+        // setup separately so loopback stalls can be identified in the trace.
+        const tiles=performance.getEntriesByType('resource').filter(e=>e.name.includes('/tile.png?'))
+        row.textureNetwork={count:tiles.length,slowest:tiles.sort((a,b)=>b.duration-a.duration).slice(0,5).map(e=>({
+          at:e.startTime,ms:e.duration,queueMs:e.requestStart-e.startTime,
+          connectMs:e.connectEnd-e.connectStart,responseMs:e.responseStart-e.requestStart
+        }))}
         Object.assign(row,{submit:timing.submit,frame:timing.frame,interval:timing.continuousInterval,
           atomic:metrics.tasks,resources:metrics.resources,records:terrain.stats()})
         const frameLimitMs=execution==='direct'?12:8
         row.accepted=!report.acquisition&&!row.records.missingKeys.length&&row.phases.every(p=>p.ready&&p.endpoint&&p.scene.terrain.targetMet&&(terrainOnly||p.scene.imagery.targetMet)&&
           (p.name==='initial'||p.stableFromMs<=report.postFlightLimitMs))&&row.coveredOnce&&!row.blankSamples&&
           Number.isFinite(metrics.tasks.maximumAtomicMs)&&metrics.tasks.maximumAtomicMs<=report.atomicLimitMs&&
+          (metrics.tasks.lifetimeMaximumAtomicMs??metrics.tasks.maximumAtomicMs)<=report.atomicLimitMs&&
           timing.submit.count>0&&timing.submit.p95Ms<=frameLimitMs&&timing.frame.p95Ms<=frameLimitMs&&timing.frame.p99Ms<=12&&
           timing.frame.over50Ms===0&&timing.continuousInterval.over50Ms===0&&
           flightTimings.every(flight=>flight.frame.complete&&flight.submit.complete&&flight.continuousInterval.complete&&

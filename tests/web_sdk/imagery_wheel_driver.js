@@ -16,7 +16,11 @@ module.exports = async ({evaluate, call, deadline}) => {
     const scene=v.runtime.scene, p=scene.pipeline, cut=p.displayedCut?.spec, nav=scene.navigation
     const levels=cut?.draws.filter(d=>d.visible).flatMap(d=>(d.subtiles?.length?d.subtiles:d.bindings).map(b=>Number((b.textureKey||b.texture||'').split('/')[2]))).filter(Number.isFinite) || []
     const sourceDisplayed=cut?.resources.some(r=>r.imageRequest?.source===scene.images) || false
+    const target=scene.settledImagery, tiles=target?.settled?.targetTiles
     return {time:performance.now(), view:nav.version, presented:cut?.viewVersion, phase:nav.phase, sourceDisplayed,
+      cap:cut?.coherentCap, outward:scene._out, active:scene.interactionActive, visible:cut?.draws.filter(d=>d.visible).length,
+      targetVersion:target?.version, locked:target?.locked, targetLevel:target?.settled?.coherence?.maximumLevel,
+      wanted:tiles?.length, missing:tiles?.filter(t=>!scene.imageryPool.hasResident(t.level,t.row,t.column,false)).length,
       heldTerrainVersion:window.__wheelTerrainGate?.version,
       target:v.getStatus().view.target, motion:v.getStatus().cameraMotion, range:v.getStatus().view.rangeMeters, source:scene.adapter.source.id, level:Math.max(-1,...levels),
       cut:cut?.id, fade:p.fading, imageJobs:scene.imageryJobs.size, error:v.getStatus().error}

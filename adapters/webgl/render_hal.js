@@ -18,8 +18,9 @@ class WebGLRenderHAL {
       maximumPolls: pos(maximumPolls, 128, 'polls'), maximumCompletions: pos(maximumCompletions, 4096, 'completions'),
       preparedDraws: new WeakSet(), resources: new Map(), completions: new Set(), listeners: new Set(),
       programs: new Map(), subtileBuffers: new Map(), subtileIndexBytes: 0,
-      epoch: 1, serial: 0, drawVersion: 0, blendEnd: 0, drainVersion: 0, lost: false, destroyed: false,
-      metrics: {uploads: 0, uploadFailures: 0, drawCalls: 0, subtileDrawCalls: 0, landingCopies: 0, completionPolls: 0,
+      _rts: new Float32Array(16), _prts: new Float32Array(16), _tx: new Float32Array(4), _ox: new Float32Array(4), _orgU: new Float32Array(3), _bTex: new Array(8),
+      epoch: 1, serial: 0, drawVersion: 0, drainVersion: 0, lost: false, destroyed: false,
+      metrics: {uploads: 0, uploadFailures: 0, drawCalls: 0, subtileDrawCalls: 0, completionPolls: 0,
         blockingFinishes: 0, maximumFinishMs: 0, peakResources: 0, peakCompletions: 0, validationQueries: 0,
         uploadValidationGroups: 0, groupedUploadBatches: 0, peakValidationGroupBatches: 0}})
     this.configure()
@@ -47,7 +48,7 @@ class WebGLRenderHAL {
   onContextChange(fn) { if (typeof fn !== 'function') throw Error('listener'); this.listeners.add(fn); return () => this.listeners.delete(fn) }
   contextLost() {
     if (this.lost || this.destroyed) return
-    this.lost = true; ++this.epoch; this.vertexArrays = this.landingTarget = this.environmentPass = null
+    this.lost = true; ++this.epoch; this.vertexArrays = this.environmentPass = null
     this.resources.clear(); this.preparedDraws = new WeakSet(); this.programs.clear(); this.subtileBuffers.clear(); this.subtileIndexBytes = 0
     for (const c of this.completions) c.resolve({epoch: c.epoch, reason: 'context-lost'})
     this.completions.clear(); this.flushUploadGroup()
@@ -162,6 +163,7 @@ class WebGLRenderHAL {
     }
     let resolve; const ready = new Promise(r => { resolve = r }), b = {handles: hs, resolve}
     g.batches.push(b); g.count += n; g.error = g.error || err; g.drawVersion = this.drawVersion
+    if (hs.some(h => h.kind === 'buffer')) g.hasBuffers = true
     const tr = b.transferred = g.transferred || this.fence([])
     if (g.error || g.count === g.policy.maximumEntries) this.flushUploadGroup()
     return {ready, transferred: tr, transferStarted: ts, completion: ready.then(r => r.completion)}
@@ -187,7 +189,11 @@ class WebGLRenderHAL {
       await (g.transferred || Promise.all(g.batches.map(b => b.transferred)))
       const q = () => g.batches.length !== n ? ckChg : (g.closed = true, this.uploadError(g.error, g.epoch))
       if (g.batches.length !== n) continue
-      const e = this.lost || this.epoch !== g.epoch ? q() : await this.validateAfterFence(q, g.drawVersion, g.epoch, () => g.interrupted, !g.policy.interactive)
+      // Idle texture batches have individual transfer fences. Validate after
+      // the last receipt, including a draw fence if the scene has advanced.
+      // Waiting for quiet here would serialize every batch behind the fade.
+      const quiet = g.hasBuffers || g.policy.interactive || g.interrupted
+      const e = this.lost || this.epoch !== g.epoch ? q() : await this.validateAfterFence(q, g.drawVersion, g.epoch, quiet ? () => g.interrupted : undefined, !g.policy.interactive)
       if (e !== ckChg) return e
     }
   }
@@ -263,36 +269,7 @@ class WebGLRenderHAL {
   }
   setViewport(w, h) {
     this.usable(); pos(w, 32768, 'w'); pos(h, 32768, 'h')
-    if (desktopWeb && this.landingTarget && (this.landingTarget.width !== w || this.landingTarget.height !== h)) this.releaseLandingTarget()
     this.gl.viewport(0, 0, w, h)
-  }
-  initializeLandingTarget(resB) {
-    const g = this.gl
-    if (!desktopWeb || !this.webgl2 || typeof g.getContextAttributes !== 'function' || this.landingTarget) return
-    const at = g.getContextAttributes(), w = g.drawingBufferWidth, h = g.drawingBufferHeight
-    if (!at || at.antialias || at.alpha || at.stencil || !w || !h || 20 * w * h + 65536 > resB) return
-    const db = g.getParameter(g.DEPTH_BITS); if (db !== 16 && db !== 24) return
-    const rd = g.getParameter(g.READ_FRAMEBUFFER_BINDING), dr = g.getParameter(g.DRAW_FRAMEBUFFER_BINDING), bd = g.getParameter(g.RENDERBUFFER_BINDING)
-    const fb = g.createFramebuffer(), col = g.createRenderbuffer(), dep = g.createRenderbuffer()
-    this.landingTarget = {framebuffer: fb, color: col, depth: dep, width: w, height: h, token: null}
-    try {
-      if (!fb || !col || !dep) { this.releaseLandingTarget(); return }
-      g.bindFramebuffer(g.FRAMEBUFFER, fb); g.bindRenderbuffer(g.RENDERBUFFER, col); g.renderbufferStorage(g.RENDERBUFFER, g.RGBA8, w, h)
-      g.framebufferRenderbuffer(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.RENDERBUFFER, col)
-      g.bindRenderbuffer(g.RENDERBUFFER, dep); g.renderbufferStorage(g.RENDERBUFFER, db === 24 ? g.DEPTH24_STENCIL8 : g.DEPTH_COMPONENT16, w, h)
-      g.framebufferRenderbuffer(g.FRAMEBUFFER, db === 24 ? g.DEPTH_STENCIL_ATTACHMENT : g.DEPTH_ATTACHMENT, g.RENDERBUFFER, dep)
-      if (g.checkFramebufferStatus(g.FRAMEBUFFER) !== g.FRAMEBUFFER_COMPLETE) this.releaseLandingTarget()
-    } finally { g.bindFramebuffer(g.READ_FRAMEBUFFER, rd); g.bindFramebuffer(g.DRAW_FRAMEBUFFER, dr); g.bindRenderbuffer(g.RENDERBUFFER, bd) }
-  }
-  releaseLandingTarget() {
-    const t = this.landingTarget; if (!t) return; this.landingTarget = null; if (this.lost) return
-    const g = this.gl; g.deleteFramebuffer(t.framebuffer); g.deleteRenderbuffer(t.color); g.deleteRenderbuffer(t.depth)
-  }
-  drawLandingChunk(f, t, first, last) {
-    if (t !== this.landingTarget) return false
-    const g = this.gl, st = g.isEnabled(g.STENCIL_TEST); if (st) g.disable(g.STENCIL_TEST)
-    try { return this.drawBatch(f, {target: t, first, last}) }
-    finally { if (!this.lost) { g.bindFramebuffer(g.FRAMEBUFFER, null); if (st) g.enable(g.STENCIL_TEST) } }
   }
   ensureSubtileIndexBuffer(k, d = DEFAULT_DIMENSION, tbl = null) {
     this.usable(); const key = d + ':' + k; let e = this.subtileBuffers.get(key); if (e) return e
@@ -350,35 +327,26 @@ class WebGLRenderHAL {
       try { this.surfaceProgram(true, l, !desktopWeb || !this.webgl2, s) } catch (_) { if (this.gl.isContextLost()) this.contextLost() }
     }
   }
-  drawBatch(frame, off) {
+  drawBatch(frame) {
+    const beforeSubtiles = this.metrics.subtileDrawCalls
     const {projection, draws, clearColor = [0.02, 0.04, 0.07, 1], logDepth = 0, cull = 'none'} = frame
-    const rdp = desktopWeb && frame.rootDepthPrefix !== undefined ? frame.rootDepthPrefix : 0
     this.usable(); fin(projection, 16, 'proj'); fin(clearColor, 4, 'clear')
-    if (!Array.isArray(draws) || draws.length > 65536 || !Number.isFinite(logDepth) || logDepth < 0 ||
-        desktopWeb && (!Number.isInteger(rdp) || rdp < 0 || rdp > draws.length) || !['none', 'cw', 'ccw'].includes(cull)) throw Error('batch')
-    const g = this.gl, ret = desktopWeb && !off && frame.landingToken && this.landingTarget
-    if (ret && ret.token === frame.landingToken && ret.width === g.drawingBufferWidth && ret.height === g.drawingBufferHeight) {
-      ret.token = null; g.bindFramebuffer(g.READ_FRAMEBUFFER, ret.framebuffer); g.bindFramebuffer(g.DRAW_FRAMEBUFFER, null)
-      g.blitFramebuffer(0, 0, ret.width, ret.height, 0, 0, ret.width, ret.height, g.COLOR_BUFFER_BIT, g.NEAREST)
-      g.bindFramebuffer(g.READ_FRAMEBUFFER, null); ++this.metrics.landingCopies; return this.finishDraw(frame)
-    }
+    if (!Array.isArray(draws) || draws.length > 65536 || !Number.isFinite(logDepth) || logDepth < 0 || !['none', 'cw', 'ccw'].includes(cull)) throw Error('batch')
     for (const d of draws) if (!this.preparedDraws.has(d)) this.validateDraw(d)
-    const sh = Boolean(draws.length && draws[0].shaded), hm = sh && frame.debug && frame.debug.mode === 'height'
+    const g = this.gl, sh = Boolean(draws.length && draws[0].shaded), hm = sh && frame.debug && frame.debug.mode === 'height'
     const hc = sh && (!desktopWeb || !this.webgl2 || Boolean(hm))
-    g.bindFramebuffer(g.FRAMEBUFFER, off ? off.target.framebuffer : null); g.disable(g.BLEND)
+    g.bindFramebuffer(g.FRAMEBUFFER, null); g.disable(g.BLEND)
     if (cull === 'none') g.disable(g.CULL_FACE); else { g.enable(g.CULL_FACE); g.cullFace(g.BACK); g.frontFace(cull === 'cw' ? g.CW : g.CCW) }
     g.enable(g.DEPTH_TEST); g.depthFunc(g.LEQUAL); g.depthMask(true)
-    if (!off || off.first) {
-      g.clearColor(...clearColor); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT)
-      if (frame.environment || frame.overlays) {
-        if (!this.environmentPass) this.environmentPass = new ViewerEnvironment(g)
-        this.environmentPass.background(frame); if (cull !== 'none') g.enable(g.CULL_FACE)
-      }
+    g.clearColor(...clearColor); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT)
+    if (frame.environment || frame.overlays) {
+      if (!this.environmentPass) this.environmentPass = new ViewerEnvironment(g)
+      this.environmentPass.background(frame); if (cull !== 'none') g.enable(g.CULL_FACE)
     }
-    const rts = new Float32Array(16), prts = new Float32Array(16), tx = new Float32Array(4), ox = new Float32Array(4)
-    const scO = desktopWeb && typeof g.uniform3f === 'function', orgU = desktopWeb && !scO ? new Float32Array(3) : null
-    const sunV = sh ? (frame.environment ? sunDirection(frame.environment) : [0, 0, 1]) : null, bTex = []
-    let actP = null, lastD, bArr, lastM, lastEl = null, txV = false, oxV = false
+    const rts = this._rts, prts = this._prts, tx = this._tx, ox = this._ox, bTex = this._bTex; bTex.fill(undefined)
+    const scO = desktopWeb && typeof g.uniform3f === 'function', orgU = desktopWeb && !scO ? this._orgU : null
+    const sunV = sh ? (frame.environment ? sunDirection(frame.environment) : [0, 0, 1]) : null
+    let actP = null, lastD, bArr, lastM, lastEl = null, txV = false, oxV = false, defV = false
     const act = sub => {
       const p = this.surfaceProgram(sh, logDepth > 0, hc, sub); if (actP === p) return p
       actP = p; lastD = null; lastM = undefined; lastEl = null; txV = oxV = false
@@ -406,10 +374,8 @@ class WebGLRenderHAL {
         else { if (orgU) orgU.set(o); g.uniform3fv(p.uniforms.origin, orgU || o) }
       }
     }
-    let dp = rdp || -1, defV = false
     try {
       for (const d of draws) {
-        if (desktopWeb && dp-- === 0) g.clear(g.DEPTH_BUFFER_BIT)
         if (Array.isArray(d.subtiles)) {
           if (!d.subtiles.length) continue
           const p = act(true); defV = true
@@ -452,22 +418,22 @@ class WebGLRenderHAL {
           if (!lastD || d.indices !== lastD.indices) g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, this.resources.get(d.indices).native)
         }
         setO(p, d); const mx = d.mix === undefined ? 1 : d.mix; if (mx !== lastM) { g.uniform1f(p.uniforms.mix, mx); lastM = mx }
-        let rC = !lastD, pC = !lastD; const bs = d.bindings, same = desktopWeb && d.immutableBindings && lastD && bs === lastD.bindings, bP = !desktopWeb || !lastD || mx < 1
-        if (!same || bP) for (let i = 0; i < 4; ++i) {
-          const cur = bs[i]; if (!same) { bT(i, cur.texture); if (updR(rts, i * 4, cur.rect)) rC = true }
+        let rC = !lastD, pC = !lastD; const bs = d.bindings, bP = !desktopWeb || !lastD || mx < 1
+        for (let i = 0; i < 4; ++i) {
+          const cur = bs[i]; bT(i, cur.texture); if (updR(rts, i * 4, cur.rect)) rC = true
           if (bP) { const pv = d.previous ? d.previous[i] : cur; bT(i + 4, pv.texture); if (updR(prts, i * 4, pv.rect)) pC = true }
         }
         if (rC) g.uniform4fv(p.uniforms['rect[0]'], rts); if (pC) g.uniform4fv(p.uniforms['old_rect[0]'], prts)
         g.drawElements(g.TRIANGLES, d.count, g.UNSIGNED_SHORT, 0); ++this.metrics.drawCalls; lastD = d
       }
     } finally { if (bArr) g.bindVertexArray(null); if (defV && g.disableVertexAttribArray) for (let i = 0; i < 4; ++i) g.disableVertexAttribArray(i) }
-    if (this.environmentPass && (!off || off.last)) this.environmentPass.overlays(frame)
-    if (off) { if (g.isContextLost()) { this.contextLost(); return false } return true }
-    return this.finishDraw(frame)
+    this.metrics.lastSubtileDrawCalls = this.metrics.subtileDrawCalls - beforeSubtiles
+    if (this.environmentPass) this.environmentPass.overlays(frame)
+    return this.finishDraw()
   }
-  finishDraw(frame) {
+  finishDraw() {
     if (this.gl.isContextLost()) { this.contextLost(); return false }
-    ++this.drawVersion; this.lastDrawAt = this.nowMs(); this.blendEnd = frame.blendEnd || 0
+    ++this.drawVersion; this.lastDrawAt = this.nowMs()
     if (desktopWeb && this.onValidationDraw) this.onValidationDraw()
     return !desktopWeb || !this.lost
   }
@@ -475,7 +441,6 @@ class WebGLRenderHAL {
     if (this.resources.size || this.completions.size || this.validating || (this.vertexArrays && this.vertexArrays.meshes.size))
       throw fault('gpu_owned', 'RenderHAL still owns resources')
     if (this.destroyed) return
-    if (desktopWeb) this.releaseLandingTarget()
     if (!this.lost) {
       for (const p of this.programs.values()) p.destroy()
       for (const e of this.subtileBuffers.values()) this.gl.deleteBuffer(e.native)

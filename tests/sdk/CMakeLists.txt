@@ -413,6 +413,15 @@ add_test(NAME terra_sdk_batch_api COMMAND "$<TARGET_FILE:terra_sdk_batch_api>"
     "${_terra_sdk_root0_record}" "${_terra_sdk_root0_detail_record}")
 add_dependencies(terra_sdk_frame_tests terra_sdk_batch_api)
 
+add_executable(terra_sdk_frame_horizon_base_ring horizon_base_ring_test.cpp)
+target_link_libraries(terra_sdk_frame_horizon_base_ring PRIVATE Terra::frame)
+target_compile_features(terra_sdk_frame_horizon_base_ring PRIVATE cxx_std_14)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(terra_sdk_frame_horizon_base_ring PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME terra_sdk_frame_horizon_base_ring COMMAND "$<TARGET_FILE:terra_sdk_frame_horizon_base_ring>")
+add_dependencies(terra_sdk_frame_tests terra_sdk_frame_horizon_base_ring)
+
 add_executable(terra_sdk_frame_record_storage terra_frame_record_storage.cpp observed_allocations.cpp)
 target_link_libraries(terra_sdk_frame_record_storage PRIVATE Terra::frame)
 target_compile_features(terra_sdk_frame_record_storage PRIVATE cxx_std_14)

@@ -403,7 +403,12 @@ export interface FrameStatistics {
 
 export interface PerformanceSnapshot {
   frameCoordinator: FrameStatistics
-  tasks: {turns: number; steps: number; maximumAtomicMs: number; overruns: number}
+  tasks: {
+    turns: number; steps: number; overruns: number
+    maximumAtomicMs: number; maximumAtomicOperation?: string
+    lifetimeMaximumAtomicMs: number; lifetimeMaximumAtomicOperation?: string
+  }
+  imagery?: {resident: number; loading: number; evictions: number; cacheHits: number; targetTiles: number}
   navigation: {requests: number; exchanges: number; captures: number; capacityStops: number; evictions: number;
     checkpointsPublished?: number; terrainHttp200?: number; terrainHttp404?: number}
   resources: {
@@ -414,13 +419,15 @@ export interface PerformanceSnapshot {
     coreDrained: boolean
     [key: string]: unknown
   }
-  renderer: {resources: number; epoch: number; lost: boolean; destroyed: boolean; retirementMode: string}
+  renderer: {resources: number; epoch: number; lost: boolean; destroyed: boolean; retirementMode: string;
+    lastSubtileDrawCalls?: number; subtileIndexBytes?: number}
 }
 
 export class TerraViewer {
   static create(options: ViewerCreateOptions): Promise<TerraViewer>
   readonly diagnostics: {
     snapshot(): PerformanceSnapshot
+    /** Start a new frame and task timing window. Keep lifetime peaks, resources and queued work. */
     reset(): void
   }
   readonly debug: {

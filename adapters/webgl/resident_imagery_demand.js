@@ -1,73 +1,53 @@
 'use strict'
 
-// Reuse a measured result only for identical shader inputs, ordered draws and
-// live buffer identities in the same GL epoch. A slot labels four output cells.
-const cacheKey = Symbol('visible imagery demand')
-const rowLength = 12
-function projection(scene, rows, slots) {
-  const p = scene.frame, gl = scene.pipeline.renderHAL
-  return [rows, slots, gl.epoch, scene.view.width, scene.view.height, scene.adapter.source.tile_size,
-    p.logDepth, ...p.projection, ...p.eyeOrigin]
+const cacheKey = Symbol('visible imagery demand'), ROW = 12
+const hdr = (s, n, sl) => {
+  const f = s.frame
+  return [n, sl, s.pipeline.renderHAL.epoch, s.view.width, s.view.height, s.adapter.source.tile_size, f.logDepth, ...f.projection, ...f.eyeOrigin]
 }
 
-function* geometryMatches(scene, plan, slots, buffer, write, current) {
-  const rows = plan.resolved, header = projection(scene, rows.length, slots)
-  const length = header.length + rows.length * rowLength
-  if (buffer.byteLength !== 8 * length + 16 * slots) return null
-  const stored = new Float64Array(buffer, 0, length)
-  for (let i = 0; i < header.length; ++i) {
-    if (write) stored[i] = header[i]
-    else if (stored[i] !== header[i]) return null
-  }
-  const row = new Float64Array(rowLength)
+function* matchRows(sc, pl, sl, buf, wr, cur) {
+  const rows = pl.resolved, h = hdr(sc, rows.length, sl), len = h.length + rows.length * ROW
+  if (buf.byteLength !== 8 * len + 16 * sl) return null
+  const st = new Float64Array(buf, 0, len)
+  for (let i = 0; i < h.length; ++i) { if (wr) st[i] = h[i]; else if (st[i] !== h[i]) return null }
+  const r = new Float64Array(ROW)
   for (let i = 0; i < rows.length; ++i) {
-    if (i % 32 === 0) { current(); if (i) yield }
-    const d = rows[i]
-    row[0] = d.positions.id; row[1] = d.uv.id; row[2] = d.cell.id; row[3] = d.indices.id
-    row[4] = d.slot; row[5] = d.count; row[6] = d.shaded ? 1 : 0; row[7] = d.visible ? 1 : 0
-    row[8] = d.cellType === 'uint8' ? 1 : 0
-    row[9] = d.anchorOrigin[0]; row[10] = d.anchorOrigin[1]; row[11] = d.anchorOrigin[2]
-    const offset = header.length + i * rowLength
-    if (write) stored.set(row, offset)
-    else for (let k = 0; k < rowLength; ++k) if (stored[offset + k] !== row[k]) return null
+    if (!(i & 15)) { cur(); if (i) yield }
+    const d = rows[i], o = h.length + i * ROW
+    r[0] = d.positions.id; r[1] = d.uv.id; r[2] = d.cell.id; r[3] = d.indices.id
+    r[4] = d.slot; r[5] = d.count; r[6] = d.shaded ? 1 : 0; r[7] = d.visible ? 1 : 0
+    r[8] = d.cellType === 'uint8' ? 1 : 0; r[9] = d.anchorOrigin[0]; r[10] = d.anchorOrigin[1]; r[11] = d.anchorOrigin[2]
+    if (wr) st.set(r, o)
+    else for (let k = 0; k < ROW; ++k) if (st[o + k] !== r[k]) return null
   }
-  current()
-  return new Float32Array(buffer, 8 * length, slots * 4)
+  cur(); return new Float32Array(buf, 8 * len, sl * 4)
 }
 
-async function reuseDemand(scene, plan, slots, work, current) {
-  const pool = scene.pipeline
-  const handle = pool.borrowPreparedBytes && pool.borrowPreparedBytes(scene.images, cacheKey)
-  if (!handle) return null
-  const lease = await work.wait(handle)
-  let retained = false
+async function reuseDemand(sc, pl, sl, wk, cur) {
+  const p = sc.pipeline, h = p.borrowPreparedBytes?.(sc.images, cacheKey); if (!h) return null
+  const ls = await wk.wait(h); let ok = false
   try {
-    const errors = await work.wait(scene.tasks.runBackground(geometryMatches(scene, plan, slots, lease.data, false, current)))
-    current()
-    if (!errors) return null
-    retained = true
-    pool.surfaceMetrics.imageryFeedbackCacheHits = (pool.surfaceMetrics.imageryFeedbackCacheHits || 0) + 1
-    return {errors, release: lease.release}
-  } finally { if (!retained) lease.release() }
+    const errors = await wk.wait(sc.tasks.runBackground(matchRows(sc, pl, sl, ls.data, false, cur)))
+    cur(); if (!errors) return null
+    ok = true; p.surfaceMetrics.imageryFeedbackCacheHits = (p.surfaceMetrics.imageryFeedbackCacheHits || 0) + 1
+    return {errors, release: ls.release}
+  } finally { if (!ok) ls.release() }
 }
 
-async function rememberDemand(scene, plan, slots, errors, work, current) {
-  const pool = scene.pipeline
-  if (!pool.cachePreparedBytes) return
-  const size = (projection(scene, plan.resolved.length, slots).length + plan.resolved.length * rowLength) * 8 + errors.byteLength
-  if (pool.inputBytes() + size > pool.inputCapacity()) return
-  pool.surfaceWorkBytes += size; pool.observeBytes()
-  pool.surfaceMetrics.peakSurfaceWorkBytes = Math.max(pool.surfaceMetrics.peakSurfaceWorkBytes || 0, pool.surfaceWorkBytes)
-  let buffer
+async function rememberDemand(sc, pl, sl, errors, wk, cur) {
+  const p = sc.pipeline; if (!p.cachePreparedBytes) return
+  const sz = (hdr(sc, pl.resolved.length, sl).length + pl.resolved.length * ROW) * 8 + errors.byteLength
+  if (p.inputBytes() + sz > p.inputCapacity()) return
+  p.surfaceWorkBytes += sz; p.observeBytes()
+  p.surfaceMetrics.peakSurfaceWorkBytes = Math.max(p.surfaceMetrics.peakSurfaceWorkBytes || 0, p.surfaceWorkBytes)
+  let buf
   try {
-    try { buffer = new ArrayBuffer(size) } catch (error) {
-      if (error instanceof RangeError) return
-      throw error
-    }
-    const target = await work.wait(scene.tasks.runBackground(geometryMatches(scene, plan, slots, buffer, true, current)))
-    current(); target.set(errors)
-  } finally { pool.surfaceWorkBytes -= size; pool.wake() }
-  pool.cachePreparedBytes(scene.images, cacheKey, buffer)
+    try { buf = new ArrayBuffer(sz) } catch (e) { if (e instanceof RangeError) return; throw e }
+    const dst = await wk.wait(sc.tasks.runBackground(matchRows(sc, pl, sl, buf, true, cur)))
+    cur(); dst.set(errors)
+  } finally { p.surfaceWorkBytes -= sz; p.wake() }
+  p.cachePreparedBytes(sc.images, cacheKey, buf)
 }
 
 module.exports = {reuseDemand, rememberDemand}

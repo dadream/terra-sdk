@@ -18,7 +18,7 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
   let slots = 0; for (const d of rows) slots = Math.max(slots, d.slot + 1)
   if (!Number.isSafeInteger(slots) || slots <= 0 || slots * 4 >= 65536) return null
   const g = slots * 256 < 65536 ? 16 : slots * 64 < 65536 ? 8 : slots * 16 < 65536 ? 4 : 2, b = g * g
-  const gpu = pxB * 3, ckB = Math.min(32768, pxB), outB = slots * (g > 2 ? (b + 4) * 4 : 16), cpu = outB + ckB + slots * b * 2
+  const gpu = pxB * 3, ckB = Math.min(131072, pxB), outB = slots * (g > 2 ? (b + 4) * 4 : 16), cpu = outB + ckB + slots * b * 2
   const res = g === 2 || cacheOnly ? await reuseDemand(sc, plan, slots, wk, cur) : null
   try { cur() } catch (e) { if (res) res.release(); throw e }
   if (res) return res
@@ -102,6 +102,7 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
     G.readPixels(0, 0, w, h, G.RGBA_INTEGER, G.UNSIGNED_BYTE, 0); G.bindBuffer(G.PIXEL_PACK_BUFFER, null); G.bindFramebuffer(G.FRAMEBUFFER, null)
     await drain(); cur()
     const max = new Uint16Array(slots * b), ck = new Uint8Array(ckB); let cov = 0
+    let slice = performance.now()
     for (let o = 0; o < pxB; o += ckB) {
       cur(); const n = Math.min(pxB - o, ckB)
       G.bindBuffer(G.PIXEL_PACK_BUFFER, pk); G.getBufferSubData(G.PIXEL_PACK_BUFFER, o, ck, 0, n); G.bindBuffer(G.PIXEL_PACK_BUFFER, null)
@@ -110,7 +111,7 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
         const v = ck[j + 2] + ck[j + 3] * 256; if (t > max.length || !v || v >= 0x7c00) throw Error('s')
         ++cov; if (v > max[t - 1]) max[t - 1] = v
       }
-      await turn()
+      if (performance.now() - slice >= 1 && o + n < pxB) { await turn(); slice = performance.now() }
     }
     cur(); if (!cov || G.getError() !== G.NO_ERROR) throw Error('m')
     chk = true

@@ -146,7 +146,7 @@ async function completionModes() {
   const end = fair.hal.retire(first.handles.concat(second.handles)); fair.hal.finishPending('destroy'); await end; fair.hal.destroy()
 }
 
-async function quietUploadChecksOnlyLastDraw() {
+async function quietUploadChecksOnlyLastDraw(extraDraws = 8) {
   let now = 0
   const events = [], receipts = [], checks = []
   const tasks = {
@@ -170,7 +170,7 @@ async function quietUploadChecksOnlyLastDraw() {
     },
     complete(receipt) { this.completions.delete(receipt) }
   }
-  for (let frame = 1; frame <= 8; ++frame) {
+  for (let frame = 1; frame <= extraDraws; ++frame) {
     events.push({at:frame * 16, callback() {
       hal.lastDrawAt = now
       ++hal.drawVersion
@@ -179,6 +179,7 @@ async function quietUploadChecksOnlyLastDraw() {
     }})
   }
   const done = observe(validateAfterDraw(tasks, hal, () => checks.push(now), 0, 1, () => false, true))
+  await flush()
   for (let turn = 0; turn < 128 && !done.settled; ++turn) {
     events.sort((a,b) => a.at - b.at)
     const next = events.shift()
@@ -189,7 +190,7 @@ async function quietUploadChecksOnlyLastDraw() {
   }
   assert.equal(done.value,1)
   assert.equal(receipts.length,1)
-  assert.equal(receipts[0].draw,8)
+  assert.equal(receipts[0].draw,extraDraws)
   assert(receipts[0].at >= hal.lastDrawAt + 34)
   assert(checks[0] > receipts[0].at,'Query must follow the real draw receipt')
   assert.equal(hal.completions.size,0)
@@ -197,7 +198,7 @@ async function quietUploadChecksOnlyLastDraw() {
 }
 
 async function uploadValidationFrameWindow({suspended = false, lateFrame = false,
-  interrupted = false, interruptedInteractive = false} = {}) {
+  interrupted = false, interruptedInteractive = false, textureOnly = false} = {}) {
   const framePeriod = 1000 / 60
   let now = 98.8, frameCount = 0
   const events = [], probes = [], checks = []
@@ -232,7 +233,7 @@ async function uploadValidationFrameWindow({suspended = false, lateFrame = false
     complete(probe) { this.completions.delete(probe) }
   }
   const done = observe(validateAfterDraw(tasks, hal, () => checks.push(now), 7, 1,
-    () => interrupted || interruptedInteractive, interrupted))
+    textureOnly ? undefined : () => interrupted || interruptedInteractive, textureOnly || interrupted))
   for (let turn = 0; turn < 24 && !done.settled; ++turn) {
     events.sort((a, b) => a.at - b.at)
     const event = events.shift()
@@ -426,9 +427,14 @@ async function main() {
   await acceptedAndRetired(); await failedBatch(); await contextFence(); await completionModes()
   await dynamicBindingValidationInDrawBatch()
   await quietUploadChecksOnlyLastDraw()
+  await quietUploadChecksOnlyLastDraw(0)
   await uploadValidationFrameWindow()
   await uploadValidationFrameWindow({suspended: true})
   await uploadValidationFrameWindow({interrupted: true})
+  // A new gesture can arrive during an idle texture batch's transfer.
+  await uploadValidationFrameWindow({textureOnly: true})
+  await uploadValidationFrameWindow({textureOnly: true, lateFrame: true})
+  await uploadValidationFrameWindow({textureOnly: true, suspended: true})
   await uploadValidationFrameWindow({lateFrame: true})
   await uploadValidationFrameWindow({lateFrame: true, interruptedInteractive: true})
   console.log('RenderHAL: bounded validated uploads, retained failed batches, asynchronous GPU receipts, context epochs, query/fence modes and measured finish fallback passed')

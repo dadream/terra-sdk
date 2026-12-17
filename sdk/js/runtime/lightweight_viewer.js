@@ -17,8 +17,9 @@ const {clamp, invariant, finiteNumber, validateManifest, validatePlanarManifest,
 
 const radians = Math.PI / 180
 const desktopFlight = typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB
-const WHEEL_PREVIEW_LOD_THRESHOLD = .002
-const INTERACTION_SELECTION_MS = 70
+const DRAG_STREAM_MS = 100
+const DRAG_ANGLE_RAD = 5 * radians
+const DRAG_RANGE_RATIO = 1.1
 function modelManifest(raw, options) {
   const globe = options.mode === 'globe', custom = options.imagery && options.imagery.resolveTile
   const data = custom ? manifestForImagerySource(raw, options.imagery, globe ? 'global-geodetic' : ['planar-tms', 'planar-single']) : raw
@@ -74,10 +75,8 @@ class LightweightViewerRuntime extends ViewCamera {
     this.updateViewport(options.viewport || {width: 1, height: 1})
     this.camera = this.createInitialCamera()
     if (options.initialView) this.assignView(this.normalizeView(options.initialView))
-    if (desktopFlight && profile.name === 'desktop' && manifest.radius && this.hal.webgl2) {
+    if (desktopFlight && profile.name === 'desktop' && manifest.radius && this.hal.webgl2)
       this.hal.prewarmGlobePrograms?.()
-      this.hal.initializeLandingTarget?.(profile.framebufferBytes)
-    }
     this.core = await platform.createCore({...profile.core, radius: manifest.radius, dimension: manifest.patchDimension,
       heightScale: manifest.heightScale, maximumDataLevel: manifest.declaredMaximumDataLevel,
       // Planar CBDAM has fixed level 0/1/2 cuts. Default to a cut that
@@ -94,10 +93,13 @@ class LightweightViewerRuntime extends ViewCamera {
         this.frameClock.invalidate()
         if (resident) this.frameClock.submitCameraPreview(resident)
       },
-      onState: status => this.setStatus(status), onFrame: snapshot => this.present(snapshot)})
+      onState: status => this.setStatus(status), onFrame: snapshot => this.present(snapshot),
+      onImageryIdle: () => { this.syncRegionalWarming(); this.publishState() }})
     this.eyeGround = new ResidentEyeGround(this.scene,this.frameClock,
       ()=>this.frameClock.enqueueWork('camera-ground-surface',()=>this.scheduleCameraRefresh()))
     this.scene.environment = this.atmosphere; this.scene.debug = this.debugOptions
+    this.scene.interactionActive = false
+    if (this.scene.pipeline) this.scene.pipeline.interactionActive = false
     this.renderer = {setImagerySource: (descriptor, url) => this.scene.setImagerySource(descriptor, url),
       setOverlays: value => { this.scene.overlays = value; this.scene.scheduleFrame() }}
     this.refresh()
@@ -194,227 +196,111 @@ class LightweightViewerRuntime extends ViewCamera {
     if (this.tasks.noteCameraPreview) this.tasks.noteCameraPreview()
     return true
   }
-  refresh(wheelPreview = false, wheelSettled = false) {
+  refresh(continuous = false) {
     if (this.destroyed || this.paused || !this.scene) return
     this.previewSelectionAt = undefined
-    if (desktopFlight && this.plannedLanding) this.clearFlightLanding()
+    if (!this.scene.flightActive) this.flightEnded = false
     this.frameClock.markCamera()
     this.scene.targetPixelError = (this.options.imageryPixelError || this.budget.terrainPixelError) * this.budget.devicePixelRatio
-    const projection = this.guardCamera()
-    const exactThreshold = this.budget.lodThreshold
-    const threshold = wheelPreview && this.interactionActive && !this.scene.flightActive ?
-      Math.max(exactThreshold, WHEEL_PREVIEW_LOD_THRESHOLD) : exactThreshold
-    if (threshold === exactThreshold) {
-      this.cancelWheelTerrainDetail()
-      if (this.wheelTerrainPreview) this.frameClock.cancelWork('selection')
-    }
-    this.wheelTerrainPreview = threshold > exactThreshold
-    if (this.wheelTerrainPreview) {
-      if (this.cameraIntentKind === 'orbit') {
-        this.orbitPreviewSelections = (this.orbitPreviewSelections || 0)+1
-        this.orbitPreviewSelectionAt = this.frameClock.now()
-      }
-      else this.wheelPreviewSelections = (this.wheelPreviewSelections || 0) + 1
-    }
-    this.scene.setView(this.cameraInput(), threshold, undefined, projection, wheelSettled, this.wheelTerrainPreview)
-    if (this.flightLandingPending) {
-      this.scene.flightLandingVersion = this.scene.navigation.version
-      this.flightLandingPending = false
-    }
+    const projection = this.guardCamera(), input = this.cameraInput()
+    this.lastStreamCamera = input
+    this.lastStreamSelectionAt = this.frameClock.now()
+    const globe = this.manifest.radius > 0
+    const budget = globe ? {
+      horizonBaseRing: !this.scene.flightActive,
+      ...(this.profile.maxHorizonFragments ? {maxHorizonFragments: this.profile.maxHorizonFragments} : null),
+      ...(continuous && !this.scene.flightActive ? {continuous: true} : null)
+    } : (continuous ? {continuous: true} : undefined)
+    this.syncRegionalWarming(false)
+    this.scene.setView(input, this.budget.lodThreshold, budget, projection)
     this.lastFrame = this.scene.snapshot
   }
-  scheduleRefresh() {
-    if (!desktopFlight || !this.plannedLanding) {
-      this.cancelWheelTerrainDetail()
-      this.frameClock.enqueueWork('selection', () => this.refresh())
-    }
+  scheduleRefresh(continuous = false) {
+    this.frameClock.enqueueWork('selection', () => this.refresh(continuous))
   }
   scheduleCameraRefresh() { if (this.previewCamera() && this.cameraPreviewChanged !== false) this.scheduleRefresh() }
-  noteWheelTerrainInput() {
-    if (desktopFlight && this.profile.name === 'desktop' && this.manifest.radius)
-      this.wheelTerrainInputAt = this.frameClock.now()
+  poseDeltaSignificant(a, b) {
+    if (!a || !b) return true
+    if (Math.abs((a.tilt || 0) - (b.tilt || 0)) >= DRAG_ANGLE_RAD || Math.abs((a.yaw || 0) - (b.yaw || 0)) >= DRAG_ANGLE_RAD ||
+        a.range > 0 && b.range > 0 && Math.max(a.range / b.range, b.range / a.range) >= DRAG_RANGE_RATIO) return true
+    return Math.hypot((a.longitude || 0) - (b.longitude || 0), (a.latitude || 0) - (b.latitude || 0)) *
+      (this.manifest.radius ? radians * this.manifest.radius : 1) >= Math.max(1, (b.range || 0) * .1)
   }
-  scheduleWheelTerrainDetail() {
-    const remaining = this.wheelTerrainInputAt + INTERACTION_SELECTION_MS - this.frameClock.now()
-    this.frameClock.enqueueWork('wheel-terrain-detail', now => {
-      // Raw wheel input can advance the deadline before its camera frame runs.
-      if (now < this.wheelTerrainInputAt + INTERACTION_SELECTION_MS) this.scheduleWheelTerrainDetail()
-      else this.refresh(false, true)
-    }, Math.max(0, remaining))
-  }
-  cancelWheelTerrainDetail() {
-    if (this.wheelTerrainInputAt === undefined) return
-    this.wheelTerrainInputAt = undefined
-    this.frameClock.cancelWork('wheel-terrain-detail')
-  }
-  scheduleInteractionRefresh(continuousWheel = false, cameraPreview = false) {
+  scheduleInteractionRefresh(_wheel = false, preview = false) {
     if (this.cameraPreviewChanged === false) return
-    if (desktopFlight && this.plannedLanding) return
-    const wheelPreview = desktopFlight && continuousWheel && this.interactionActive && this.profile.name === 'desktop' &&
-      this.manifest.radius && !this.scene.flightActive && this.budget.lodThreshold < WHEEL_PREVIEW_LOD_THRESHOLD
-    const orbitPreview = desktopFlight && this.interactionActive && this.profile.name === 'desktop' &&
-      this.manifest.radius && !this.scene.flightActive && this.cameraIntentKind === 'orbit' &&
-      Number.isInteger(this.orbitGesture) && this.budget.lodThreshold < WHEEL_PREVIEW_LOD_THRESHOLD
-    if (orbitPreview) {
-      this.cancelWheelTerrainDetail()
-      this.wheelTerrainPreview = true
-    } else if (wheelPreview) {
-      if (this.wheelTerrainInputAt === undefined) this.noteWheelTerrainInput()
-      if (!this.wheelTerrainPreview) this.scheduleWheelTerrainDetail()
-      this.wheelTerrainPreview = true
-    } else if (this.wheelTerrainPreview && !this.scene.flightActive) {
-      this.scheduleRefresh()
+    const now = this.frameClock.now(), fc = this.frameClock
+    if (preview && !this.interactionActive && !this.scene.flightActive && typeof this.tasks.cameraPreviewDeadline === 'function') {
+      const enqueue = (at, pAt = at + DRAG_STREAM_MS) => {
+        this.previewSelectionAt = pAt
+        fc.enqueueWork('selection', t => {
+          const target = this.previewSelectionAt
+          if (target === undefined) return
+          if (t < target && this.tasks.cameraPreviewDeadline() > t) enqueue(t, target)
+          else this.refresh(false)
+        }, Math.max(0, Math.min(pAt, this.tasks.cameraPreviewDeadline() ?? at) - at))
+      }
+      enqueue(now, this.previewSelectionAt)
       return
     }
-    const trackPreview = cameraPreview && !this.interactionActive && !this.scene.flightActive &&
-      typeof this.tasks.cameraPreviewDeadline === 'function'
-    if (!trackPreview) this.previewSelectionAt = undefined
-    const enqueueSelection = (now, periodicAt = now + INTERACTION_SELECTION_MS) => {
-      let due = periodicAt
-      if (trackPreview) {
-        this.previewSelectionAt = periodicAt
-        due = Math.min(periodicAt, this.tasks.cameraPreviewDeadline() ?? now)
-      }
-      this.frameClock.enqueueWork('selection', select, Math.max(0, due - now))
-    }
-    const select = now => {
-      if (trackPreview) {
-        const periodicAt = this.previewSelectionAt
-        if (periodicAt === undefined) return
-        // Retain the periodic cadence while public setters are active, and
-        // select the final camera as soon as their preview window closes.
-        if (now < periodicAt && this.tasks.cameraPreviewDeadline() > now) {
-          enqueueSelection(now, periodicAt)
-          return
-        }
-      }
-      if (wheelPreview && now >= this.wheelTerrainInputAt + INTERACTION_SELECTION_MS) {
-        this.refresh(false, true)
-        return
-      }
-      const scene = this.scene, stage = scene && scene.pipeline && scene.pipeline.surfaceStage
-      if (orbitPreview && this.interactionActive && scene.navigation.phase === 'refining' &&
-          scene.navigation.view?.threshold >= WHEEL_PREVIEW_LOD_THRESHOLD &&
-          now - this.orbitPreviewSelectionAt < 210) {
-        enqueueSelection(now)
-        return
-      }
-      const currentStage = stage && stage.spec.images === scene.images && stage.spec.viewVersion === scene.navigation.version &&
-        !(scene.flightActive && stage.spec.flightTransit && stage.spec.viewVersion < this.flightFirstViewVersion)
-      // Let an admitted full-globe cut reach the screen for its flight. Each
-      // background selection still uses the most recent camera when it runs.
-      if (currentStage && scene.flightActive && stage.spec.flightTransit && stage.spec.flightCoverage && !stage.spec.viewRestricted &&
-          !stage.spec.arcLanding && scene.pipeline.rootCut?.spec.images === scene.images &&
-          (stage.state === 'admitting' || stage.state === 'preparing' || stage.state === 'ready')) {
-        enqueueSelection(now)
-        return
-      }
-      // A cut that can still draw for the moving camera gets one extra
-      // selection interval. A native gesture can also reuse a closed cut.
-      // Explicit changes and gesture completion stay immediate.
-      if (currentStage && this.deferredInteractionVersion !== scene.navigation.version &&
-          (scene.flightActive || (this.profile.name === 'desktop' &&
-            (this.interactionActive || stage.spec.viewRestricted && this.tasks.isPreviewActive && this.tasks.isPreviewActive()) &&
-            scene.frame && scene.frame.reusesProjection && scene.frame.reusesProjection(stage.spec, true)))) {
-        this.deferredInteractionVersion = scene.navigation.version
-        enqueueSelection(now)
-      } else this.refresh(wheelPreview || orbitPreview)
-    }
-    enqueueSelection(this.frameClock.now(), this.previewSelectionAt)
+    this.previewSelectionAt = undefined
+    const flight = this.scene.flightActive
+    // Do not discard a globe cut that is still being prepared on every
+    // flight sample. The visible pose keeps advancing independently.
+    if (flight && (this.scene.pipeline.surfaceStage || this.scene.navigation.work)) return
+    const cont = Boolean(this.interactionActive && !flight)
+    const dt = this.lastStreamSelectionAt === undefined ? Infinity : now - this.lastStreamSelectionAt
+    if (flight && (dt < 250 || !this.poseDeltaSignificant(this.cameraInput(), this.lastStreamCamera))) return
+    const due = dt >= DRAG_STREAM_MS || cont && dt >= 80 && this.poseDeltaSignificant(this.cameraInput(), this.lastStreamCamera)
+    fc.enqueueWork('selection', () => this.refresh(cont && !this.scene.flightActive), due ? 0 : Math.max(0, DRAG_STREAM_MS - dt))
   }
-  finishWheelTerrainPreview() {
-    if (this.wheelTerrainPreview) this.scheduleRefresh()
+  isForegroundSettled() {
+    if (this.destroyed || this.paused || this.interactionActive || !this.manifest.radius || !this.scene || this.scene.flightActive ||
+        this.selection?.phase === 'failed' && this.selection.error) return false
+    const sc = this.scene, nav = sc.navigation, pl = sc.pipeline, sp = pl.displayedCut?.spec
+    if (!sp || sp.images !== sc.images || sp.viewVersion !== nav.version || sc.previewVersion !== nav.version ||
+        nav.phase !== 'settled' || sc.imageryWork || pl.fading || pl.surfacePendingUploads || pl.surfaceLost ||
+        sc.imageryFailure?.version === nav.version && sc.imageryFailure.images === sc.images ||
+        this.cameraGround?.pending || nav.latest?.capacityPending) return false
+    return Number.isFinite(sp.achievedError) && sp.achievedError <= Math.fround(this.budget.lodThreshold) * 1.001 &&
+      Number.isFinite(sp.imageryError) && sp.imageryError <= sc.targetPixelError * 1.001 &&
+      (!desktopFlight || !sp.imageryCoherence || sp.imageryCoherence.coherent === true)
   }
-  updateFlightLanding(state, landing) {
-    if (!desktopFlight || this.profile.name !== 'desktop' || this.destroyed || this.paused) return
-    const scene = this.scene, planned = this.plannedLanding
-    if (state.mode === 'flying' && !state.paused) {
-      if (!landing || state.progress >= 1 || !scene.flightActive || scene.pipeline.surfaceLost || !scene.pipeline.rootCut) return
-      const select = !planned && landing !== this.usedLandingPlan &&
-        state.progress >= (landing.revisitProgress ?? landing.progress)
-      const prime = landing.prepareArc && state.progress >= landing.imageryProgress &&
-        scene.landingTexture?.landing !== landing
-      if (!select && !prime) return
-      const view = this.normalizeView(landing.view)
-      const landingCamera = {...this.camera, longitudeDegrees: view.target.longitudeDegrees,
-        latitudeDegrees: view.target.latitudeDegrees, targetHeightMeters: view.target.heightMeters,
-        distance: view.rangeMeters, yawRadians: view.headingDegrees * radians, tiltRadians: -view.tiltDegrees * radians}
-      let camera = this.cameraInput(landingCamera)
-      if (prime) scene.primeLandingTexture(landing, camera)
-      if (!select) return
-      const early = state.progress < landing.progress
-      // Ground clearance can move a previously detailed destination vertically.
-      // Its requested pose may grant more preparation time. Selection and the
-      // arrival check still use the actual constrained camera and current source.
-      const revisiting = early && landing.prepareArc && scene.hasDetailedPose(camera)
-      if (landing.prepareArc) {
-        this.guardCamera(landingCamera)
-        camera = this.cameraInput(landingCamera)
-      }
-      if (early && !revisiting && !scene.hasDetailedPose(camera) &&
-          !scene.navigation.findResidentView(camera, this.budget.lodThreshold)) return
-      // Keep presenting the actual camera. Only background selection switches
-      // to the endpoint, and a public camera change can supersede that work.
-      this.frameClock.cancelWork('selection')
-      this.usedLandingPlan = landing
-      this.plannedLanding = {camera, images: scene.images, version: scene.prepareLanding(camera, this.budget.lodThreshold, landing.prepareArc)}
-      if (this.tasks.setLandingPreparation) this.tasks.setLandingPreparation(true)
-      return
-    }
-    scene.cancelLandingTexture()
-    if (!planned) return
-    const camera = this.cameraInput()
-    const arrived = state.reason === 'flying_complete'
-    const reuse = arrived && scene.images === planned.images && scene.navigation.version === planned.version &&
-        !scene.pipeline.surfaceLost && scene.navigation.phase !== 'failed' && scene.navigation.phase !== 'limited' &&
-        Object.keys(camera).every(field => Math.abs(camera[field] - planned.camera[field]) < 1e-10)
-    this.clearFlightLanding(reuse)
-    if (reuse) {
-      scene.frame.viewVersion = scene.previewVersion = planned.version
-      this.flightLandingPending = false
-      scene.scheduleFrame()
-    } else {
-      if (!arrived) this.flightLandingPending = false
-      this.scheduleRefresh()
-    }
-  }
-  clearFlightLanding(keepSelection = false) {
-    if (desktopFlight) {
-      const {scene, plannedLanding} = this
-      if (!keepSelection && scene.navigation.version === plannedLanding.version) {
-        scene.cancelImagery()
-        if (scene.navigation.work) scene.navigation.work.cancel()
-      }
-      if (!keepSelection) scene.discardLandingPicture?.()
-      this.plannedLanding = null
-      scene.plannedLandingVersion = undefined
-      if (this.tasks.setLandingPreparation) this.tasks.setLandingPreparation(false)
-      if (this.hal && this.hal.flushUploadGroup) this.hal.flushUploadGroup()
-    }
+  syncRegionalWarming(override) {
+    const ready = override === undefined ? this.isForegroundSettled() : Boolean(override)
+    if (ready === this._warmingReady) return
+    this._warmingReady = ready
+    this.scene?.setRegionalWarmingReady?.(ready)
   }
   setInteractionActive(active, flying) {
+    const wasInteraction = Boolean(this.interactionActive), wasFlight = Boolean(this.scene?.flightActive)
     this.interactionActive = active
     if (!active) this.panGrab = null
     const flight = Boolean(flying && this.profile.name === 'desktop')
     if (this.scene) {
-      if (flight && !this.scene.flightActive) {
-        this.flightFirstViewVersion = this.scene.navigation.version + 1
-        this.eyeGround?.cancel()
-      }
-      if (this.scene.flightActive && !flight) this.flightLandingPending = !active
-      if (active) this.flightLandingPending = false
+      this.scene.interactionActive = Boolean(active)
+      if (this.scene.pipeline) this.scene.pipeline.interactionActive = Boolean(active)
+      if (flight && !wasFlight) this.eyeGround?.cancel()
       this.scene.flightActive = flight
     }
+    if (wasFlight && !flight) this.flightEnded = true
+    if (active) this.syncRegionalWarming(false)
     if (this.tasks.setInteractionActive) this.tasks.setInteractionActive(active, flight)
     if (active || this.paused || this.destroyed) return
-    // A delayed wheel selection may already own this exact preview. Keep its
-    // in-flight cut and notify listeners that the gesture has ended.
+    const needFlight = Boolean(this.flightEnded)
+    this.flightEnded = false
     const scene = this.scene, phase = this.selection && this.selection.phase
-    if (scene && !this.wheelTerrainPreview && !this.flightLandingPending && scene.previewVersion === scene.navigation.version &&
+    if (!needFlight && scene && scene.previewVersion === scene.navigation.version &&
         phase !== 'limited' && phase !== 'failed' && phase !== 'imagery-limited') {
-      this.flightLandingPending = false
+      const sp = scene.pipeline?.displayedCut?.spec
+      const imgReady = sp && Number.isFinite(sp.imageryError) && sp.imageryError <= scene.targetPixelError * 1.001 &&
+        (!desktopFlight || !sp.imageryCoherence || sp.imageryCoherence.coherent === true)
+      if (!imgReady && !scene.imageryWork) {
+        if (typeof scene.resumeImagery === 'function') scene.resumeImagery()
+        else this.scheduleRefresh(wasInteraction && !wasFlight)
+      }
+      this.syncRegionalWarming()
       this.publishState()
-    } else this.scheduleRefresh()
+    } else this.scheduleRefresh(!needFlight && wasInteraction && !wasFlight)
   }
   setStatus(status) {
     this.selection = status
@@ -422,6 +308,7 @@ class LightweightViewerRuntime extends ViewCamera {
       this.finishInitialFlightWait(null)
     if (status.error && this.options.onDiagnostic)
       this.options.onDiagnostic(status.phase, {code: status.error.code, message: status.error.message})
+    this.syncRegionalWarming()
     this.publishState()
   }
   waitForInitialFlightSurface(ready) {
@@ -471,6 +358,7 @@ class LightweightViewerRuntime extends ViewCamera {
       this.initialRootPresented = true
       if (this.initialFlightSurface) this.finishInitialFlightWait(this.frameClock.now())
     }
+    this.syncRegionalWarming()
     this.publishState()
   }
   publishState() {
@@ -679,16 +567,25 @@ class LightweightViewerRuntime extends ViewCamera {
     return {status: 'unavailable', heightMeters: null, revision}
   }
   queryTerrain(x, y, options) { return this.scene.queryTerrain(x, y, options) }
-  diagnosticsSnapshot() { return {frameCoordinator: this.frameClock.snapshot(true), tasks: this.tasks.stats(),
-    navigation: {...this.scene.navigation.metrics, wheelPreviewSelections: this.wheelPreviewSelections || 0},
-    resources: this.scene.pipeline.stats(), renderer: this.hal.stats()} }
-  resetDiagnostics() { this.frameClock.resetMetrics() }
+  diagnosticsSnapshot() {
+    const scene = this.scene, target = scene.settledImagery
+    const pool = scene.imageryPool?.stats()
+    const plan = target?.version === scene.navigation.version && target.images === scene.images ? target.settled : null
+    return {frameCoordinator: this.frameClock.snapshot(true), tasks: this.tasks.stats(),
+      navigation: {...scene.navigation.metrics},
+      imagery: {resident: pool?.residentCount || 0, loading: pool?.inFlightCount || 0, evictions: pool?.evictions || 0,
+        cacheHits: plan?.residentAtPlan || 0, targetTiles: plan?.targetTiles.length || 0},
+      resources: scene.pipeline.stats(), renderer: this.hal.stats()}
+  }
+  resetDiagnostics() {
+    this.frameClock.resetMetrics()
+    this.tasks.resetMetrics()
+  }
   status() {
     const scene = this.scene, nav = scene.navigation, pool = scene.pipeline, spec = pool.displayedCut && pool.displayedCut.spec
     const current = Boolean(spec && spec.images === scene.images && spec.viewVersion === nav.version && scene.previewVersion === nav.version)
     const terrainSettled = nav.phase === 'settled'
-    const geometryTargetComplete = terrainSettled && current &&
-      (!this.wheelTerrainPreview || spec.achievedError <= Math.fround(this.budget.lodThreshold))
+    const geometryTargetComplete = terrainSettled && current
     const selectionCurrent = scene.previewVersion === nav.version && !nav.requested
     const limitedTerrain = selectionCurrent && nav.phase === 'limited'
     const stable = (terrainSettled || limitedTerrain) && !scene.imageryWork
@@ -700,6 +597,7 @@ class LightweightViewerRuntime extends ViewCamera {
       scene.imageryFailure.error : null
     const terrain = pool.inputCounts?.(scene.source) || {active:pool.physicalInFlight,queued:pool.queue.length}
     const stage = pool.surfaceStage
+    const warmActive = scene.regionalWarmingActive || 0, warmQueued = scene.regionalWarmingQueued || 0
     return {profile: this.profile.name, radiusMeters: this.manifest.radius,
       viewport: {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
         devicePixelRatio: this.budget.devicePixelRatio}, paused: this.paused, contextLost: pool.surfaceLost, error: error && error.message || null,
@@ -726,8 +624,8 @@ class LightweightViewerRuntime extends ViewCamera {
         imageryCoherence,
         targetPixelError: scene.targetPixelError / this.budget.devicePixelRatio, resolvedMaxPixelError: spec && Number.isFinite(spec.imageryError) ? spec.imageryError / this.budget.devicePixelRatio : null,
         targetMet: stable && current && !nav.latest.capacityPending && Number.isFinite(spec.imageryError) && spec.imageryError <= scene.targetPixelError},
-      textures: {active: (pool.physicalInFlight || 0) - (terrain.active || 0) + (pool.physicalDecodes || 0),
-        queued: pool.queue.length - (terrain.queued || 0) + pool.imageQueue.length,
+      textures: {active: Math.max(0, (pool.physicalInFlight || 0) - (terrain.active || 0) + (pool.physicalDecodes || 0) - warmActive),
+        queued: Math.max(0, pool.queue.length - (terrain.queued || 0) + pool.imageQueue.length - warmQueued),
         pendingResources: stage?.spec.viewVersion === nav.version ? stage.pending : 0}, transition: {
         gpuSubmission: {pending: pool.surfacePendingUploads}, handoff: {phase: spec ? 'presented' : 'pending'}}},
       performance: {frameCoordinator: this.frameClock.pendingState()}, cameraGround: this.getTerrainState()}
@@ -736,6 +634,7 @@ class LightweightViewerRuntime extends ViewCamera {
   pause() {
     if (this.paused || this.destroyed) return
     this.paused = true
+    this.syncRegionalWarming(false)
     this.eyeGround?.pause()
     this.walkController.cancel(); this.cancelAnimation(); this.scene.pause(); this.frameClock.setPaused(true)
   }
@@ -746,6 +645,7 @@ class LightweightViewerRuntime extends ViewCamera {
   destroy() {
     if (!this.closing) {
       this.destroyed = true
+      this.syncRegionalWarming(false)
       this.eyeGround?.cancel()
       this.displayGroundIndex = null
       this.initialFlightSurface = null; this.walkController.cancel()

@@ -14,10 +14,6 @@ class BrowserTaskRunner extends TaskRunner {
     this.presentationPending = pending
   }
 
-  setLandingPreparation(active) {
-    this.landingPreparation = active
-  }
-
   noteImagerySwitch() {
     if (this.platform.idleWorkBudgetMs !== undefined && !this.workPriority && !this.isPreviewActive())
       this.paceIdle = true
@@ -65,7 +61,7 @@ class BrowserTaskRunner extends TaskRunner {
     try { validate() }
     finally {
       const elapsed = this.nowMs() - started
-      this.recordAtomic(elapsed)
+      this.recordAtomic(elapsed, 'interactive-validation')
       if (frame !== null) this.frameWorkMs += elapsed
       this.running = false
       this.wake()
@@ -84,16 +80,12 @@ class BrowserTaskRunner extends TaskRunner {
     // presentation even when our own callbacks have unused work credit.
     const reserve = this.suspendedWorkFrame !== frame && (!this.presentationPending || this.presentationPending())
     const elapsed = reserve ? Math.max(0, start - frame) : 0
-    // Landing preparation can spend another turn from the unused
-    // display frame. The existing atomic and per-turn budgets still apply.
-    const allowance = moving
-      ? this.maximumSliceMs * (this.platform.landingCredit && this.landingPreparation ? 2 : 1)
-      : this.platform.idleWorkBudgetMs
+    const allowance = moving ? this.maximumSliceMs : this.platform.idleWorkBudgetMs
     const credit = Math.min(allowance, total - this.frameForegroundMs) - this.frameWorkMs
     const remaining = Math.min(credit, total - elapsed)
     // Short Worker replies can repeatedly wake the renderer during a preview
-    // or flight. Limit those turns without delaying preparation of the landing.
-    const boundedTurns = preview || this.flightTransit && !this.landingPreparation
+    // or flight. Returning to idle releases the turn limit immediately.
+    const boundedTurns = preview || this.flightTransit
     if (remaining <= 0 || boundedTurns && this.frameTurns >= MOTION_TURNS_PER_FRAME) {
       // Several individually short postTask turns can otherwise fill a single
       // interaction frame. A bounded timer also lets a suspended RAF drain.
@@ -144,13 +136,13 @@ function createBrowserTaskRunner(canvas, options = {}) {
     throw Error('Browser TaskRunner requires the canvas owning window and its clock')
   // Keep native receivers in their owning realm, including iframe canvases.
   const timeline = canvas.ownerDocument.timeline
-  const {frameWorkBudgetMs, idleWorkBudgetMs, landingCredit = false, ...limits} = options
+  const {frameWorkBudgetMs, idleWorkBudgetMs, ...limits} = options
   return new BrowserTaskRunner({
     nowMs: () => view.performance.now(),
     displayTime: timeline ? () => timeline.currentTime : null,
     scheduleFrame: callback => view.requestAnimationFrame(callback),
     cancelFrame: handle => view.cancelAnimationFrame(handle),
-    frameWorkBudgetMs, idleWorkBudgetMs, landingCredit,
+    frameWorkBudgetMs, idleWorkBudgetMs,
     ...createBrowserTaskTimers(view)
   }, {maximumSteps:1024, ...limits})
 }

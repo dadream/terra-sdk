@@ -241,5 +241,26 @@
     }
   }
 
-  return { distance, center, scale, observe, setText, preserveText, copyText }
+  function streamingLines(snapshot, text) {
+    const {resources, tasks, imagery, renderer} = snapshot
+    const http = resources.terrainCache
+    const mib = bytes => Number.isFinite(bytes) ? (bytes / 1048576).toFixed(1) : '—'
+    const hits = imagery?.targetTiles > 0 ? (100 * imagery.cacheHits / imagery.targetTiles).toFixed(1) + '%' : '—'
+    return [
+      text('demo.debug.atomic') + ' ' + tasks.maximumAtomicMs.toFixed(1) + ' ms' +
+        (tasks.maximumAtomicOperation ? ' · ' + tasks.maximumAtomicOperation : ''),
+      ...(http ? [text('demo.debug.terrain') + ' HTTP 200/404 ' + http.http200 + '/' + http.http404] : []),
+      ...(imagery ? [
+        text('demo.debug.residency') + ' ' + imagery.resident + '/' + imagery.loading +
+          ' · ' + text('demo.debug.tileHits') + ' ' + hits,
+        text('demo.debug.subtiles') + ' ' + (renderer.lastSubtileDrawCalls ?? '—') +
+          ' · ' + text('demo.debug.evictions') + ' ' + imagery.evictions
+      ] : []),
+      text('demo.debug.workspace') + ' ' + mib(resources.inputWorkspaceBytes) +
+        ' MiB · LRU ' + mib(resources.lruBytes) + ' MiB',
+      text('demo.debug.staticIndex') + ' ' + mib(renderer.subtileIndexBytes) + ' MiB'
+    ]
+  }
+
+  return { distance, center, scale, observe, setText, preserveText, copyText, streamingLines }
 })

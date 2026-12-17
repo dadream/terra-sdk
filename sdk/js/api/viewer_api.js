@@ -274,6 +274,9 @@ class TerraViewer {
           // The rejected wait never acquired interaction quality. Keep
           // terrain retry ownership with the current navigation state.
           if (!state.waitingForSurface && state.reason !== 'surface_failed') {
+            // A direct orbit keeps the same ground under the camera. Keep
+            // the local cut and its horizon ring active during the motion.
+            this.fixedPivot = state.path === 'direct' && state.surfaceDistanceMeters < 1
             this.setQualityActivity('motion', !state.paused && state.mode !== 'idle' && state.mode)
             if ((typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB) && this.runtime.updateFlightLanding)
               this.runtime.updateFlightLanding(state, landing)
@@ -284,7 +287,7 @@ class TerraViewer {
       : null
     this.camera = this.createCameraFacade()
     const interactionOptions = Object.assign({}, this.options.interaction, {
-      requestFrame: callback => this.runtime.frameClock.request('input', callback),
+      requestFrame: (callback, inputTime) => this.runtime.frameClock.request('input', callback, inputTime),
       cancelFrame: handle => this.runtime.frameClock.cancel(handle),
       now: () => this.runtime.frameClock.now()
     })
@@ -406,7 +409,7 @@ class TerraViewer {
     if (typeof this.runtime.setInteractionActive === 'function') {
       this.runtime.setInteractionActive(
         Boolean(this.qualityActivity.interaction || this.qualityActivity.motion),
-        this.qualityActivity.motion === 'flying')
+        this.qualityActivity.motion === 'flying' && !this.fixedPivot)
     }
   }
 

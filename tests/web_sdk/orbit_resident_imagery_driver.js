@@ -15,11 +15,11 @@ module.exports=async({evaluate,call,deadline})=>{
  const save=()=>fs.writeFileSync(path.join(dir,'case.json'),JSON.stringify(report,null,2)+'\n')
  const sample=()=>evaluate(`(()=>{
    const v=${viewer};if(!v)return null;const r=v.runtime,s=r.scene,p=s.pipeline,c=p.displayedCut?.spec,n=s.navigation,st=v.getStatus()
-   const resident=(p.orbitCuts||[]).map(x=>({id:x.spec.id,heading:x.spec.camera.yaw*180/Math.PI}))
    return {at:performance.now(),view:v.camera.getView(),scene:st.scene,phase:n.phase,desired:n.version,presented:c?.viewVersion,
      preview:s.previewVersion,working:!!s.imageryWork,active:!!r.interactionActive,draws:p.lastDrawCount,cut:c?.id,
-     viewport:[s.view.width,s.view.height],resident,texture:p.gpuTextureBytes,geometry:p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes,
-     gpu:p.gpuBytes,limits:st.resources.limits,bridges:p.surfaceMetrics.rootBridges,coverFrames:p.surfaceMetrics.orbitCoverFrames||0,
+     viewport:[s.view.width,s.view.height],poolTextures:p.stats().poolTextures,texture:p.gpuTextureBytes,geometry:p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes,
+     gpu:p.gpuBytes,limits:st.resources.limits,bridges:p.surfaceMetrics.rootBridges,
+     residency:v.diagnostics.snapshot().imagery,
      images:st.renderer.textures,error:st.error}
  })()`)
  const terminal=s=>s&&s.scene.ready&&s.phase==='settled'&&s.scene.coverage.current&&!s.working&&!s.active&&
@@ -76,7 +76,7 @@ module.exports=async({evaluate,call,deadline})=>{
    s.build=function*(...args){const spec=yield* build(...args);if(spec?.id)a.kinds.set(spec.id,args[4]?'fine':'geometry');return spec}
    const stage=p.stageCut.bind(p)
    p.stageCut=(spec,options)=>{
-     const kind=options?.root?'root':spec.residentOnly?'resident':spec.localGapPreview?'gap':a.kinds.get(spec.id)||'wave'
+     const kind=options?.root?'root':a.kinds.get(spec.id)||'wave'
      push('stages',{id:spec.id,version:spec.viewVersion,kind,quality:spec.imageryError,heading:spec.camera?.yaw*180/Math.PI,
        missed:kind==='geometry'?missedRoots(spec):{count:0},coherence:spec.imageryCoherence,pool:pool()})
      return stage(spec,options)
@@ -95,7 +95,7 @@ module.exports=async({evaluate,call,deadline})=>{
    p.notifySurface=function(kind){
      const c=p.surfaceStage
      if(kind==='ready'&&c)push('ready',{id:c.spec.id,version:c.spec.viewVersion,missingTextureBytes:c.admission?.missingTextures,
-       bridge:c.admission?.bridge,pool:pool()})
+       pool:pool()})
      return notify(kind)
    }
    const db=h.drawBatch.bind(h),render=s.render.bind(s);let sub
@@ -115,10 +115,20 @@ module.exports=async({evaluate,call,deadline})=>{
      try{
        const w=window.panQualityOracle(s,sub,true,false,true)
        const overlaps=w.spatial.overlaps.filter(([x,y])=>!root(x)&&!root(y))
+       const coarse=new Set(overlaps.map(([x])=>x)),byLayout={}
+       for(const d of c.spec.draws)for(const st of d.subtiles||[]){
+         if(!coarse.has(st.textureKey))continue
+         const k=[d.baseRing?'ring':'front',d.oddSub?'odd':'even',d.anchor[0],st.k].join('/')
+         byLayout[k]=(byLayout[k]||0)+1
+       }
+       const missing=overlaps.filter(([x,y])=>{
+         const [z,r,c]=y.split('/').slice(2).map(Number)
+         return !s.imageryPool.hasResident(z,r,c,false)
+       }).length
        const nonRootAncestor=!settled&&(!!s.imageryWork||c.spec.imageryError===null)&&Object.entries(w.all.imagery).some(([z,cnt])=>Number(z)>0&&cnt>0)
        push('witnesses',{cut:c.spec.id,cover:c!==p.displayedCut,heading:vw.headingDegrees,quality:c.spec.imageryError,
          current:c===p.displayedCut&&c.spec.viewVersion===n.version&&s.previewVersion===n.version,
-         gap:!!c.spec.localGapPreview||nonRootAncestor,witness:w,nonRootOverlaps:overlaps})
+         gap:nonRootAncestor,witness:w,nonRootOverlaps:overlaps,missing,byLayout})
      }catch(error){push('errors',{cut:c.spec.id,error:String(error)})}
      return ok
    }
@@ -137,12 +147,20 @@ module.exports=async({evaluate,call,deadline})=>{
   for(let i=0;i<turns.length;i++){
    const [degrees,steps]=turns[i],label='yaw-'+(i+1),before=await sample(),heading=before.view.headingDegrees+degrees
    const row={label,degrees,steps,before,warm:i>=4};report.actions.push(row)
-   await evaluate(`(()=>{const a=window.__orbitResidentAudit;a.label=${JSON.stringify(label)};a.heading=${heading};a.seen.clear();return true})()`)
+   row.reuse=await evaluate(`(()=>{
+     const a=window.__orbitResidentAudit,s=${viewer}.runtime.scene,p=s.imageryPool
+     a.label=${JSON.stringify(label)};a.heading=${heading};a.seen.clear()
+     const current=s.settledImagery?.settled?.targetKeys,prior=a.lastTarget
+     a.lastTarget=current
+     if(!current||!prior)return null
+     return {combined:new Set([...current,...prior]).size,previous:prior.size,
+       retained:[...prior].filter(k=>p.slots.get(k)?.state==='resident').length}
+   })()`)
    await yaw(degrees,steps)
    row.after=await until(label,s=>terminal(s)&&Math.abs(Math.atan2(Math.sin((s.view.headingDegrees-heading)*Math.PI/180),Math.cos((s.view.headingDegrees-heading)*Math.PI/180)))<1e-7,30000)
    assert(angular(row.after.view.headingDegrees,heading)<1e-5,'Accepted yaw changed')
    assert(Math.abs(row.after.view.rangeMeters-range)<.01&&Math.abs(row.after.view.tiltDegrees-45)<.00001,'Yaw changed range or tilt')
-   save();console.log(label,row.after.view.headingDegrees,row.after.texture/1048576,'covers',row.after.resident)
+   save();console.log(label,row.after.view.headingDegrees,row.after.texture/1048576,'poolTextures',row.after.poolTextures)
   }
   report.trace=await evaluate(`(({frames,stages,events,witnesses,errors,ready})=>({frames,stages,events,witnesses,errors,ready}))(window.__orbitResidentAudit)`)
   const t=report.trace

@@ -192,7 +192,80 @@ async function main() {
     assert(decoupled.maxLevel <= 4, 'Decoupled terrain did not stop at data_level + even promotion: ' + decoupled.maxLevel)
     assert(decoupled.patches < coupled.patches,
       `Expected decoupled patches (${decoupled.patches}) < coupled patches (${coupled.patches})`)
+
+    // 5. ABI 55 HorizonBaseRing contract: flag packing, draw flags (BASE_RING=4, TERMINAL_NO_DATA=8),
+    //    profile caps (48/72/150), high-altitude auto-disable (>150 km), zero-404 data cap, & 0->78 tilt.
+    assert.strictEqual(exchangeRequest({threshold: .002, budget: {horizonBaseRing: true, maxHorizonFragments: 48}}, 64).budget.maxHorizonFragments, 48)
+    assert.strictEqual(exchangeRequest({threshold: .002, budget: {horizonBaseRing: false, maxHorizonFragments: 0}}, 64).budget.horizonBaseRing, false)
+    assert.throws(() => exchangeRequest({threshold: .002, budget: {horizonBaseRing: 1}}, 64), /Invalid horizonBaseRing/)
+    assert.throws(() => exchangeRequest({threshold: .002, budget: {maxHorizonFragments: 1024}}, 64), /Invalid horizon base ring/)
+    assert.throws(() => exchangeRequest({threshold: .002, budget: {maxHorizonFragments: -1}}, 64), /Invalid horizon base ring/)
+
+    const ringCore = await instantiate(wasmBytes, {...config, maximumLevel: 12})
+    try {
+      const nadirCam = {width: 1280, height: 720, longitude: 117.107, latitude: 36.256, range: 7400, tilt: 0}
+      const tiltCam = {...nadirCam, tilt: -78 * Math.PI / 180}
+      const highCam = {...nadirCam, range: 500000}
+      const detailRec = catalogue.records.find(r => r.key[0] === 2 && r.status === 200)
+      assert(detailRec, 'Expected detail fixture record')
+      const detailBytes = payload.subarray(detailRec.offset, detailRec.offset + detailRec.bytes)
+      const readAllDraws = rev => {
+        const cut = ringCore.beginCut(rev)
+        while (!ringCore.captureCut(cut.handle, 32).complete) {}
+        const all = []
+        let first = 0, b
+        do { b = ringCore.readDraws(cut.handle, first, 64); first += b.written; all.push(...b.draws) } while (!b.finished)
+        ringCore.releaseCut(cut.handle)
+        return all.filter(d => d.valid)
+      }
+      ringCore.setCamera(nadirCam)
+      assert.throws(() => ringCore.step(.002, {horizonBaseRing: true, maxHorizonFragments: 1024}), /Invalid horizon base ring/)
+      let rs = ringCore.step(.002, {topologyChanges: 0})
+      const rRoots = ringCore.readRequests(rs.revision, true).requests.filter(r => r.kind === 1)
+      assert.deepStrictEqual(ringCore.submitRecords(rRoots.map(r => ({...r, data: findRecord(r)}))), rRoots.map(() => 0))
+      // Default horizonBaseRing=false produces 0 baseRing draws.
+      for (let i = 0; i < 20; ++i) rs = ringCore.step(.002, {heightOperations: 8, topologyChanges: 0})
+      assert.strictEqual(readAllDraws(rs.revision).filter(d => d.baseRing).length, 0, 'Expected 0 baseRing draws when disabled')
+      // Converge with horizonBaseRing=true, maxHorizonFragments=48, maximumDataLevel=8, allowSpeculativeRequests=true.
+      const ringBudget = {heightOperations: 16, inputChanges: 64, priorityUpdates: 1024, topologyChanges: 32,
+        requestFrontier: 64, maximumDataLevel: 8, terminalCurvatureOnly: true, allowSpeculativeRequests: true,
+        horizonBaseRing: true, maxHorizonFragments: 48}
+      let leakedAboveCap = 0
+      for (let i = 0; i < 120; ++i) {
+        rs = ringCore.step(.002, ringBudget)
+        if (!rs.snapshotReady) continue
+        const reqs = ringCore.readRequests(rs.revision, true, 128, 512).requests.filter(r => r.kind === 2 && !r.inputPresent)
+        for (const r of reqs) if (r.level >= 8) ++leakedAboveCap
+        if (reqs.length) ringCore.submitRecords(reqs.slice(0, 32).map(r => ({...r, status: 0, data: detailBytes})))
+        else if (!rs.workPending && rs.topologyChanges === 0) break
+      }
+      assert.strictEqual(leakedAboveCap, 0, 'HorizonBaseRing leaked missing requests >= maximumDataLevel')
+      const nadirDraws = readAllDraws(rs.revision)
+      const ringDraws = nadirDraws.filter(d => d.baseRing)
+      const cappedRing = ringDraws.filter(d => d.level <= 8)
+      assert(cappedRing.length > 0 && cappedRing.length <= 48, `Expected 1..48 capped baseRing draws, got ${cappedRing.length}`)
+      assert(nadirDraws.every(d => !(d.visible && d.baseRing) && Boolean(d.flags & 4) === d.baseRing && Boolean(d.flags & 8) === d.terminalNoData),
+        'Draw flags/booleans inconsistent')
+      assert(ringDraws.filter(d => d.level > 8).every(d => d.terminalNoData), 'Non-terminal baseRing draw exceeded maximumDataLevel')
+      assert(nadirDraws.some(d => d.terminalNoData && (d.flags & 8)), 'Expected terminalNoData flag on DEM-capped draws')
+      // Frame #0 after 0 -> 78 tilt (topologyChanges: 0): pre-refined horizon geometry exposed with 0% L0!
+      ringCore.setCamera(tiltCam)
+      for (let i = 0; i < 8; ++i) {
+        rs = ringCore.step(.002, {...ringBudget, topologyChanges: 0, priorityUpdates: 2048})
+        if (rs.snapshotReady) break
+      }
+      assert(rs.snapshotReady, 'Frame #0 priority scan after tilt did not finish')
+      const tiltDraws = readAllDraws(rs.revision).filter(d => d.visible)
+      assert(tiltDraws.length > 0 && tiltDraws.every(d => d.level > 0), 'Expected 0 L0 visible draws on frame #0 after 0->78 tilt')
+      // High altitude (> 150 km) auto-disables HorizonBaseRing in terra.cpp.
+      ringCore.setCamera(highCam)
+      for (let i = 0; i < 8; ++i) {
+        rs = ringCore.step(.002, {...ringBudget, topologyChanges: 0, priorityUpdates: 2048})
+        if (rs.snapshotReady) break
+      }
+      assert.strictEqual(readAllDraws(rs.revision).filter(d => d.baseRing).length, 0, 'Expected 0 baseRing draws above 150 km range')
+    } finally { ringCore.destroy() }
   } finally { pruneCore.destroy() }
-  console.log('Terrain batch ABI 55 lifecycle, 32-batch, sub-batching, pruning, speculative and decoupling contract passed')
+  console.log('Terrain batch ABI 55 lifecycle, 32-batch, sub-batching, pruning, speculative, decoupling and HorizonBaseRing contract passed')
 }
 main().catch(error => { console.error(error.stack || error); process.exitCode = 1 })

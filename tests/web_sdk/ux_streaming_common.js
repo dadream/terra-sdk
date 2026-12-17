@@ -151,8 +151,7 @@ function buildBootstrapScript(panQualityOracleSource) {
     if (p.displayedCut && p.displayedCut !== painted) indexCutDraws(p.displayedCut, p.displayedCut === root)
 
     const draws = submission.draws || []
-    const prefix = submission.rootDepthPrefix || 0
-    const paintedOnly = draws.length > prefix ? draws.slice(prefix) : draws
+    const paintedOnly = draws
     let detailDraws = 0
     let maxTerrainLevel = 0
     let maxImageryLevel = 0
@@ -231,7 +230,7 @@ function buildBootstrapScript(panQualityOracleSource) {
       viewVersion,
       isRootOnly,
       totalDraws: draws.length,
-      rootPrefixDraws: prefix,
+      rootPrefixDraws: 0,
       detailDraws,
       maxTerrainLevel,
       maxImageryLevel,
@@ -413,7 +412,7 @@ function buildBootstrapScript(panQualityOracleSource) {
         view: v.camera.getView(),
         cutId: currentPainted.spec ? currentPainted.spec.id : null,
         draws: sub.draws.length,
-        rootPrefix: sub.rootDepthPrefix || 0,
+        rootPrefix: 0,
         all: {
           pixels: w.all.pixels,
           covered: w.all.covered,
@@ -587,6 +586,13 @@ function buildBootstrapScript(panQualityOracleSource) {
       cutId: c ? c.id : null,
       isRoot: p.displayedCut === p.rootCut,
       imageryWork: !!s.imageryWork,
+      imageryFailure: s.imageryFailure?.version === desired ? {
+        name: s.imageryFailure.error?.name,
+        code: s.imageryFailure.error?.code,
+        status: s.imageryFailure.error?.status,
+        stack: String(s.imageryFailure.error?.stack || '').replace(/https?:[^\\s)]+/g, '<source>').slice(0, 650)
+      } : null,
+      residency: d.imagery,
       fading: !!p.fading,
       halValidating: !!(p.renderHAL && p.renderHAL.validating),
       viewport: [r.budget.cssWidth, r.budget.cssHeight],
@@ -619,6 +625,27 @@ function buildBootstrapScript(panQualityOracleSource) {
     const p = s.pipeline
     const n = s.navigation
     const hal = p.renderHAL
+
+    // Observe existing GL work only. No additional reads, fences or queries.
+    evalState.slowUploads = []
+    for (const name of ['uploadError', 'startFence']) {
+      if (typeof hal[name] !== 'function') continue
+      const original = hal[name]
+      hal[name] = function (...args) {
+        const start = performance.now()
+        try { return original.apply(this, args) } finally {
+          const elapsed = performance.now() - start
+          if (elapsed > 1 && evalState.slowUploads.length < 32) {
+            const group = hal.uploadGroup
+            evalState.slowUploads.push({label: evalState.phase, name, start, elapsed,
+              drawAge: start - hal.lastDrawAt, draw: hal.drawVersion, lastUploadDraw: group?.drawVersion,
+              active: !!r.tasks.workPriority, preview: !!r.tasks.isPreviewActive?.(),
+              interrupted: !!group?.interrupted, interactive: !!group?.policy.interactive,
+              buffers: !!group?.hasBuffers, entries: group?.count})
+          }
+        }
+      }
+    }
 
     // Wrap transports non-invasively to observe every terrain 200/404 and imagery fetch.
     wrapTransport(p.transport)
@@ -803,6 +830,7 @@ function buildBootstrapScript(panQualityOracleSource) {
           if ((type !== 'pointermove' || e.buttons) && evalState.events.length < 10000) {
             evalState.events.push({
               label: evalState.phase,
+              input: e.timeStamp,
               at: performance.now(),
               type,
               trusted: e.isTrusted,
@@ -1026,25 +1054,72 @@ function analyzeInputLatency(events, flushes, frames, labelFilter) {
     (e.type === 'wheel' || e.type === 'pointermove'))
   const fs = frames.filter(f => !labelFilter || f.label === labelFilter)
   const fl = flushes.filter(f => !labelFilter || f.label === labelFilter)
-  const lags = []
+  const lags = [], dispatch = [], queued = [], submission = []
   for (const e of evs) {
+    if (Number.isFinite(e.input) && e.input <= e.at) dispatch.push(e.at - e.input)
     const frame = fs.find(f => f.at >= e.at)
     if (frame) lags.push(frame.at - e.at)
   }
   const flushLags = []
   for (const f of fl) {
     const frame = fs.find(fr => fr.at >= f.applied)
-    if (frame) flushLags.push(frame.at - f.input)
+    const event = evs.find(e => e.input === f.input && e.at <= f.at)
+    if (event) queued.push(f.at - event.at)
+    if (frame) {
+      flushLags.push(frame.at - f.input)
+      submission.push(frame.at - f.at)
+    }
   }
   return {
     eventCount: evs.length,
     allTrusted: evs.length > 0 && evs.every(e => e.trusted),
+    dispatchMs: summarizeDistribution(dispatch),
+    queueMs: summarizeDistribution(queued),
+    applyAndSubmitMs: summarizeDistribution(submission),
     eventToSubmitMs: summarizeDistribution(lags),
     flushToSubmitMs: summarizeDistribution(flushLags)
   }
 }
 
-function summarizeNetworkWindow(networkEvents, labelFilter) {
+// Relative to the last input, split waiting for the final successful request
+// from the subsequent decode/upload/draw tail. Times include browser queuing.
+function requestWindow(events, releaseAt, settledAt) {
+  const completed = events.filter(x => x.status === 200 && !x.aborted &&
+    Number.isFinite(x.startAt) && Number.isFinite(x.endAt) && x.endAt <= settledAt)
+  if (!completed.length || !Number.isFinite(releaseAt)) return null
+  const starts = completed.map(x => x.startAt)
+  const ends = completed.map(x => x.endAt).sort((a, b) => a - b)
+  const last = ends[ends.length - 1]
+  return {
+    completed: ends.length,
+    firstStartMs: round(Math.min(...starts) - releaseAt),
+    lastStartMs: round(Math.max(...starts) - releaseAt),
+    p95EndMs: round(ends[Math.ceil(ends.length * 0.95) - 1] - releaseAt),
+    lastEndMs: round(last - releaseAt),
+    afterLastMs: round(settledAt - last)
+  }
+}
+
+// Sum occupied network time independent of the SDK's queue. Dividing by
+// observed peak concurrency gives an optimistic time at the measured load,
+// if the same transfers were perfectly packed and service times unchanged.
+function transferWindow(transfers, start, end) {
+  const edges = []
+  let occupied = 0, active = 0, peak = 0
+  for (const [at, sent, done] of transfers) {
+    if (at < start || done > end || !(done > sent)) continue
+    edges.push([sent, 1], [done, -1])
+    occupied += done - sent
+  }
+  for (const [, delta] of edges.sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+    active += delta
+    peak = Math.max(peak, active)
+  }
+  return peak ? {count: edges.length / 2, peak, occupiedMs: round(occupied),
+    packedMs: round(occupied / peak)} : null
+}
+
+function summarizeNetworkWindow(networkEvents, labelFilter, releaseAt, settledAt, transfers = []) {
   const rows = labelFilter ? networkEvents.filter(x => x.label === labelFilter) : networkEvents
   const terrain = rows.filter(x => x.kind === 'terrain')
   const imagery = rows.filter(x => x.kind === 'imagery')
@@ -1054,7 +1129,17 @@ function summarizeNetworkWindow(networkEvents, labelFilter) {
   const tCompleted = t200 + t404
   const i200 = imagery.filter(x => x.status === 200).length
   const iAborted = imagery.filter(x => x.aborted).length
+  const levels = {}
+  for (const request of imagery) if (request.status === 200) {
+    levels[request.level] = (levels[request.level] || 0) + 1
+  }
   return {
+    windows: {
+      terrain: requestWindow(terrain, releaseAt, settledAt),
+      imagery: requestWindow(imagery, releaseAt, settledAt),
+      imageryTransfers: Number.isFinite(settledAt)
+        ? transferWindow(transfers, Math.min(...imagery.map(x => x.startAt)), settledAt) : null
+    },
     terrain200: t200,
     terrain404: t404,
     terrainAborted: tAborted,
@@ -1062,6 +1147,7 @@ function summarizeNetworkWindow(networkEvents, labelFilter) {
     terrain404Ratio: tCompleted ? round(t404 / tCompleted, 4) : 0,
     terrainLatencyMs: summarizeDistribution(terrain.filter(x => !x.aborted && x.status > 0).map(x => x.durationMs)),
     imagery200: i200,
+    imageryByLevel: levels,
     imageryAborted: iAborted,
     imageryTotal: imagery.length,
     imageryLatencyMs: summarizeDistribution(imagery.filter(x => !x.aborted && x.status === 200).map(x => x.durationMs))
@@ -1089,7 +1175,7 @@ const TARGET_GATES = {
     overviewCameraBlockingMsMax: 0,
     inputToSubmitP95MsMax: 16.7,
     maximumAtomicMsMax: 2.5,
-    gpuPeakMiBMax: 256
+    gpuPeakMiBMax: 240
   },
   tiltHorizon: {
     maxL0TerrainPct: 10.0,
@@ -1101,8 +1187,8 @@ const TARGET_GATES = {
     ttTargetMsMaxFast: 1800,
     terrain404CountMax: 20,
     terrain404RatioMax: 0.15,
-    peakGpuGeometryMiBMax: 80,
-    peakGpuTotalMiBMax: 256,
+    peakGpuGeometryMiBMax: 30,
+    peakGpuTotalMiBMax: 240,
     inputToSubmitP95MsMax: 16.7,
     maximumAtomicMsMax: 2.5
   },

@@ -56,45 +56,14 @@ for(let u=0;u<=.5;u+=.05) for(let v=0;u+v<=.5;v+=.05) {
     assert(Math.hypot(dx,dy)/512 <= high+1e-12)
   }
 }
-// The first cold wave uses target tiles near the camera focus. A warm
-// target can proceed through the regular complete-cut publication.
-const firstWave=require('../../sdk/js/terrain/terrain_scene').TerrainScene.prototype.firstDetailTiles
-const imageSource={}, entries=new Map(), cameraMatrix=[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
-const active={revision:7,images:imageSource,tiles:new Set(['0/0/0'])}
-const waveScene={images:imageSource,snapshot:{projectionView:cameraMatrix},pipeline:{displayedCut:{spec:active},
-  sources:new Map([[imageSource,{entries}]]),maximumConcurrentRequests:2}}
-const waveCut={revision:7,draws:[4,1,3,0].map(x=>({visible:true,worldOrigin:[x,0,0],bindings:[{texture:'imagery/0/8/0/'+x}]}))}
-assert.deepStrictEqual([...finish(firstWave.call(waveScene,waveCut))],['8/0/0','8/0/1'])
-for(const draw of waveCut.draws) entries.set(draw.bindings[0].texture,{state:'ready'})
-assert.strictEqual(finish(firstWave.call(waveScene,waveCut)),null)
-
-// The landing view can straddle two tile boundaries. Warm the nearby parents
-// under the request cap, wrap columns and cancel every superseded handle.
+// M3 removed legacy firstDetailTiles / primeLandingTexture / cancelLandingTexture patches
+// in favor of decoupled ImageryResidencyPool + idle regional horizon warming (priority -10).
 {
-  const scene=Object.create(require('../../sdk/js/terrain/terrain_scene').TerrainScene.prototype)
-  const source={}, calls=[], cancelled=[]
-  const camera={range:14000,latitude:23.1291,longitude:113.2644,verticalFov:Math.PI/6,width:1280,height:757}
-  Object.assign(scene,{source,imageryVersion:3,manifest:{radius:6378137},
-    adapter:{global:true,source:{maximum_level:18,level_zero_rows:1,level_zero_columns:2}},
-    recentDetailedPoses:[],texture:(_,key)=>({key}),
-    pipeline:{maximumConcurrentRequests:6,primeTexture(owner,descriptor) {
-      assert.strictEqual(owner,source)
-      calls.push(descriptor.key)
-      return {promise:Promise.resolve(),cancel:()=>cancelled.push(descriptor.key)}
-    }}})
-  const landing={name:'Guangzhou'}
-  const parents=['imagery/3/9/190/834','imagery/3/9/190/833','imagery/3/9/189/834','imagery/3/9/189/833']
-  scene.primeLandingTexture(landing,camera)
-  assert.deepStrictEqual(calls,parents)
-  scene.primeLandingTexture({name:'Dateline'},{...camera,latitude:89.99,longitude:-179.99})
-  assert.deepStrictEqual(cancelled,parents)
-  assert.deepStrictEqual(calls.slice(4),['imagery/3/9/0/0','imagery/3/9/0/1023'])
-  scene.pipeline.maximumConcurrentRequests=1
-  scene.primeLandingTexture(landing,camera)
-  assert.deepStrictEqual(calls.slice(6),parents.slice(0,1))
-  scene.cancelLandingTexture()
-  assert.deepStrictEqual(cancelled,calls)
-  assert.strictEqual(scene.landingTexture,null)
+  const {TerrainScene}=require('../../sdk/js/terrain/terrain_scene')
+  assert.strictEqual(TerrainScene.prototype.firstDetailTiles,undefined)
+  assert.strictEqual(TerrainScene.prototype.primeLandingTexture,undefined)
+  assert.strictEqual(TerrainScene.prototype.cancelLandingTexture,undefined)
+  assert.strictEqual(typeof TerrainScene.prototype.setRegionalWarmingReady,'function')
 }
 
 // Pool-backed build preserves per-quadrant ancestor rectangles, composed
@@ -103,6 +72,7 @@ assert.strictEqual(finish(firstWave.call(waveScene,waveCut)),null)
   const {TerrainScene}=require('../../sdk/js/terrain/terrain_scene')
   const {ImageryAdapter}=require('../../sdk/js/imagery/terra_imagery_adapter')
   const {ImageryResidencyPool}=require('../../sdk/js/imagery/imagery_residency_pool')
+  const imageSource={}
   const pool=new ImageryResidencyPool({sourceToken:imageSource,imageryVersion:1,epoch:0,maximumTextureBytes:64*1048576,tileSize:256,mipmaps:false})
   pool.admitTile({level:0,row:0,column:0,handle:{id:'r0'},pinnedByRoot:true})
   pool.admitTile({level:0,row:0,column:1,handle:{id:'r1'},pinnedByRoot:true})
@@ -135,7 +105,8 @@ assert.strictEqual(finish(firstWave.call(waveScene,waveCut)),null)
   const pool=new ImageryResidencyPool({sourceToken:images,imageryVersion:2,epoch,
     maximumTextureBytes:192*1048576,tileSize:256,mipmaps:true})
   for(let i=0;i<500;++i)pool.admitTile({level:15,row:0,column:i,handle:{id:'t-'+i}})
-  pool.admitTile({level:14,row:1,column:1,atlas:true,handle:{id:'atlas'}})
+  assert.equal(pool.admitTile({level:14,row:1,column:1,atlas:true,handle:{id:'atlas'}}).admitted,true)
+  assert(pool.gpuTextureBytes<=192*1048576)
   assert.equal(pool.admitTile({level:15,row:1,column:2,epoch:epoch-1,handle:{id:'stale'}}).admitted,false)
   assert.equal(pool.finestResident({level:15,row:0,column:410}).key,'15/0/410')
   assert.equal(pool.finestResident({level:15,row:2,column:2}).key,'14/1/1/children')
@@ -149,24 +120,28 @@ assert.strictEqual(mini.pipeline.maximumCpuBytes+mini.pipeline.maximumGpuBytes+m
 
 const MiB = 1024 * 1024
 const browserDesktop = lightweightProfile('desktop')
-assert.strictEqual(browserDesktop.pipeline.maximumGeometryBytes, 160 * MiB)
-assert.strictEqual(browserDesktop.pipeline.maximumGpuBytes, 352 * MiB)
-assert.strictEqual(browserDesktop.pipeline.maximumSurfaceGpuBytes, 320 * MiB)
+assert.strictEqual(browserDesktop.pipeline.maximumGeometryBytes, 80 * MiB)
+assert.strictEqual(browserDesktop.pipeline.maximumGpuBytes, 240 * MiB)
+assert.strictEqual(browserDesktop.pipeline.maximumSurfaceGpuBytes, 216 * MiB)
 assert.strictEqual(browserDesktop.pipeline.maximumCpuBytes, 208 * MiB)
 assert.strictEqual(browserDesktop.pipeline.maximumInputBytes, 24 * MiB)
+assert.strictEqual(browserDesktop.pipeline.maximumResidentInputBytes, 12 * MiB)
 assert.strictEqual(browserDesktop.pipeline.maximumTextureBytes, 192 * MiB)
+assert.strictEqual(browserDesktop.maxHorizonFragments, 150)
+assert.strictEqual(browserDesktop.pipeline.maxHorizonFragments, 150)
 assert.strictEqual(browserDesktop.pipeline.maximumCpuBytes + browserDesktop.pipeline.maximumGpuBytes +
-  browserDesktop.framebufferBytes, 592 * MiB)
+  browserDesktop.framebufferBytes, 480 * MiB)
 assert.strictEqual(browserDesktop.pipeline.maximumTiles, 512)
 const formerDesktop = lightweightProfile('desktop', {maximumResourceBytes: 416 * MiB,
-  maximumTerrainMeshBytes: 112 * MiB, maximumImageryBytes: 136 * MiB})
+  maximumTerrainMeshBytes: 80 * MiB, maximumImageryBytes: 136 * MiB})
 assert.strictEqual(formerDesktop.pipeline.maximumGpuBytes, 200 * MiB)
+assert.strictEqual(formerDesktop.pipeline.maximumSurfaceGpuBytes, 200 * MiB)
 const pressureDesktop = lightweightProfile('desktop', {maximumResourceBytes: 384 * MiB})
 assert.strictEqual(pressureDesktop.pipeline.maximumGpuBytes, 168 * MiB)
 assert.strictEqual(pressureDesktop.pipeline.maximumSurfaceGpuBytes, 168 * MiB)
-const explicit = lightweightProfile('desktop',{maximumResourceBytes:560*MiB})
-assert.strictEqual(explicit.pipeline.maximumGpuBytes,320*MiB)
-assert.strictEqual(explicit.pipeline.maximumSurfaceGpuBytes,320*MiB)
+const explicit = lightweightProfile('desktop',{maximumResourceBytes:456*MiB})
+assert.strictEqual(explicit.pipeline.maximumGpuBytes,216*MiB)
+assert.strictEqual(explicit.pipeline.maximumSurfaceGpuBytes,216*MiB)
 assert.strictEqual(explicit.pipeline.maximumCpuBytes,208*MiB)
 assert.strictEqual(pressureDesktop.pipeline.maximumCpuBytes, 184 * MiB)
 assert.strictEqual(pressureDesktop.pipeline.maximumInputBytes, 16 * MiB)
@@ -175,8 +150,10 @@ assert.strictEqual(lightweightProfile('desktop', {maximumResourceBytes: 400 * Mi
 assert.strictEqual(browserDesktop.core.heightBytes, 80 * MiB)
 assert.strictEqual(browserDesktop.core.recordBytes, 20 * MiB)
 assert.strictEqual(lightweightProfile('mobile').pipeline.maximumGeometryBytes, 24 * MiB)
-assert.strictEqual(lightweightProfile('desktop', {maximumTerrainMeshBytes: 70 * MiB})
-  .pipeline.maximumGeometryBytes, 70 * MiB)
+assert.strictEqual(lightweightProfile('mobile').pipeline.maxHorizonFragments, 72)
+assert.strictEqual(lightweightProfile('mini').pipeline.maxHorizonFragments, 48)
+assert.strictEqual(lightweightProfile('desktop', {maximumTerrainMeshBytes: 64 * MiB})
+  .pipeline.maximumGeometryBytes, 64 * MiB)
 const grid = new GroundGrid({})
 grid.grid={lon:179,lat:10,dx:1,dy:1,values:new Float64Array(81).fill(728),ceilings:new Float64Array(81).fill(900),revision:4}
 assert.strictEqual(grid.sample(-179,10).upperMeters,900); assert.strictEqual(grid.sample(-179.4,10).upperMeters,null)

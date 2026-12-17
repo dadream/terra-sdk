@@ -7,7 +7,7 @@ const NORMALS = 1, PACK = 2, METRIC = 3
 const geometryHeaderBytes = 80
 const copyBatchBytes = 65536
 const sampleBatch = 256, vertexBatch = 512, triangleBatch = 256
-const nativeCallsPerStep = 2
+const nativeCallsPerStep = 1
 
 function reserve(layout, sourceVertices) {
   const {sources, weights, uv, cells, indices} = layout

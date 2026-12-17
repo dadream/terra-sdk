@@ -63,9 +63,12 @@ function exchangeRequest(request, dimension) {
         height.sampleSpacingMeters <= 0 || !Number.isInteger(height.maximumLevel) || height.maximumLevel < 0 ||
         height.maximumLevel > 39 || !Number.isSafeInteger(height.maximumBytes) || height.maximumBytes <= 0 ||
         height.maximumBytes > 32 * 1048576))) throw Error('Invalid independent height request')
+  const budget = {...request.budget}
+  if (budget.horizonBaseRing !== undefined && typeof budget.horizonBaseRing !== 'boolean') throw Error('Invalid horizonBaseRing flag')
+  if (budget.maxHorizonFragments !== undefined && budget.maxHorizonFragments !== 0) limit(budget.maxHorizonFragments, 1023, 'horizon base ring fragment limit')
   return {threshold: request.threshold, records, height: height && {...height}, camera: request.camera && {...request.camera},
     evictions: evictions.map(row => ({level: row.level, id: row.id.slice(), node: !!row.node, kind: row.node ? 0 : row.kind})),
-    budget: {...request.budget}, requestBatches, advanceToSnapshot: request.advanceToSnapshot === true,
+    budget, requestBatches, advanceToSnapshot: request.advanceToSnapshot === true,
     combineResidentCheckpoints: request.combineResidentCheckpoints === true,
     discover: request.discover !== false, advance: request.advance !== false, capture: !!request.capture}
 }

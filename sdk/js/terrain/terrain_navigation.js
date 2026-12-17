@@ -29,7 +29,12 @@ class TerrainFetchPool {
     h.promise.then(r=>{
       if (this.inFlight.get(row.key)===s) this.inFlight.delete(row.key)
       if (this.cancelled){r.release();return}
-      this.arrived.push(r);this.notify()
+      this.arrived.push(r)
+      // A capture or core exchange can take several network round trips.
+      // Keep filling free transport slots from this view's last request
+      // queue, but never buffer more than one numeric batch.
+      try {if (this.queue) this.pump(this.queue)} catch (e) {this.error=e}
+      this.notify()
     },err=>{
       if (this.inFlight.get(row.key)===s) this.inFlight.delete(row.key)
       if (this.cancelled||err.name==='AbortError'){this.notify();return}
@@ -39,9 +44,10 @@ class TerrainFetchPool {
     return true
   }
   pump(q) {
-    while (!this.cancelled&&!this.error&&q.length&&this.arrived.length<MAX_BATCH) {
+    this.queue=q
+    while (!this.cancelled&&!this.error&&q.length&&this.arrived.length+this.inFlight.size<MAX_BATCH) {
       const r=q.peek()
-      if (this.inFlight.has(r.key)){q.remove(r);continue}
+      if (this.inFlight.has(r.key)||this.arrived.some(x=>x.row.key===r.key)){q.remove(r);continue}
       if (!this.startRow(r)) break
       q.remove(r)
     }
@@ -51,10 +57,11 @@ class TerrainFetchPool {
     await new Promise(r=>{this.waiters.push(r)})
     if (!this.cancelled&&!this.error&&this.inFlight.size) await Promise.resolve()
   }
+  changeView() {this.queue=null;this.notify()}
   takeArrived(n=MAX_BATCH) {return this.arrived.splice(0,n)}
   cancel() {
     if (this.cancelled) return
-    this.cancelled=true;this.work.handles.delete(this.cancelHandle)
+    this.cancelled=true;this.queue=null;this.work.handles.delete(this.cancelHandle)
     for (const s of this.inFlight.values()) s.handle.cancel()
     this.inFlight.clear()
     for (const r of this.arrived) r.release()
@@ -95,13 +102,15 @@ class KnownTerrainRecords {
 }
 
 class TerrainNavigation {
-  constructor({pipeline,source,recordUrl,publish,onState=()=>{},maximumRequests=1024,maximumTracked=4096,rootFragments=16,prioritizeInitialPrecision=false}) {
+  constructor({pipeline,source,recordUrl,publish,onState=()=>{},maximumRequests=1024,maximumTracked=4096,rootFragments=16,prioritizeInitialPrecision=false,horizonBaseRing=false,maxHorizonFragments=0}) {
     if (!pipeline||!source||typeof recordUrl!=='function'||typeof publish!=='function'||
         !Number.isInteger(maximumRequests)||maximumRequests<2||maximumRequests>8192||
         !Number.isInteger(maximumTracked)||maximumTracked<maximumRequests||maximumTracked>65536)
       throw Error('Invalid terrain navigation options')
     Object.assign(this,{pipeline,source,recordUrl,publish,onState,maximumRequests,maximumTracked,rootFragments,prioritizeInitialPrecision,
+      horizonBaseRing:Boolean(horizonBaseRing),maxHorizonFragments:maxHorizonFragments||0,
       version:0,requested:false,paused:false,closed:false,lost:false,runner:null,work:null,root:null,display:null,restore:false,
+      _ac:false,_ap:null,_tu:false,_ct:false,
       recentViews:[],known:new KnownTerrainRecords(),phase:'idle',error:null,releaseSerial:0,waitingForCapture:false,
       metrics:{requests:0,exchanges:0,captures:0,checkpointsPublished:0,capacityStops:0,evictions:0}})
     this.unsubscribeCapture=pipeline.core.onCaptureRelease(()=>{
@@ -113,10 +122,19 @@ class TerrainNavigation {
     })
   }
   state(phase,error=null) {this.phase=phase;this.error=error;this.onState({phase,error,version:this.version})}
-  setView(camera,threshold,budget={},preparedLanding=false,reuseDetailCut=false,coveredPreview=false,rememberView=true,overviewCamera=null) {
+  setView(camera,threshold,budget={}, {reuseDetailCut=false,coveredPreview=false,rememberView=true}={}) {
     if (this.closed||!camera||!Number.isFinite(threshold)||threshold<=0) throw Error('Invalid terrain view')
-    this.view={camera:{...camera},threshold,budget:{...budget},preparedLanding,reuseDetailCut,coveredPreview,rememberView,overviewCamera}
-    ++this.version;this.invalidate()
+    const {continuous,...b}=budget||{}
+    if (b.horizonBaseRing===undefined&&this.horizonBaseRing) b.horizonBaseRing=true
+    if (b.maxHorizonFragments===undefined&&this.maxHorizonFragments>0) b.maxHorizonFragments=this.maxHorizonFragments
+    const p=this.view?.camera,ok=p&&camera.model===p.model&&Math.abs(camera.longitude-p.longitude)<=2&&
+      Math.abs(camera.latitude-p.latitude)<=2&&Math.max(camera.range/p.range,p.range/camera.range)<=4
+    this.view={camera:{...camera},threshold,budget:b,reuseDetailCut,coveredPreview,rememberView}
+    ++this.version
+    if (continuous&&ok&&this._ac&&this.work&&!this.work.cancelled&&this.phase==='refining'&&!this.paused&&!this.lost&&!this.restore) {
+      this._tu=true;this._ap?.changeView();return
+    }
+    this.invalidate()
   }
   findResidentView(cam,thr) {
     if (this.closed||this.lost||!this.root) return null
@@ -125,7 +143,7 @@ class TerrainNavigation {
   }
   invalidate() {
     if (this.closed||!this.view) return
-    this.requested=true
+    this.requested=true;this._tu=false
     if (this.work&&this.phase!=='roots'&&this.phase!=='restoring') this.work.cancel()
     if (this.runner||this.paused||this.lost) return
     this.runner=Promise.resolve().then(()=>this.drive()).finally(()=>{
@@ -133,11 +151,11 @@ class TerrainNavigation {
     })
   }
   async whenIdle() {while (this.runner) await this.runner;return this.phase}
-  pause() {this.paused=true;if (this.work) this.work.cancel()}
+  pause() {this.paused=true;this._tu=false;if (this.work) this.work.cancel()}
   resume() {this.paused=false;this.invalidate()}
   async drive() {
     while (this.requested&&!this.closed&&!this.paused&&!this.lost) {
-      this.requested=false
+      this.requested=this._tu=this._ct=false
       const work=new TerrainWork(),v=this.view,ver=this.version
       this.work=work
       try {
@@ -150,38 +168,35 @@ class TerrainNavigation {
         if (!this.root){this.state('roots');await this.converge(v,ver,work,true)}
         if (this.requested||!this.root) continue
         this.state('refining')
-        let ovOk=false
-        if (v.overviewCamera) {
-          const thr=Math.max(v.threshold,.002),b={...v.budget}
-          if (this.nativeMeshBudget) b.meshBytes=Math.min(this.nativeMeshBudget,b.meshBytes||this.nativeMeshBudget)
-          if (b.imageryAnchorSpan) b.imageryAnchorSpan*=thr/v.threshold*Math.tan(v.overviewCamera.verticalFov/2)/Math.tan(v.camera.verticalFov/2)
-          try {ovOk=await this.converge({...v,camera:v.overviewCamera,threshold:thr,budget:b},ver,work,false,false,v.overviewCamera)===true}
-          catch (err){work.check();if (err.name==='AbortError') throw err;this.metrics.overviewFailures=(this.metrics.overviewFailures||0)+1}
-          work.check();if (!ovOk&&this.phase!=='refining') this.state('refining')
-        }
         const prev=this.displayCamera,cam=v.camera
         const jump=!prev||Math.abs(cam.longitude-prev.longitude)>1||Math.abs(cam.latitude-prev.latitude)>1||
           Math.abs(cam.yaw-prev.yaw)>.5||Math.max(cam.range/prev.range,prev.range/cam.range)>2
         const ret=this.findResidentView(cam,v.threshold),resOnly=Boolean(ret)
-        const direct=ovOk||v.preparedLanding||this.prioritizeInitialPrecision&&!prev||v.reuseDetailCut||this.display&&!jump||resOnly
+        const direct=this.prioritizeInitialPrecision&&!prev||v.reuseDetailCut||this.display&&!jump||resOnly
         const coarse=v.coveredPreview?INTERMEDIATE_TERRAIN_THRESHOLD:.02
         const thrs=direct?[v.threshold]:new Set([Math.max(coarse,v.threshold),Math.max(INTERMEDIATE_TERRAIN_THRESHOLD,v.threshold),v.threshold])
         for (const thr of thrs) {
           work.check()
-          const b={...v.budget},av=this.nativeMeshBudget
+          const cv=this.view,cver=this.version,et=Math.max(thr,cv.threshold),b={...cv.budget},av=this.nativeMeshBudget
           if (av) b.meshBytes=Math.min(av,b.meshBytes||av)
-          if (b.imageryAnchorSpan) b.imageryAnchorSpan*=thr/v.threshold
-          const ok=await this.converge({...v,threshold:thr,budget:b},ver,work,false,resOnly)
+          if (b.imageryAnchorSpan) b.imageryAnchorSpan*=et/cv.threshold
+          const ok=await this.converge({...cv,threshold:et,budget:b},cver,work,false,resOnly)
           if (ok==='needs-input'){work.check();this.recentViews=this.recentViews.filter(e=>e!==ret);this.requested=true;break}
           if (ok==='projected'||!ok) break
-          if (v.rememberView&&thr===v.threshold&&this.version===ver&&this.displayError<=Math.fround(thr)) {
-            this.recentViews=this.recentViews.filter(e=>!sameCamera(cam,e.camera))
-            this.recentViews.unshift({camera:cam,threshold:this.displayError,evictions:this.metrics.evictions})
+          const fv=this.view
+          if (fv.rememberView&&et<=fv.threshold&&this.version===(this._ct?this.displayVersion:cver)&&this.displayError<=Math.fround(fv.threshold)) {
+            this.recentViews=this.recentViews.filter(e=>!sameCamera(fv.camera,e.camera))
+            this.recentViews.unshift({camera:fv.camera,threshold:this.displayError,evictions:this.metrics.evictions})
             this.recentViews.length=Math.min(this.recentViews.length,2)
           }
+          if (et<=cv.threshold) break
         }
+        if (this._tu) this.requested=true
         if (!this.requested&&this.phase==='refining') this.state('settled')
-      } catch (err){if (err.name!=='AbortError') this.state(err.retryable?'limited':'failed',err)}
+      } catch (err){
+        if (err.name!=='AbortError') this.state(err.retryable?'limited':'failed',err)
+        else if ((this._tu||this.phase==='refining'&&this.version!==ver)&&!this.closed&&!this.paused&&!this.lost) this.requested=true
+      }
       finally {if (this.work===work) this.work=null}
     }
   }
@@ -227,7 +242,7 @@ class TerrainNavigation {
     }
     return {current:cur,queue:q,capacity:cap,rootsReady:roots.size*2===this.rootFragments}
   }
-  async publishCut(work,req,ver,root,ovCam,view,opt) {
+  async publishCut(work,req,ver,root,view,opt) {
     const ser=this.releaseSerial,r=await this.exchange(work,{...req,advance:false,discover:false,capture:true}),cap=r.capture
     if (!cap&&r.captureLimited&&r.stats.captures>=3) {
       if (opt) return {status:'skipped'}
@@ -245,7 +260,14 @@ class TerrainNavigation {
       const n=captureDraws(cap).length
       if (!n||root&&n!==this.rootFragments) throw Error('Incomplete terrain root coverage')
       this.preparedVersion=ver
-      const err=root?null:r.state.feasibleThreshold,ok=await this.publish(cap,root,work,ver,err,ovCam)
+      const err=root?null:r.state.feasibleThreshold
+      let ok
+      try {ok=await this.publish(cap,root,work,ver,err)}
+      catch (e){
+        work.check()
+        if (e.name==='AbortError'&&(opt||this._tu||ver!==this.version)) return {status:opt?'skipped':'retry'}
+        throw e
+      }
       work.check()
       if (ok===false&&!root) return {status:opt?'skipped':'projected'}
       const held=cap.retain()
@@ -255,16 +277,33 @@ class TerrainNavigation {
       return {status:'published',revision:r.state.revision,error:err}
     } finally {cap.release()}
   }
-  async converge(view,ver,work,root,resOnly=false,ovCam=null) {
-    const req={threshold:view.threshold,requestBatches:4,advanceToSnapshot:!root,combineResidentCheckpoints:resOnly,
-      budget:root?{...view.budget,topologyChanges:0}:view.budget}
+  async converge(view,ver,work,root,resOnly=false) {
+    const mk=v=>({threshold:v.threshold,requestBatches:4,advanceToSnapshot:!root,combineResidentCheckpoints:resOnly,
+      budget:root?{...v.budget,topologyChanges:0,horizonBaseRing:false}:v.budget})
+    let req=mk(view)
     const pool=typeof this.pipeline.fetchTerrainRecord==='function'?new TerrainFetchPool(this.pipeline,this.source,this.recordUrl,work):null
+    if (!root&&!resOnly){this._ac=true;this._ap=pool}
     let stalled=false,capStall=false,topo=0,batches=0,lastRev=0,lastErr=null,lastCpMs=-1
     let cur=await this.exchange(work,{...req,camera:view.camera});topo+=cur.state.topologyChanges||0
     const now=()=>this.pipeline.tasks?.nowMs?.()??0
-    const emitCp=async()=>{
-      if (lastCpMs>=0&&now()-lastCpMs<350) return
-      const cp=await this.publishCut(work,req,ver,false,ovCam,view,true)
+    const started=now()
+    const sync=async()=>{
+      if (root||resOnly||!this._tu) return false
+      this._tu=false;this._ct=true
+      const l=this.view,et=Math.max(view.threshold,l.threshold),b={...l.budget},av=this.nativeMeshBudget
+      view={...l,threshold:et};ver=this.version
+      if (av) b.meshBytes=Math.min(av,b.meshBytes||av)
+      if (b.imageryAnchorSpan) b.imageryAnchorSpan*=et/l.threshold
+      req=mk({...view,budget:b});cur=await this.exchange(work,{...req,camera:view.camera})
+      topo+=cur.state.topologyChanges||0;stalled=capStall=false;return true
+    }
+    const emitCp=async(waitingForData=false)=>{
+      // An existing cut can cover a short burst of local refinement. Let
+      // ready inputs advance before rebuilding an intermediate GPU surface.
+      // Publish immediately before waiting on a slow terrain request.
+      if (this.display&&pool&&!this._ct&&lastCpMs<0&&!waitingForData&&now()-started<100) return
+      if (lastCpMs>=0&&now()-lastCpMs<(this._ct?120:250)) return
+      const cp=await this.publishCut(work,req,ver,false,view,true)
       lastCpMs=now()
       if (cp.status==='published'){topo=0;lastRev=cp.revision;lastErr=cp.error}
     }
@@ -280,9 +319,10 @@ class TerrainNavigation {
     }
     try {
       for (;;) {
-        work.check()
+        work.check();await sync()
         if (!cur.state.valid) throw Error('Invalid numeric navigation state')
         const found=await this.discover(work,req,cur,root,ver);cur=found.current
+        if (await sync()) continue
         if (resOnly&&(found.queue.length||found.capacity||cur.state.capacityPending)) return 'needs-input'
         let lim=found.capacity,sub=false
         if (pool) {
@@ -291,8 +331,10 @@ class TerrainNavigation {
             const s=cur.state
             const local=!root&&s.workPending&&(s.topologyChanges||s.heightsBuilt||s.inputChanges)
             if (!local) {
-              if (!root&&!resOnly&&s.snapshotReady&&batches>=1&&topo>0&&s.revision!==lastRev) await emitCp()
-              await pool.waitOne();work.check();if (pool.error) throw pool.error;pool.pump(found.queue)
+              if (!root&&!resOnly&&s.snapshotReady&&(batches>=1||this._ct)&&topo>0&&s.revision!==lastRev) await emitCp(true)
+              await pool.waitOne();work.check();if (pool.error) throw pool.error
+              if (await sync()) continue
+              pool.pump(found.queue)
             }
           }
           if (pool.arrived.length&&!lim) {
@@ -315,7 +357,9 @@ class TerrainNavigation {
           }
         }
         const s=cur.state,pend=pool?(pool.inFlight.size>0||pool.arrived.length>0):false
-        if (!root&&!resOnly&&!lim&&s.snapshotReady&&topo>=CHECKPOINT_TOPO&&s.revision!==lastRev&&(pend||found.queue.length>0||batches>0&&s.workPending))
+        if (!root&&!resOnly&&!lim&&s.snapshotReady&&s.revision!==lastRev&&
+            (topo>=CHECKPOINT_TOPO&&(pend||found.queue.length>0||batches>0&&s.workPending)||
+             this._ct&&topo>0&&(pend||found.queue.length>0||s.workPending)))
           await emitCp()
         const blk=!sub&&!pend&&s.snapshotReady&&s.workPending&&s.capacityPending&&!s.topologyChanges&&!s.priorityUpdates&&
           !s.pendingPriorities&&!s.heightOperations&&!s.heightsBuilt&&!s.inputChanges&&!s.pendingHeights&&!s.pendingInputs
@@ -339,8 +383,9 @@ class TerrainNavigation {
         const ok=root?found.rootsReady&&!s.pendingHeights&&!s.pendingInputs&&!pend:
           !s.workPending&&!pend&&(cur.requestBatch&&cur.requestBatch.converged||s.capacityPending)
         if (!sub&&s.snapshotReady&&ok) {
+          if (await sync()) continue
           if (!root&&s.revision===lastRev&&lastErr===s.feasibleThreshold&&this.display&&this.displayVersion===ver){this.displayCamera=view.camera;return true}
-          const fin=await this.publishCut(work,req,ver,root,ovCam,view,false)
+          const fin=await this.publishCut(work,req,ver,root,view,false)
           if (fin.status==='retry') continue
           if (fin.status==='waiting'||fin.status==='limited') return false
           return fin.status==='projected'?'projected':true
@@ -350,7 +395,7 @@ class TerrainNavigation {
         stalled=Boolean(unch)
         if (!sub){cur=await this.exchange(work,req);topo+=cur.state.topologyChanges||0}
       }
-    } finally {if (pool) pool.cancel()}
+    } finally {if (!root&&!resOnly){this._ac=this._ct=false;this._ap=null};if (pool) pool.cancel()}
   }
   async destroy() {
     this.closed=true;this.requested=false;this.unsubscribe();this.unsubscribeCapture()

@@ -2,8 +2,8 @@
 
 const {DRAW_BYTES, DRAW_PAGE_ROWS, drawSlot, readDrawRow} = require('./draw_pages')
 
-// The low bit records visibility. The remaining bits address a row in its
-// received page, regardless of sparse native slots or short pages.
+// Low two bits encode visibility (bit 0) and base-ring membership (bit 1).
+// Remaining bits address a row in its received page regardless of sparse slots.
 class PackedCaptureDraws {
   constructor(pageCount, maximumRows, metrics) {
     this.views = new Array(pageCount)
@@ -11,6 +11,7 @@ class PackedCaptureDraws {
     this.records = []
     this.length = 0
     this.visibleCount = 0
+    this.baseRingCount = 0
     this.metrics = metrics
     this.bytes = this.addresses.byteLength
   }
@@ -20,9 +21,11 @@ class PackedCaptureDraws {
     this.bytes += view.byteLength
   }
 
-  addRow(page, offset, visible) {
-    this.addresses[this.length++] = 2 * (page * DRAW_PAGE_ROWS + offset / DRAW_BYTES) + Number(visible)
-    this.visibleCount += Number(visible)
+  addRow(page, offset, visible, baseRing = false) {
+    const tag = (visible ? 1 : 0) | (baseRing ? 2 : 0)
+    this.addresses[this.length++] = 4 * (page * DRAW_PAGE_ROWS + offset / DRAW_BYTES) + tag
+    if (visible) ++this.visibleCount
+    else if (baseRing) ++this.baseRingCount
   }
 
   retain() {
@@ -32,14 +35,17 @@ class PackedCaptureDraws {
     m.peakPackedCaptureBytes = Math.max(m.peakPackedCaptureBytes, m.packedCaptureBytes)
   }
 
-  drawAt(index, visibleOnly = false) {
+  drawAt(index, visibleOnly = false, includeBaseRing = false) {
     const existing = this.records[index]
-    if (existing || this.full) return !visibleOnly || existing?.visible ? existing : undefined
+    if (existing || this.full) {
+      if (!visibleOnly) return existing
+      return existing && (existing.visible || includeBaseRing && existing.baseRing) ? existing : undefined
+    }
     if (index < 0 || index >= this.length) return undefined
     if (!this.addresses) throw Error('Released capture drawing metadata')
     const taggedAddress = this.addresses[index]
-    if (visibleOnly && !(taggedAddress & 1)) return undefined
-    const address = taggedAddress >>> 1
+    if (visibleOnly && !(taggedAddress & (includeBaseRing ? 3 : 1))) return undefined
+    const address = taggedAddress >>> 2
     const view = this.views[Math.floor(address / DRAW_PAGE_ROWS)]
     const row = readDrawRow(view, (address % DRAW_PAGE_ROWS) * DRAW_BYTES, this.records[index - 1])
     this.records[index] = row
@@ -52,7 +58,7 @@ class PackedCaptureDraws {
     const cached = this.records[index]
     if (cached) return cached.slot
     if (!this.addresses) throw Error('Released capture drawing metadata')
-    const address = this.addresses[index] >>> 1
+    const address = this.addresses[index] >>> 2
     const view = this.views[Math.floor(address / DRAW_PAGE_ROWS)]
     return drawSlot(view, (address % DRAW_PAGE_ROWS) * DRAW_BYTES)
   }

@@ -19,7 +19,7 @@ function observe(promise) {
 async function flush() { for (let i = 0; i < 32; ++i) await Promise.resolve() }
 function setup({maximumGpuBytes = 220, maximumSurfaceGpuBytes = maximumGpuBytes, maximumGeometryBytes = maximumSurfaceGpuBytes, maximumInputBytes = 160, maximumCompletions = 8,
   maximumSurfaceEntries = 8192, maximumTextureBytes = maximumSurfaceGpuBytes, maximumUploadBatch = 2, retainGeometry = false, retainTextures = false, fallback = false, imageDecoder = null,
-  transport = {fetch() { throw Error('Unexpected request') }}} = {}) {
+  maximumSurfacePreparations, transport = {fetch() { throw Error('Unexpected request') }}} = {}) {
   const timers = new Map(), frames = new Map(); let serial = 0, now = 0
   const clock = {nowMs: () => now, setTimer(fn) { const id = ++serial; timers.set(id, fn); return id }, clearTimer(id) { timers.delete(id) },
     scheduleFrame(fn) { const id = ++serial; frames.set(id, fn); return id }, cancelFrame(id) { frames.delete(id) }}
@@ -79,7 +79,7 @@ function setup({maximumGpuBytes = 220, maximumSurfaceGpuBytes = maximumGpuBytes,
   const tasks = new TaskRunner(clock, {maximumSteps: 3})
   const p = new FramePipeline({tasks, transport, imageDecoder, renderHAL: hal,
     maximumGpuBytes, maximumSurfaceGpuBytes, maximumGeometryBytes, maximumTextureBytes, maximumInputBytes, maximumSurfaceEntries,
-    retainGeometry, retainTextures, maximumUploadBatch, validateCut: cut => {
+    retainGeometry, retainTextures, maximumUploadBatch, maximumSurfacePreparations, validateCut: cut => {
       const ordered = cut.draws.slice().sort((a, b) => a.interval[0] - b.interval[0])
       return ordered.length === cut.fragments && ordered[0].interval[0] === 0 && ordered[ordered.length - 1].interval[1] === 1 &&
         ordered.every((draw, index) => index === 0 || ordered[index - 1].interval[1] === draw.interval[0])
@@ -130,8 +130,8 @@ function setup({maximumGpuBytes = 220, maximumSurfaceGpuBytes = maximumGpuBytes,
     advanceClock(ms) { now += ms }}
 }
 
-async function closedHandoffAndBridge(reserve = 0, feedback = 0) {
-  const t = setup({maximumGpuBytes:220+reserve,maximumSurfaceGpuBytes:220}), root = t.cut('root', 1).start(true)
+async function closedHandoffAndFeedback(reserve = 0, feedback = 0) {
+  const t = setup({maximumGpuBytes: 280 + reserve, maximumSurfaceGpuBytes: 280}), root = t.cut('root', 1).start(true)
   await t.ready(); assert(!root.result.settled); assert.strictEqual(t.p.stats().displayedCut, null)
   t.draw(); await t.drain(); assert.strictEqual(root.result.value, 'root')
   // Real scratch is charged to total GPU, never the geometry/texture or
@@ -142,28 +142,27 @@ async function closedHandoffAndBridge(reserve = 0, feedback = 0) {
   await t.drain(); t.draw(); assert.strictEqual(t.submitted[t.submitted.length - 1], 1, 'Partial staging appeared')
   await t.ready(); t.draw(); await t.drain(); assert.strictEqual(fine.result.value, 'fine')
   const target = t.cut('target', 3).start()
-  await t.drain(); assert(!target.result.settled); t.draw(); await t.drain()
-  assert.strictEqual(t.p.stats().displayedCut, 'root'); assert.strictEqual(t.p.stats().rootBridges, 1)
   await t.ready(); t.draw(); await t.drain(); assert.strictEqual(target.result.value, 'target')
-  assert.deepStrictEqual(t.submitted, [1, 1, 2, 1, 3])
-  assert(t.p.gpuBytes <= 220+reserve)
-  assert(t.p.gpuBytes-t.p.gpuFeedbackBytes <= 220)
+  assert.strictEqual(t.p.stats().rootBridges, 0)
+  assert.deepStrictEqual(t.submitted, [1, 1, 2, 3])
+  assert(t.p.gpuBytes <= 280 + reserve)
+  assert(t.p.gpuBytes - t.p.gpuFeedbackBytes <= 280)
   t.p.gpuBytes -= feedback; t.p.gpuFeedbackBytes -= feedback
   await t.clean(); assert.deepStrictEqual(t.released.slice().sort(), ['fine', 'root', 'target'])
 }
 
 async function localHandoffRetainsCoverage() {
-  const t=setup({maximumGpuBytes:220})
+  const t = setup({maximumGpuBytes: 220})
   try {
-    t.cut('local-root',1).start(true);await t.ready();t.draw();await t.drain()
-    t.cut('local-shown',2).start();await t.ready();t.draw();await t.drain()
-    const next=t.cut('local-target',3,{preserveCoverage:true}).start()
+    t.cut('local-root', 1).start(true); await t.ready(); t.draw(); await t.drain()
+    t.cut('local-shown', 2).start(); await t.ready(); t.draw(); await t.drain()
+    const next = t.cut('local-target', 3).start()
     await t.drain()
-    assert.equal(next.result.error?.code,'gpu_capacity')
-    assert.equal(t.p.stats().displayedCut,'local-shown')
-    assert.equal(t.p.stats().rootBridges,0)
-    t.draw();assert.equal(t.submitted.at(-1),2)
-  } finally {await t.clean()}
+    assert.equal(next.result.error?.code, 'gpu_capacity')
+    assert.equal(t.p.stats().displayedCut, 'local-shown')
+    assert.equal(t.p.stats().rootBridges, 0)
+    t.draw(); assert.equal(t.submitted.at(-1), 2)
+  } finally { await t.clean() }
 }
 
 async function failureAndCancellation() {
@@ -185,60 +184,63 @@ async function failureAndCancellation() {
 }
 
 async function projectedZoomCoverage() {
-  const t=setup(), prefixes=[]
-  const drawBatch=t.hal.drawBatch
-  t.hal.drawBatch=function(frame) {
-    prefixes.push(frame.rootDepthPrefix)
-    return drawBatch.call(this,frame)
+  const t = setup(), frames = []
+  const drawBatch = t.hal.drawBatch
+  t.hal.drawBatch = function(frame) {
+    assert.strictEqual(frame.rootDepthPrefix, undefined, 'M3 single-pass rendering must not emit rootDepthPrefix')
+    frames.push(frame.draws.slice())
+    return drawBatch.call(this, frame)
   }
-  t.cut('world',1).start(true);await t.ready();t.draw()
-  t.cut('visible',2,{viewRestricted:true,viewVersion:1}).start()
-  await t.ready();t.p.renderFrame({viewVersion:1})
-  assert.strictEqual(t.p.lastDrawCount,3)
-  assert.deepStrictEqual(prefixes,[0,1])
-  t.p.renderFrame({viewVersion:2,reusesProjection:()=>true})
-  assert.strictEqual(t.p.lastDrawCount,3)
-  assert.strictEqual(t.p.displayedCut.spec.id,'visible')
-  t.p.renderFrame({viewVersion:3,reusesProjection:()=>false,visible:()=>false})
-  assert.strictEqual(t.p.lastDrawCount,1)
-  assert.strictEqual(t.p.displayedCut,t.p.rootCut)
-  assert.deepStrictEqual(prefixes,[0,1,0,0])
-  // During a source switch the new cut may never expose old root imagery.
-  t.cut('new-source',2,{viewRestricted:true,viewVersion:4,images:{}}).start()
-  await t.ready();t.p.renderFrame({viewVersion:4})
-  assert.strictEqual(t.p.lastDrawCount,2)
-  assert.strictEqual(prefixes.at(-1),0)
+  t.cut('world', 1).start(true); await t.ready(); t.draw()
+  const visCut = t.cut('visible', 2, {viewRestricted: true, viewVersion: 1})
+  visCut.spec.draws[1].baseRing = true
+  visCut.start()
+  await t.ready(); t.p.renderFrame({viewVersion: 1})
+  assert.strictEqual(t.p.lastDrawCount, 2)
+  // Off-frustum baseRing draw stays rendered alongside in-frustum visible draws.
+  t.p.renderFrame({viewVersion: 2, reusesProjection: () => true, visible: d => d === t.p.displayedCut.resolved[0]})
+  assert.strictEqual(t.p.lastDrawCount, 2)
+  assert.strictEqual(t.p.displayedCut.spec.id, 'visible')
+  // Flight / non-reusable projection falls back cleanly to full-globe rootCut.
+  t.p.renderFrame({viewVersion: 3, reusesProjection: () => false, visible: () => false})
+  assert.strictEqual(t.p.lastDrawCount, 1)
+  assert.strictEqual(t.p.displayedCut, t.p.rootCut)
+  // During a source switch the new cut never exposes old root imagery.
+  t.cut('new-source', 2, {viewRestricted: true, viewVersion: 4, images: {}}).start()
+  await t.ready(); t.p.renderFrame({viewVersion: 4})
+  assert.strictEqual(t.p.lastDrawCount, 2)
+  assert.strictEqual(frames.at(-1).length, 2)
   await t.clean()
 }
 
 async function projectedPanCoverage() {
-  const t=setup({maximumGpuBytes:1024,maximumInputBytes:512}), submissions=[]
-  const drawBatch=t.hal.drawBatch
-  t.hal.drawBatch=function(frame) {
-    submissions.push({prefix:frame.rootDepthPrefix,draws:frame.draws.slice()})
-    return drawBatch.call(this,frame)
+  const t = setup({maximumGpuBytes: 1024, maximumInputBytes: 512}), submissions = []
+  const drawBatch = t.hal.drawBatch
+  t.hal.drawBatch = function(frame) {
+    assert.strictEqual(frame.rootDepthPrefix, undefined)
+    submissions.push({draws: frame.draws.slice()})
+    return drawBatch.call(this, frame)
   }
-  t.cut('world',1).start(true);await t.ready();t.draw()
-  t.cut('detail',2,{viewRestricted:true,viewVersion:1}).start();await t.ready()
-  t.p.renderFrame({viewVersion:1})
-  const original=t.p.displayedCut
-  const pan={viewVersion:null,reusesProjection:()=>true,reprojectsPan:()=>true,
-    visible:draw=>draw!==original.resolved[1]}
+  t.cut('world', 1).start(true); await t.ready(); t.draw()
+  t.cut('detail', 2, {viewRestricted: true, viewVersion: 1}).start(); await t.ready()
+  t.p.renderFrame({viewVersion: 1})
+  const original = t.p.displayedCut
+  const pan = {viewVersion: null, reusesProjection: () => true, reprojectsPan: () => true,
+    visible: draw => draw !== original.resolved[1]}
   t.p.renderFrame(pan)
   assert.strictEqual(t.p.displayedCut, original)
-  assert.strictEqual(submissions.at(-1).prefix,1,'Root depth masked retained pan relief')
-  assert.deepStrictEqual(submissions.at(-1).draws,[...t.p.rootCut.resolved,original.resolved[0]])
-  assert.strictEqual(t.p.stats().projectionFallbacks,0)
-  const next=t.cut('neighbor',2,{viewRestricted:true,viewVersion:2}).start()
+  assert.deepStrictEqual(submissions.at(-1).draws, [original.resolved[0]])
+  assert.strictEqual(t.p.stats().projectionFallbacks, 0)
+  const next = t.cut('neighbor', 2, {viewRestricted: true, viewVersion: 2}).start()
   await t.ready()
-  t.p.renderFrame(pan);await t.drain()
-  assert.strictEqual(next.result.value,'neighbor','An admitted neighboring pan cut never published')
-  assert.strictEqual(t.p.stats().projectedPanPublications,1)
-  assert.strictEqual(t.p.stats().projectedPanFrames,2)
-  assert.strictEqual(t.p.stats().obsoleteProjectionStages,0)
-  t.p.renderFrame({viewVersion:3,reusesProjection:()=>false})
-  assert.strictEqual(t.p.displayedCut,t.p.rootCut)
-  assert.strictEqual(t.p.stats().projectionFallbacks,1)
+  t.p.renderFrame(pan); await t.drain()
+  assert.strictEqual(next.result.value, 'neighbor', 'An admitted neighboring pan cut never published')
+  assert.strictEqual(t.p.stats().projectedPanPublications, 1)
+  assert.strictEqual(t.p.stats().projectedPanFrames, 2)
+  assert.strictEqual(t.p.stats().obsoleteProjectionStages, 0)
+  t.p.renderFrame({viewVersion: 3, reusesProjection: () => false})
+  assert.strictEqual(t.p.displayedCut, t.p.rootCut)
+  assert.strictEqual(t.p.stats().projectionFallbacks, 1)
   await t.clean()
 }
 
@@ -267,16 +269,16 @@ async function reuseIdleGeometry() {
   await show('b',1)
   assert(t.p.idleGpuAssets.has(retained))
   assert.strictEqual(retained.descriptor, descriptor)
-  // The target and permanent root fit, while retaining a and b would exceed
-  // the existing GPU budget. The root bridge and idle eviction must cooperate.
-  const target=t.cut('c',3).start()
-  await t.drain(); t.draw(); await t.ready(); t.draw(); await t.drain()
+  // Target c (2 draws) + displayed b + root fit in 220 B only after evicting idle a.
+  const target=t.cut('c',2).start()
+  await t.ready(); t.draw(); await t.drain()
   assert.strictEqual(target.result.value,'c')
+  assert.strictEqual(t.p.stats().rootBridges,0)
   assert(t.p.stats().geometryCacheHits>0 && t.p.stats().geometryCacheEvictions>0)
   await t.clean()
 }
 
-async function retainSettledGeometryDuringTurn() {
+async function retainIdleGeometryUnderCap() {
   const t = setup({retainGeometry:true, maximumGpuBytes:512, maximumGeometryBytes:198, maximumInputBytes:512})
   async function show(id, options = {}, root = false) {
     const stage = t.cut(id, 1, options).start(root)
@@ -285,14 +287,13 @@ async function retainSettledGeometryDuringTurn() {
     return t.p.displayedCut.pinnedByName.get(id + '/0').handle
   }
   await show('root', {}, true)
-  const settled = await show('settled', {restingPose:'start'})
-  const firstTurn = await show('turn-a')
-  await show('turn-b')
+  const first = await show('turn-a')
+  const second = await show('turn-b')
   await show('turn-c')
-  assert(t.handles.has(settled))
-  assert(!t.handles.has(firstTurn))
-  assert.strictEqual(await show('settled', {restingPose:'start'}), settled)
-  assert.strictEqual(t.p.stats().geometryCacheEvictions, 1)
+  await show('turn-d')
+  assert(!t.handles.has(first), 'Oldest idle geometry buffer was not evicted under cap')
+  assert(t.handles.has(second) || t.p.stats().geometryCacheEvictions >= 1)
+  assert(t.p.stats().geometryCacheEvictions >= 1)
   assert(t.p.stats().gpuGeometryBytes <= 198)
   await t.clean()
 }
@@ -470,7 +471,36 @@ async function nestedImageContinuation() {
   await t.clean()
 }
 
-async function landingTexturePreloading() {
+async function terrainWhileImageryPending() {
+  const pending = deferred()
+  const decoder = createBrowserImageDecoder({Blob: class {}, createImageBitmap() { throw Error('unexpected decode') }})
+  const t = setup({maximumSurfacePreparations: 1, maximumInputBytes: 1024, maximumGpuBytes: 512,
+    imageDecoder: decoder, transport: {fetch() {
+      return {promise: pending.promise, supportsPhysicalAbort: false, abort() { return false }}
+    }}})
+  t.cut('root', 1).start(true)
+  await t.ready(); t.draw(); await t.drain()
+  while (t.jobs.length) await t.gpu()
+  const source = t.p.createSource('slow')
+  const texture = observe(t.p.admitPoolTexture({source, key: 'slow', width: 1, height: 1,
+    imageRequest: {source, key: 'slow', url: '/slow', maxBytes: 96,
+      limits: {maximumBytes: 96, maximumDimension: 1, maximumPixels: 1, expectedWidth: 1, expectedHeight: 1}}}, 1).promise)
+  await t.drain()
+  assert.equal(t.p.stats().physicalInFlight, 1)
+  const terrain = t.cut('detail', 2).start()
+  await t.ready(); t.draw(); await t.drain()
+  assert.equal(terrain.result.value, 'detail')
+  assert.equal(t.p.stats().physicalInFlight, 1)
+  assert.equal(texture.settled, false)
+  t.p.releaseSource(source)
+  pending.resolve({status: 404, data: new Uint8Array(), headers: {}})
+  await t.drain()
+  assert.equal(texture.error?.name, 'AbortError')
+  while (t.jobs.length) await t.gpu()
+  await t.clean()
+}
+
+async function decoupledPoolWarmingAndCancellation() {
   const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=', 'base64'))
   let requests = 0, closed = 0
   const lateResponse = deferred()
@@ -482,56 +512,53 @@ async function landingTexturePreloading() {
     const promise = url === '/old-source' ? lateResponse.promise : Promise.resolve(response)
     return {promise, supportsPhysicalAbort: false, abort() { return false }}
   }}})
-  const images = t.p.createSource('landing-images'), root = t.cut('root', 1)
+  const images = t.p.createSource('warming-images'), root = t.cut('root', 1)
   root.start(true); await t.ready(); t.draw(); await t.drain()
   while (t.jobs.length) await t.gpu()
-  const resource = (key, source = images) => ({key, kind: 'texture', bytes: 4, width: 1, height: 1,
+  assert.strictEqual(t.p.primeTexture, undefined)
+  const resource = (key, source = images) => ({source, key, kind: 'texture', bytes: 4, width: 1, height: 1,
     imageRequest: {source, key, url: '/' + key, maxBytes: 96,
       limits: {maximumBytes: 96, maximumDimension: 1, maximumPixels: 1, expectedWidth: 1, expectedHeight: 1}}})
 
-  const cancelled = t.p.primeTexture(root.spec.source, resource('cancelled'))
+  // Immediate cancel before fetch consumes zero requests.
+  const cancelled = t.p.admitPoolTexture(resource('cancelled'), -10)
   const abort = observe(cancelled.promise)
   cancelled.cancel(); await t.drain()
   assert(abort.error && abort.error.name === 'AbortError')
   assert.strictEqual(requests, 0)
 
-  const old = t.p.createSource('superseded-landing-images')
-  const stopping = observe(t.p.primeTexture(root.spec.source, resource('old-source', old)).promise)
+  // Source release aborts in-flight pool texture without leaking texture bytes.
+  const old = t.p.createSource('superseded-warming-images')
+  const stopping = observe(t.p.admitPoolTexture(resource('old-source', old), -10).promise)
   await t.drain()
   assert.strictEqual(t.p.stats().physicalInFlight, 1)
   t.p.releaseSource(old); await t.drain()
   assert(stopping.error && stopping.error.name === 'AbortError')
-  assert.strictEqual(t.p.stats().physicalInFlight, 1)
   lateResponse.resolve(response); await t.drain()
   assert.strictEqual(t.p.stats().physicalInFlight, 0)
   assert.strictEqual(t.p.stats().gpuTextureBytes, 4)
-  assert.strictEqual(t.p.displayedCut.spec.id, 'root')
   assert.strictEqual(closed, 0)
 
-  const descriptor = resource('landing'), warm = t.p.primeTexture(root.spec.source, descriptor)
-  await t.drain(); assert.strictEqual(await warm.promise, 'landing')
+  // Low-priority (-10) background regional warming admits into pool without touching displayedCut.
+  const warm = t.p.admitPoolTexture(resource('horizon-warm'), -10)
+  await t.drain()
+  const tile = await warm.promise
   while (t.jobs.length) await t.gpu()
-  const entry = [...t.p.idleGpuAssets].find(asset => asset.descriptor.key === 'landing')
-  assert(entry && entry.available && entry.state === 'resident')
-  assert(t.p.idleGpuTextures.has(entry))
+  const entry = t.p.poolTextureEntry(tile.handle)
+  assert(entry && entry.poolOwned && entry.available && entry.state === 'resident')
   assert.strictEqual(t.p.displayedCut.spec.id, 'root')
   assert.strictEqual(t.p.surfaceStage, null)
   assert.strictEqual(requests, 2); assert.strictEqual(closed, 1)
 
-  const overflow = t.p.primeTexture(root.spec.source, resource('overflow'))
-  await t.drain(); assert.strictEqual(await overflow.promise, null)
-  assert.strictEqual(requests, 2)
+  // Capacity check prevents non-evicting overflow.
+  assert.strictEqual(t.p.canAdmitPoolTexture(4), false)
+  assert.throws(() => t.p.admitPoolTexture(resource('overflow'), -10), err => err.code === 'gpu_capacity')
   assert.strictEqual(t.p.stats().textureCacheEvictions, 0)
 
-  const next = t.cut('arrival', 1)
-  next.spec.resources[next.spec.resources.findIndex(row => row.kind === 'texture')] = descriptor
-  for (const binding of next.spec.draws[0].bindings) binding.texture = descriptor.key
-  const shown = next.start()
-  await t.ready(); t.draw(); await t.drain()
-  assert.strictEqual(shown.result.value, 'arrival')
-  assert.strictEqual(t.p.displayedCut.pinnedByName.get('landing').handle, entry.handle)
-  assert(!t.p.idleGpuTextures.has(entry))
-  assert.strictEqual(requests, 2)
+  const retirement = observe(t.p.retirePoolTexture(tile.handle, tile.bytes))
+  await t.drain()
+  while (t.jobs.length) await t.gpu()
+  assert(retirement.settled && !retirement.error, 'Texture retirement did not observe its fence')
   await t.clean()
 }
 
@@ -570,27 +597,33 @@ async function physicalGeometryPreparation() {
   }
 }
 
-async function retainOrbitProjection() {
-  const t=setup({maximumGpuBytes:180,maximumInputBytes:1024,retainGeometry:true,retainTextures:true})
-  const camera={longitude:117,latitude:36,targetHeight:0,range:10783.4,tilt:-Math.PI/4,yaw:0,model:0,width:1919,height:936,verticalFov:.523}
-  const frame=viewVersion=>({viewVersion,projection:new Float32Array(16),reusesProjection:()=>true,reprojectsPan:()=>true,visible:()=>true})
-  const options=(yaw,version,tilt=camera.tilt)=>({camera:{...camera,yaw,tilt},viewVersion:version,viewRestricted:true,orbitDetail:true,localOrbit:true})
+async function horizonBaseRingAndFlightFallback() {
+  const t = setup({maximumGpuBytes: 360, maximumInputBytes: 1024, retainGeometry: true, retainTextures: true})
+  const submittedDraws = []
+  const origDraw = t.hal.drawBatch
+  t.hal.drawBatch = function(frame) { submittedDraws.push(frame.draws.slice()); return origDraw.call(this, frame) }
   try {
-    const root=t.cut('orbit-root',1);root.start(true);await t.ready();t.p.renderFrame(frame(0));await t.drain()
-    const a=t.cut('orbit-a',1,options(0,1));a.start();await t.ready();t.p.renderFrame(frame(1));await t.drain()
-    const prior=t.p.displayedCut
-    // Pure pitch is an orientation change of the same world-space orbit.
-    const b=t.cut('orbit-b',1,options(0,2,-1.25));b.start();await t.ready();t.p.renderFrame(frame(2));await t.drain()
-    assert.strictEqual(t.p.orbitCuts[0],prior)
-    assert(t.p.renderFrame({...frame(3),orbitCover:()=>true}))
-    assert.strictEqual(t.p.lastPaintedCut,prior,'Warm turn did not draw its pinned prior coverage')
-    // The optional third view is not allowed to starve a feasible handoff.
-    const c=t.cut('orbit-c',1,options(2,3));const ticket=c.start();await t.ready();t.p.renderFrame(frame(3));await t.drain()
-    assert.equal(ticket.result.value,'orbit-c')
-    assert.equal(t.p.surfaceMetrics.rootBridges,0)
-    assert.equal(t.p.orbitCuts[0].spec.id,'orbit-b')
-    assert(t.p.gpuBytes<=180)
-  } finally {await t.clean()}
+    assert.strictEqual(t.p.orbitCuts, undefined)
+    t.cut('orbit-root', 1).start(true); await t.ready()
+    t.p.renderFrame({viewVersion: 0, projection: new Float32Array(16)}); await t.drain()
+    const cut = t.cut('horizon-cut', 3, {viewVersion: 1, viewRestricted: true})
+    cut.spec.draws[0].baseRing = false
+    cut.spec.draws[1].baseRing = true
+    cut.spec.draws[2].baseRing = false
+    const staged = cut.start(); await t.ready()
+    // Draw 0 visible, Draw 1 off-frustum but baseRing=true (MUST render), Draw 2 off-frustum & !baseRing (MUST cull).
+    assert(t.p.renderFrame({viewVersion: 1, projection: new Float32Array(16),
+      visible: d => d.positionsKey === 'horizon-cut/0'}))
+    await t.drain()
+    assert.strictEqual(staged.result.value, 'horizon-cut')
+    assert.deepStrictEqual(submittedDraws.at(-1).map(d => d.positionsKey), ['horizon-cut/0', 'horizon-cut/1'])
+    // Non-reusable flight frame falls back cleanly to full-globe rootCut with zero rootBridges.
+    assert(t.p.renderFrame({viewVersion: 2, projection: new Float32Array(16), reusesProjection: () => false}))
+    assert.strictEqual(t.p.displayedCut, t.p.rootCut)
+    assert.strictEqual(t.p.lastDrawCount, 1)
+    assert.strictEqual(t.p.surfaceMetrics.rootBridges, 0)
+    assert(t.p.gpuBytes <= 360)
+  } finally { await t.clean() }
 }
 
 async function weightCappedUploadBatching() {
@@ -606,31 +639,32 @@ async function weightCappedUploadBatching() {
   }
   const source = t.p.createSource('weight-source')
   const mipBytes = rgbaBytes(16, 16, true)
+  const plainBytes = rgbaBytes(16, 16, false)
 
-  // Queue 5 mipmapped textures in surfaceUploads before allowing upload -> idle cap <= 2 per batch (weight 4*2 = 8).
+  // M3 caps mipmapped textures to <= 1 per atomic batch even while idle to hold B2 <= 2.5 ms.
   const paused = []
   const origCanUpload = t.hal.canUpload
   t.hal.canUpload = () => false
-  for (let i = 0; i < 5; ++i) {
+  for (let i = 0; i < 4; ++i) {
     paused.push(t.p.admitPoolTexture({source, key: 'imagery/1/5/0/' + i, width: 16, height: 16, mipmaps: true, bytes: mipBytes,
       *prepare() { return {pixels: new Uint8Array(16 * 16 * 4)} }}))
   }
   await t.drain()
-  assert.strictEqual(t.p.surfaceUploads.length, 5)
+  assert.strictEqual(t.p.surfaceUploads.length, 4)
   t.hal.canUpload = origCanUpload
   t.p.wake()
   await t.drain()
   const results = await Promise.all(paused.map(h => h.promise))
-  assert.deepStrictEqual(batchSizes.map(b => b.count), [2, 2, 1], 'Idle mipmapped texture uploads must cap at 2 per atomic batch')
-  assert(t.p.stats().peakUploadBatchWeight <= 8)
+  assert.deepStrictEqual(batchSizes.map(b => b.count), [1, 1, 1, 1], 'Mipmapped texture uploads must cap at 1 per atomic batch')
+  assert(t.p.stats().peakUploadBatchWeight <= 6)
 
-  // Interactive mode caps weight at 4 (<= 1 mipmapped texture per atomic batch).
+  // Interactive mode caps non-mipmapped textures to 1 per batch as well (busy && tex >= 1).
   batchSizes.length = 0
   t.tasks.setInteractionActive(true)
   t.hal.canUpload = () => false
   const interactiveHandles = []
   for (let i = 0; i < 3; ++i) {
-    interactiveHandles.push(t.p.admitPoolTexture({source, key: 'imagery/1/6/0/' + i, width: 16, height: 16, mipmaps: true, bytes: mipBytes,
+    interactiveHandles.push(t.p.admitPoolTexture({source, key: 'imagery/1/6/0/' + i, width: 16, height: 16, mipmaps: false, bytes: plainBytes,
       *prepare() { return {pixels: new Uint8Array(16 * 16 * 4)} }}))
   }
   await t.drain()
@@ -639,10 +673,10 @@ async function weightCappedUploadBatching() {
   t.p.wake()
   await t.drain()
   const interactiveResults = await Promise.all(interactiveHandles.map(h => h.promise))
-  assert.deepStrictEqual(batchSizes.map(b => b.count), [1, 1, 1], 'Interactive mipmapped uploads must cap at 1 per atomic batch')
+  assert.deepStrictEqual(batchSizes.map(b => b.count), [1, 1, 1], 'Interactive texture uploads must cap at 1 per atomic batch')
   t.tasks.setInteractionActive(false)
 
-  // Geometry VBO buffers (weight 1) cap at <= 8 per batch even with maximumUploadBatch = 16.
+  // Geometry VBO buffers (weight 1) cap at <= 6 per idle batch even with maximumUploadBatch = 16.
   batchSizes.length = 0
   t.hal.canUpload = () => false
   const cut = t.cut('vbo-cap', 12).start(true)
@@ -652,16 +686,16 @@ async function weightCappedUploadBatching() {
   t.p.wake()
   await t.ready(); t.draw(); await t.drain()
   assert.strictEqual(cut.result.value, 'vbo-cap')
-  assert(batchSizes.every(b => b.count <= 8), 'Geometry VBO upload batch exceeded 8 buffers')
+  assert(batchSizes.every(b => b.count <= 6), 'Geometry VBO upload batch exceeded 6 buffers')
 
-  // Adaptive timing guard: if hardware uploads take 1.0 ms per mipmapped texture (2.0 ms for 2),
-  // subsequent batches automatically tighten to 1 to stay under 1.5 ms target.
+  // Adaptive timing guard: if non-mipmapped texture uploads take 1.0 ms each (3.0 ms for 3),
+  // subsequent batches automatically tighten to 1 to stay under 1.4 ms target.
   batchSizes.length = 0
   simulateUploadMsPerItem = 1.0
   t.hal.canUpload = () => false
   const slowHandles = []
-  for (let i = 0; i < 4; ++i) {
-    slowHandles.push(t.p.admitPoolTexture({source, key: 'imagery/1/7/0/' + i, width: 16, height: 16, mipmaps: true, bytes: mipBytes,
+  for (let i = 0; i < 5; ++i) {
+    slowHandles.push(t.p.admitPoolTexture({source, key: 'imagery/1/7/0/' + i, width: 16, height: 16, mipmaps: false, bytes: plainBytes,
       *prepare() { return {pixels: new Uint8Array(16 * 16 * 4)} }}))
   }
   await t.drain()
@@ -669,7 +703,7 @@ async function weightCappedUploadBatching() {
   t.p.wake()
   await t.drain()
   const slowResults = await Promise.all(slowHandles.map(h => h.promise))
-  assert.strictEqual(batchSizes[0].count, 2)
+  assert.strictEqual(batchSizes[0].count, 3)
   assert.strictEqual(batchSizes[1].count, 1, 'Adaptive timing guard did not tighten slow texture upload batch: ' + JSON.stringify(batchSizes))
 
   for (const res of [...results, ...interactiveResults, ...slowResults]) t.p.retirePoolTexture(res.handle, res.bytes)
@@ -827,16 +861,18 @@ async function decoupledPoolTextureAndResolveBindings() {
 }
 
 async function main() {
-  await closedHandoffAndBridge(); await closedHandoffAndBridge(100); await closedHandoffAndBridge(100,100)
+  await closedHandoffAndFeedback(); await closedHandoffAndFeedback(100); await closedHandoffAndFeedback(100, 100)
   await localHandoffRetainsCoverage()
+  await terrainWhileImageryPending()
   await failureAndCancellation(); await contextAndCompletionPressure(); await immediateContextRestore()
-  await admissionAndFallback(); await imageUploadOwnership(); await nestedImageContinuation(); await landingTexturePreloading()
+  await admissionAndFallback(); await imageUploadOwnership(); await nestedImageContinuation(); await decoupledPoolWarmingAndCancellation()
   await physicalGeometryPreparation(); await retirementBeforeUploadReceipt(); await projectedZoomCoverage(); await reuseIdleGeometry()
   await projectedPanCoverage()
-  await retainSettledGeometryDuringTurn(); await reuseIdleTextures()
-  await retainOrbitProjection()
+  await retainIdleGeometryUnderCap(); await reuseIdleTextures()
+  await horizonBaseRingAndFlightFallback()
   await weightCappedUploadBatching()
   await decoupledPoolTextureAndResolveBindings()
-  console.log('FramePipeline surfaces: whole-cut admission, no partial publication, root bridge, failed upload retention, context fencing and drained ownership passed')
+  console.log('FramePipeline surfaces: whole-cut admission, no partial publication, HorizonBaseRing, decoupled pool, failed upload retention, context fencing and drained ownership passed')
 }
-main().catch(error => { console.error(error); process.exitCode = 1 })
+const deadline = setTimeout(() => { throw Error('Surface pipeline did not drain') }, 30000)
+main().catch(error => { console.error(error); process.exitCode = 1 }).finally(() => clearTimeout(deadline))

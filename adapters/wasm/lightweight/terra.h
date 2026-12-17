@@ -16,6 +16,9 @@ enum { TERRA_OK = 0U, TERRA_WAITING = 1U, TERRA_CAPACITY = 2U, TERRA_INVALID = 3
 enum { TERRA_RECORD_OK = 0U, TERRA_RECORD_NO_DATA = 1U, TERRA_RECORD_FAILED = 2U, TERRA_RECORD_RETRY = 3U };
 enum { TERRA_BATCH_VALID = 1U, TERRA_BATCH_FINISHED = 2U, TERRA_BATCH_CONSISTENT = 4U, TERRA_BATCH_CONVERGED = 8U };
 enum { TERRA_BUDGET_TERMINAL_CURVATURE_ONLY = 1U, TERRA_BUDGET_ALLOW_SPECULATIVE = 2U };
+#define TERRA_BUDGET_HORIZON_BASE_RING 4U
+#define TERRA_DRAW_BASE_RING 4U
+#define TERRA_DRAW_TERMINAL_NO_DATA 8U
 
 typedef struct terra_config {
   uint32_t struct_size, api_version, dimension, maximum_level;
@@ -35,7 +38,7 @@ typedef struct terra_camera_snapshot { double position[3], projection_view[16], 
 typedef struct terra_budget {
   uint32_t height_operations, input_changes, priority_updates, topology_changes;
   uint32_t request_frontier, maximum_nodes, mesh_bytes, maximum_splits;
-  uint32_t coarsening_only, flags; /* bit 0: terminal_curvature_only, bit 1: allow_speculative_requests */
+  uint32_t coarsening_only, flags; /* bit 0: terminal_curvature_only, bit 1: allow_speculative_requests, bit 2: horizon_base_ring, bits 8..17: max_horizon_fragments */
   double threshold, maximum_milliseconds;
   uint32_t maximum_imagery_anchor_depth, maximum_data_level; /* maximum_data_level: 0=unset/auto from dataset */
   double imagery_anchor_span;
@@ -73,7 +76,7 @@ typedef struct terra_cut_progress {
 typedef struct terra_draw {
   uint32_t slot, level;
   int32_t i, j, k;
-  uint32_t fragment, flags, uv_pattern; /* valid=1, visible=2; UINT32_MAX: explicit UV */
+  uint32_t fragment, flags, uv_pattern; /* valid=1, visible=2, base_ring=4, terminal_no_data=8; UINT32_MAX: explicit UV */
   int32_t anchor_level, anchor_row, anchor_column;
   uint32_t data_level;
   uint64_t height_revision;
