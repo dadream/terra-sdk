@@ -318,6 +318,8 @@ WEB_SDK_BROWSER_BIN=/home/holo/wksp/terra-sdk-anti/terra-sdk-miniprogram/viewer_
 
 ### M3: Horizon Base Ring, Continuous Drag Streaming & Patch Code Deletion
 
+The [2026-12-18 desktop Web verification record](SDK_LIGHTWEIGHT_WEB_M3_STATUS.md) tracks this milestone and the M4 checks against the same release ID. The exit criteria below still apply.
+
 **Goal**: Eliminate the `71.4%` L0 blank horizon on `0° -> 78°` tilt (`<= 10.0%` L0 terrain & imagery, first horizon detail `<= 800 ms`), enable continuous non-aborting drag streaming (Pillar 4), and execute the **Pillar 5 De-Bloating & Deletion Map** to cut `~2,600` net LOC, drop Web 3-piece bundle naturally below **`650 KiB`** without fragile minification hacks, and restore Desktop GPU budget to **`200 MiB` surface (`<= 240 MiB` total)**.
 
 #### Parallel Disjoint File Ownership Slices

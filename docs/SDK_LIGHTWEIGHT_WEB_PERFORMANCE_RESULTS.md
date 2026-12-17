@@ -6,6 +6,10 @@
 
 ## 当前判断
 
+### 2026-12-18 桌面 Web 产品化
+
+[M3、M4 候选验收记录](SDK_LIGHTWEIGHT_WEB_M3_STATUS.md)列出当前部署包、泰安缩放与拉平旋转、离线和线上交互、B2 硬件飞行及未通过项。下文的历史分项基线用于对照，不能并入本轮同包计分。
+
 ### 2026-12-04 北京斜视 Direct 冷缓存独立影像
 
 - `11634ba7` 的天地图 Direct 冷缓存独立影像完成 24 轮有效 A/B。候选 9/10 通过单轮门槛，最慢满收敛 341.5 ms、变异系数 4.70%，主线程最差 P99 为 10.63 ms，航向提交最差 P95 为 3.4 ms。两臂全部计分轮按最终朝向的首个提交均带细节，参考像素与覆盖一致。候选首细节为 0.3–0.9 ms，变异系数为 38.49%，另有一次 3.9 ms 后台单步。矩阵累计 1 格通过、13 格未达标、26 格待测。 [Direct 斜视正式计分](../viewer_verify_output/warm-terrain-landing.4PLgkQAk/qualification/W3-I-tianditu-img-c-direct-cold/report.json) · [最终朝向首帧核对](../viewer_verify_output/resident-texture-units.7i944bd3/direct-oblique-first-frame.json) · [同包矩阵](../viewer_verify_output/warm-terrain-landing.4PLgkQAk/release-report.json)
