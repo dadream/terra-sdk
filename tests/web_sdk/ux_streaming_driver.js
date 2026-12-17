@@ -573,11 +573,15 @@ module.exports = async ({ evaluate, call, deadline }) => {
       const coldTtTargetMs = round(coldSettled.at - releaseAt)
 
       const warmFrames = trace.frames.filter(f => f.label === 'warm-retilt-0-to-78')
+      const warmNet = summarizeNetworkWindow(trace.network, 'warm-retilt-0-to-78',
+        warmDrag.endAt, warmSettled.at, trace.imageryTransfers)
       const warmProg = analyzeProgressiveSteps(warmFrames, warmDrag.endAt, warmSettled.at, warmAfterDrag.lastFrame)
       const warmInput = analyzeInputLatency(trace.events, trace.flushes, warmFrames, 'warm-retilt-0-to-78')
       const warmInputP95 = round(warmInput.flushToSubmitMs.p95 ?? warmInput.eventToSubmitMs.p95 ?? warmDiag?.frameCoordinator?.inputToSubmit?.p95Ms)
 
       const orbitFrames = trace.frames.filter(f => f.label === 'warm-orbit-heading')
+      const orbitNet = summarizeNetworkWindow(trace.network, 'warm-orbit-heading',
+        orbitDrag.endAt, orbitSettled.at, trace.imageryTransfers)
       const orbitInput = analyzeInputLatency(trace.events, trace.flushes, orbitFrames, 'warm-orbit-heading')
       const orbitInputP95 = round(orbitInput.flushToSubmitMs.p95 ?? orbitInput.eventToSubmitMs.p95 ?? orbitDiag?.frameCoordinator?.inputToSubmit?.p95Ms)
 
@@ -636,6 +640,8 @@ module.exports = async ({ evaluate, call, deadline }) => {
           surfaceFailures: coldSurfaceFailures
         },
         warmRetilt: {
+          network: warmNet,
+          residency: warmDiag?.imagery,
           ttfiMs: warmProg.ttfiMs,
           ttTargetMs: round(warmSettled.at - warmDrag.endAt),
           inputTimings: warmInput,
@@ -644,6 +650,8 @@ module.exports = async ({ evaluate, call, deadline }) => {
           gpu: peakGpuForFrames(warmFrames)
         },
         warmOrbit: {
+          network: orbitNet,
+          residency: orbitDiag?.imagery,
           ttTargetMs: round(orbitSettled.at - orbitDrag.endAt),
           inputTimings: orbitInput,
           inputToSubmitP95Ms: orbitInputP95,
