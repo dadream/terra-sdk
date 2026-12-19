@@ -224,6 +224,27 @@ function verifyCoveredFlightTransit() {
   assert.strictEqual(browse.budget.continuous, true)
   assert.strictEqual(browse.reuseDetailCut, true)
   assert.strictEqual(browse.rememberView, true)
+
+  // Keep the latest visible surface throughout a gesture. On release a
+  // superseded local checkpoint must not block its final replacement.
+  const source = {}, spec = {source, viewVersion: 18}, cancelled = []
+  const stage = {spec, root: false}
+  const pipeline = {displayedCut: {}, surfaceStage: stage, cancelSurfacePlan(s) { cancelled.push(s) }}
+  const scene = {source, pipeline, specs: new WeakSet([spec]), manifest: {radius: 6378000},
+    targetPixelError: 1.25, adapter: {maximumDepth: 17, source: {tile_size: 256}},
+    navigation: {version: 18, setView() { ++this.version }}}
+  const advance = () => TerrainScene.prototype.selectTerrain.call(scene, camera, exact, {continuous: true})
+  scene.interactionActive = true
+  advance()
+  scene.interactionActive = false
+  stage.root = true
+  advance()
+  stage.root = false
+  spec.viewVersion = scene.navigation.version + 1
+  advance()
+  assert.strictEqual(cancelled.length, 0)
+  advance()
+  assert.deepStrictEqual(cancelled, [stage])
 }
 
 async function verifyCapacityLiveness() {

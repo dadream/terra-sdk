@@ -93,7 +93,13 @@ void (async()=>{
         }
         if(debug)row.renderer=gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)
         if(tracing){
-          const trace=row.rendererTrace={frameTimes:[],frames:[],phases:[],motionStart:{}}
+          const trace=row.rendererTrace={frameTimes:[],frames:[],phases:[],motionStart:{},slowSteps:[]}
+          const tasks=viewer.runtime.tasks, record=tasks.recordAtomic
+          tasks.recordAtomic=function(ms,operation){
+            if(ms>2 && trace.slowSteps.length<32)
+              trace.slowSteps.push({end:performance.now(),ms,operation,phase:tracePhase})
+            return record.call(this,ms,operation)
+          }
           const onFrame=time=>{
             trace.frameTimes.push(time)
             traceFrame=requestAnimationFrame(onFrame)
@@ -130,6 +136,11 @@ void (async()=>{
             if(name==='after-flight' && progress.length<80) {
               const s=viewer.runtime.scene,p=s.pipeline,h=p.renderHAL
               progress.push({ms:Math.round(performance.now()-start),stage:p.surfaceStage?.state,
+                view:s.navigation.version,stagingView:p.surfaceStage?.spec.viewVersion,continuous:!!s.navigation._ct,
+                geometry:p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes,
+                audit:!!p.surfaceStage?.audit,evict:p.surfaceStage?.admission?.eviction.length,
+                retiring:p.surfacePendingRetirements,retireQueue:p.surfaceRetirements.length,
+                evicted:p.surfaceMetrics.geometryCacheEvictions,
                 cuts:p.surfaceMetrics.cutsPublished,preparing:p.surfacePreparing,
                 textures:p.surfaceMetrics.progressiveImageryCuts||0,queued:p._pw.length,
                 draws:h.drawVersion,uploads:h.metrics.uploads,validations:h.metrics.validationQueries,

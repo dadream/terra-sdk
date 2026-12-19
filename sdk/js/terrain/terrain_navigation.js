@@ -302,7 +302,8 @@ class TerrainNavigation {
       // ready inputs advance before rebuilding an intermediate GPU surface.
       // Publish immediately before waiting on a slow terrain request.
       if (this.display&&pool&&!this._ct&&lastCpMs<0&&!waitingForData&&now()-started<100) return
-      if (lastCpMs>=0&&now()-lastCpMs<(this._ct?120:250)) return
+      const moving = this._ct && this.pipeline.interactionActive
+      if (lastCpMs>=0&&now()-lastCpMs<(moving?120:250)) return
       const cp=await this.publishCut(work,req,ver,false,view,true)
       lastCpMs=now()
       if (cp.status==='published'){topo=0;lastRev=cp.revision;lastErr=cp.error}

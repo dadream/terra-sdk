@@ -258,6 +258,11 @@ async function uploadValidationFrameWindow({suspended = false, lateFrame = false
     assert(checks[0] >= opening && checks[0] < hal.lastDrawAt + 34,
       'Validation must complete within a current frame after the draw receipt')
   }
+  for (const time of checks) {
+    const age = time - hal.lastDrawAt
+    assert(age < .75 * framePeriod || age >= 1.5 * framePeriod,
+      'Do not synchronously validate while the previous draw is being presented')
+  }
   assert.strictEqual(hal.completions.size, 0)
   assert.strictEqual(hal.onValidationDraw, null)
   assert(events.some(event => event.frame && event.cancelled))

@@ -536,6 +536,7 @@
   function wirePointerInteraction() {
     canvas.addEventListener('pointerdown', releaseReadoutSelection)
     state.inputBinding = sdk.viewer.bindInteraction(state.viewer, canvas, {
+      earlyMouse: isGlobe,
       wheelDefault: isGlobe && !embedded && window.top === window ? 'allow' : 'prevent',
       mode: () => state.interactionMode, onStart: stopManualFlight
     })

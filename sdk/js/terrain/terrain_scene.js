@@ -386,6 +386,12 @@ class TerrainScene{
       imageryAnchorSpan:2*t.adapter.source.tile_size*t.targetPixelError*2*_tn((c.verticalFov||_PI/6)/2)/c.height*(tt>thr?tt/thr:1),
       ...(gl?{terminalCurvatureOnly:true,horizonBaseRing:!t.flightActive,...(t.maxHorizonFragments?{maxHorizonFragments:t.maxHorizonFragments}:null)}:null)}
     t.navigation.setView(c,tt,{...ib,...bud},{reuseDetailCut:rd,rememberView:!df||!t.flightActive})
+    // On release keep the displayed surface and the terrain input pool,
+    // but stop preparing an intermediate surface for an older pose.
+    const stage=t.pipeline?.surfaceStage
+    if(df&&bud.continuous&&!t.interactionActive&&stage&&!stage.root&&stage.spec.source===t.source&&
+        stage.spec.viewVersion!==t.navigation.version&&t.specs.has(stage.spec)&&t.pipeline.displayedCut)
+      t.pipeline.cancelSurfacePlan(stage)
   }
   scheduleFrame(){
     const t=this,pl=t.pipeline;if(t.closed||t.paused||!t.frame||t.frameTask!==null||pl.surfaceLost)return

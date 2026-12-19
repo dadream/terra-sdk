@@ -26,11 +26,27 @@ function bindInteraction(viewer, canvas, options = {}) {
       mode: event.button === 2 || event.shiftKey ? 'look' : options.mode ? options.mode() : 'move'})
     else viewer.interaction.update(packet(event))
   })
-  listen('pointermove', event => {
+  // A captured mouse can report its final coalesced position before the
+  // browser's display-aligned pointermove. Keep pointermove as the fallback
+  // for unsupported hosts, touch and pen. Never feed the same sample twice.
+  const raw = new Map()
+  function move(event) {
     if (!pointers.has(event.pointerId)) return
     pointers.set(event.pointerId, point(event)); viewer.interaction.update(packet(event))
+  }
+  if (options.earlyMouse && 'onpointerrawupdate' in canvas) listen('pointerrawupdate', event => {
+    if (event.pointerType !== 'mouse' || !event.buttons || !pointers.has(event.pointerId)) return
+    raw.set(event.pointerId, {at: event.timeStamp, x: event.clientX, y: event.clientY})
+    move(event)
+  }, {passive:true})
+  listen('pointermove', event => {
+    const last = raw.get(event.pointerId)
+    if (last && (event.timeStamp < last.at || event.clientX === last.x && event.clientY === last.y)) return
+    raw.delete(event.pointerId)
+    move(event)
   })
   const release = id => {
+    raw.delete(id)
     pointers.delete(id)
     if (canvas.hasPointerCapture && canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id)
   }

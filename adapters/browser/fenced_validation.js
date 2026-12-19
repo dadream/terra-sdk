@@ -2,6 +2,13 @@
 
 const GROUP_QUIET_MS = 34, ACTIVE_QUIET_MS = 6, END_GUARD_MS = 1.25, FRAME_MS = 1000 / 60
 
+// The browser's animation timestamp can advance before its previous draw
+// has been presented. Keep the blocking GL query out of the presentation
+// window as well as out of the input budget near the end of a frame.
+function presentationDelay(age, period) {
+  return age >= period * .75 ? Math.max(0, period * 1.5 - age) : 0
+}
+
 async function validateFencedUpload(tasks, check) {
   let started = false
   try { return await tasks.runBackground((function* () { started = true; return check() })(), 'upload-validation').promise }
@@ -40,7 +47,8 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     if (!interruptedGroup && !tasks.workPriority) {
       // Texture-only transfers can complete during a fade. Give the draw
       // time to retire before issuing the final synchronous GL error query.
-      waitMs = ACTIVE_QUIET_MS - (tasks.nowMs() - hal.lastDrawAt)
+      const age = tasks.nowMs() - hal.lastDrawAt
+      waitMs = Math.max(ACTIVE_QUIET_MS - age, presentationDelay(age, period))
       if (waitMs > 0) return true
     }
     if (interruptedGroup && !quietGroup && !tasks.workPriority && !tasks.isPreviewActive?.()) {
@@ -49,7 +57,9 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     const idleGeometry = interruptedGroup && quietGroup && !interruptedGroup()
     if (idleGeometry && tasks.nowMs() - hal.lastDrawAt < GROUP_QUIET_MS) return true
     if (!probe && version === hal.drawVersion) {
-      if (!idleGeometry) return false
+      // Even the first texture pair can contend with compositor work
+      // submitted after the transfer fence. Probe once more on idle WebGL2.
+      if (!idleGeometry && (interruptedGroup || tasks.workPriority)) return false
       // The transfer fence can predate work submitted by the compositor.
       // Probe again after the quiet period before synchronously checking GL.
       if (hal.completions.size) hal.poll()
@@ -79,6 +89,10 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     const earliest = intInter || inMotion && version === hal.drawVersion ? quiet : quiet / 2
     if (Number.isFinite(obsStart) && dispAge >= period - guard) { waitMs = Math.max(2, period - dispAge + earliest); return null }
     if (Math.min(drawAge, dispAge) < earliest) { waitMs = earliest - Math.min(drawAge, dispAge); return null }
+    if (inMotion && version === hal.drawVersion) {
+      waitMs = presentationDelay(drawAge, period)
+      if (waitMs > 0) return null
+    }
     let fb = false
     tasks.runUploadValidation(() => {
       if (probe) hal.poll()
@@ -91,6 +105,15 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
   }
   try {
     if (active()) hal.onValidationDraw = onDraw
+    if (version === 0 && active() && !tasks.workPriority && tasks.platform.scheduleFrame && tasks.platform.cancelFrame) {
+      // A transfer fence covers this context only. At cold start Chromium
+      // may still be presenting the initial canvas on the compositor.
+      const platform = tasks.platform
+      await new Promise(resolve => {
+        const frame = platform.scheduleFrame(() => { platform.clearTimer(timer); resolve() })
+        const timer = platform.setTimer(() => { platform.cancelFrame(frame); resolve() }, 34)
+      })
+    }
     for (;;) {
       waitMs = 0
       const p = pollMotion()

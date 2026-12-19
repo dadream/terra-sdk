@@ -278,6 +278,34 @@ async function reuseIdleGeometry() {
   await t.clean()
 }
 
+async function trimIdleGeometryBeforeHandoff() {
+  const MiB = 1048576, target = 30 * MiB
+  const t = setup({retainGeometry:true, maximumGpuBytes:48 * MiB, maximumInputBytes:64 * MiB})
+  async function show(id, root = false, bytes = 36) {
+    const cut = t.cut(id, 1, {dynamicBindings:true})
+    const pos = cut.spec.resources.at(-1)
+    pos.bytes = bytes
+    pos.prepare = function* () { yield; return {data:new Float32Array(bytes / 4)} }
+    const stage = cut.start(root)
+    await t.ready(); t.draw(); await t.drain()
+    assert.strictEqual(stage.result.value, id)
+  }
+  await show('root', true)
+  await show('idle')
+  await show('displayed')
+  assert.strictEqual(t.p.idleGpuAssets.size, 1)
+  // The shared buffers, root and displayed positions occupy 126 B. Only
+  // the old idle position buffer would push the handoff above the target.
+  await show('new', false, target - 128)
+  assert(t.p.stats().peakGpuGeometryBytes <= target)
+  assert.equal(t.p.stats().geometryCacheEvictions, 1)
+  // Pinned handoff geometry can still use the real GPU budget.
+  await show('next', false, 1024)
+  assert(t.p.stats().peakGpuGeometryBytes > target)
+  assert.equal(t.p.stats().rootBridges, 0)
+  await t.clean()
+}
+
 async function retainIdleGeometryUnderCap() {
   const t = setup({retainGeometry:true, maximumGpuBytes:512, maximumGeometryBytes:198, maximumInputBytes:512})
   async function show(id, options = {}, root = false) {
@@ -867,6 +895,7 @@ async function main() {
   await failureAndCancellation(); await contextAndCompletionPressure(); await immediateContextRestore()
   await admissionAndFallback(); await imageUploadOwnership(); await nestedImageContinuation(); await decoupledPoolWarmingAndCancellation()
   await physicalGeometryPreparation(); await retirementBeforeUploadReceipt(); await projectedZoomCoverage(); await reuseIdleGeometry()
+  await trimIdleGeometryBeforeHandoff()
   await projectedPanCoverage()
   await retainIdleGeometryUnderCap(); await reuseIdleTextures()
   await horizonBaseRingAndFlightFallback()

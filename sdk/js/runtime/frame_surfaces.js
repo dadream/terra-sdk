@@ -246,7 +246,12 @@ const surfaceMethods={
       if(p.idleGpuAssets){
         let totE=_mx(p.gpuBytes+mB-p.maximumGpuBytes,p.gpuBytes-p.gpuFeedbackBytes+mB-p.maximumSurfaceGpuBytes)
         let texE=p.gpuTextureBytes+mT-p.maximumTextureBytes
-        let geoE=p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes+mB-mT-p.maximumGeometryBytes
+        // Keep unused buffers out of a large surface handoff. This is a
+        // cache target only. The displayed cut and its replacement retain
+        // their normal hard budget and full requested precision.
+        const trim=df&&p.retainGeometry&&plan.spec.dynamicBindings
+        const geoLimit=trim?_mn(30*1048576,p.maximumGeometryBytes):p.maximumGeometryBytes
+        let geoE=p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes+mB-mT-geoLimit
         let entE=p.gpuEntries.size+mC-p.maximumSurfaceEntries
         if(p.surfacePendingRetirements||p.surfaceRetirements.length){
           for(const e of p.gpuEntries.values()){
@@ -254,6 +259,7 @@ const surfaceMethods={
             if(e.state==='retiring'||e.state==='retireQueued'){
               const d=e.descriptor
               if(!plan.resourceNames.has(d.key)||d.identity!==skey(plan.spec.source,d.key)){
+                if(trim&&geoE>0&&d.kind==='buffer')ret=true
                 totE-=d.bytes;--entE;if(d.kind==='texture')texE-=d.bytes;else geoE-=d.bytes
               }
             }
@@ -264,7 +270,10 @@ const surfaceMethods={
           if(totE<=0&&entE<=0&&geoE<=0&&texE<=0)break
           if(!(e.cacheOwner===plan.spec.source&&plan.resourceNames.has(e.descriptor.key))){
             const isT=e.descriptor.kind==='texture',sz=e.descriptor.bytes
-            if(totE>0||entE>0||(isT?texE:geoE)>0){ev.push(e);totE-=sz;--entE;if(isT)texE-=sz;else geoE-=sz}
+            if(totE>0||entE>0||(isT?texE:geoE)>0){
+              if(trim&&geoE>0&&!isT)ret=true
+              ev.push(e);totE-=sz;--entE;if(isT)texE-=sz;else geoE-=sz
+            }
           }
           if(++vis%16===0)yield
         }
@@ -560,7 +569,11 @@ const surfaceMethods={
     const t=this
     if(t._csp!==null||t.destroyed||t.surfaceLost||!t.renderHAL.hasPollableCompletion())return
     const poll=()=>{t._csp=null;try{t.renderHAL.poll()}catch(e){t.failure=e;t.destroy().catch(()=>{})}t.wake();t._sp()}
-    if(t.renderHAL.validating){const id=t.tasks.platform.setTimer(poll,2);t._csp=()=>t.tasks.platform.clearTimer(id)}
+    // A handoff waiting for retirement credits has no new surface to
+    // present yet. Poll its fences like upload validation, without tying
+    // each bounded retirement batch to another animation frame.
+    const waiting=t.surfacePendingRetirements&&t.surfaceStage?.state==='waiting'&&!t.interactionActive
+    if(t.renderHAL.validating||waiting){const id=t.tasks.platform.setTimer(poll,2);t._csp=()=>t.tasks.platform.clearTimer(id)}
     else{const f=t.tasks.scheduleFrame(poll);t._csp=()=>t.tasks.cancelFrame(f)}
   },
   _rd(plan){
