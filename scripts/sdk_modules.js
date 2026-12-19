@@ -168,16 +168,56 @@ function stageModules(root, output, platform = 'all') {
   return files
 }
 
+// Give Terser an opportunity to remove unused private helpers. Restrict this
+// to plain identifier exports and statically destructured imports. A namespace
+// import, public entry point or computed property keeps the complete object.
+function webSources(modules, entries) {
+  const acorn = require('acorn')
+  const publicIds = new Set(Object.values(entries))
+  const imports = new Map(), objects = new Map()
+  for (const [id, mod] of modules) {
+    const program = acorn.parse(mod.source, {ecmaVersion: 2020})
+    const known = new Set()
+    for (const statement of program.body) {
+      if (statement.type !== 'VariableDeclaration') continue
+      for (const {id: pattern, init} of statement.declarations) {
+        if (pattern.type !== 'ObjectPattern' || init?.type !== 'CallExpression' ||
+            init.callee.name !== 'require' || init.arguments.length !== 1 ||
+            !pattern.properties.every(p => p.type === 'Property' && !p.computed && p.key.type === 'Identifier')) continue
+        const dep = mod.dependencies[init.arguments[0].value]
+        if (!dep) continue
+        known.add(init.start)
+        if (!imports.has(dep)) imports.set(dep, new Set())
+        for (const p of pattern.properties) imports.get(dep).add(p.key.name)
+      }
+    }
+    for (const match of mod.source.matchAll(requirePattern))
+      if (!known.has(match.index)) publicIds.add(mod.dependencies[match[2]])
+    const expr = program.body[program.body.length - 1]?.expression
+    if (expr?.type === 'AssignmentExpression' && expr.operator === '=' &&
+        mod.source.slice(expr.left.start, expr.left.end) === 'module.exports' &&
+        expr.right.type === 'ObjectExpression' && expr.right.properties.every(p => p.shorthand))
+      objects.set(id, expr.right)
+  }
+  return modules.map(([id, {source}]) => {
+    const obj = objects.get(id), used = imports.get(id)
+    if (!obj || !used || publicIds.has(id)) return source
+    const names = obj.properties.map(p => p.key.name).filter(k => used.has(k))
+    return source.slice(0, obj.start) + '{' + names.join(',') + '}' + source.slice(obj.end)
+  })
+}
+
 async function webBundle(root, entries = browserExports) {
   const terser = require('terser')
   const modules = [...moduleGraph(root, entries)].sort(([a], [b]) => a.localeCompare(b))
   const ids = new Map(modules.map(([id], i) => [id, i]))
+  const sources = webSources(modules, entries)
   const projectorIdx = modules.findIndex(([id]) => id === 'sdk/js/terrain/imagery_error.js')
   const wrapped = []
   for (let i = 0; i < modules.length; ++i) {
     const [id, mod] = modules[i]
     const keepBoundary = projectorIdx >= 0 && (i === projectorIdx || i === projectorIdx + 1)
-    const src = mod.source.replace(requirePattern, (match, quote, request) =>
+    const src = sources[i].replace(requirePattern, (match, quote, request) =>
       `require(${ids.get(mod.dependencies[request])})`)
     const result = await terser.minify(`globalThis.__m=function(require,module,exports){\n${src}\n};`, {
       compress: {passes: 3, global_defs: {TERRA_DESKTOP_WEB: true}},
@@ -201,4 +241,4 @@ async function webBundle(root, entries = browserExports) {
 }
 
 module.exports = {requirePattern, browserExports, workerExports, miniprogramEntries, moduleGraph,
-  browserBundle, webBundle, stripGeneratedComments, stripGeneratedIndentation, workerBundle, stageModules}
+  browserBundle, webBundle, webSources, stripGeneratedComments, stripGeneratedIndentation, workerBundle, stageModules}

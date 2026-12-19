@@ -42,7 +42,23 @@ assert.strictEqual(references('typeof requestAnimationFrame; new Worker(url); ({
 check('sdk/js')
 check('adapters/wasm/lightweight')
 
-const {moduleGraph} = require('../../scripts/sdk_modules')
+const {moduleGraph, webSources} = require('../../scripts/sdk_modules')
+function privateModule(consumer, entries = {}, source = 'module.exports = {use,extra}') {
+  return webSources([['a.js', {source: consumer, dependencies: {'./b': 'b.js'}}],
+    ['b.js', {source, dependencies: {}}]], {main: 'a.js', ...entries})[1]
+}
+assert.strictEqual(privateModule("const {use: local} = require('./b')"), 'module.exports = {use}')
+const full = 'module.exports = {use,extra}'
+for (const consumer of [
+  "const {use} = require('./b'); const namespace = require('./b')",
+  "const {use, ...more} = require('./b')",
+  "const {['use']: use} = require('./b')",
+  "const {use} = require('./b'); function more() { return require('./b') }"
+]) assert.strictEqual(privateModule(consumer), full)
+assert.strictEqual(privateModule("const {use} = require('./b')", {api: 'b.js'}), full)
+for (const source of ['module.exports = {use,other: extra}', 'module.exports = {use, ...more}',
+  'module.exports = {use,extra}; exports.sideEffect()'])
+  assert.strictEqual(privateModule("const {use} = require('./b')", {}, source), source)
 const {browser, worker} = require('../../scripts/stage_lightweight_sdk')
 const shipped = moduleGraph(process.cwd(), {...browser, ...worker})
 for (const retired of ['adapters/webgl/world_display_plan.js', 'sdk/js/resources/resource_ledger.js',
