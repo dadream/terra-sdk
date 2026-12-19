@@ -23,8 +23,11 @@ function latticeToUvCell(p, k, x, y) {
 function patternContainsCell(p, k, c, r) {
   const g = 1 << k
   if (c < 0 || r < 0 || c >= g || r >= g) return false
-  const [x, y] = uvCellToLattice(p, k, c, r)
-  return x >= 0 && y >= 0 && x + y < g
+  if (p === 0) return c + r < g
+  if (p === 1) return c + r >= g - 1
+  if (p === 2) return c <= r
+  if (p === 3) return r <= c
+  throw Error('Invalid pattern')
 }
 function evenPatternUv(p, d = DEFAULT_DIMENSION) {
   if (!isEvenPattern(p) || !isPow2(d) || d > 256) throw Error('Invalid pattern')
@@ -127,36 +130,42 @@ function emitSubtileSlices({
     } else s.rect = subtileUvTransform(a, lo, clampCell(cell, mx))
     return s
   }
-  const canMerge = (list, maxLv) => list.length > 1 && list[0].tile != null && list[0].tile.level <= maxLv &&
-    list.every(s => sameBind(list[0], s))
+  // Append children in draw order. A complete, uniform subtree can replace
+  // its suffix in place, without allocating intermediate arrays per cell.
+  const slices = []
+  const canMerge = (start, maxLv) => {
+    const head = slices[start]
+    if (slices.length - start < 2 || !head.tile || !(head.tile.level <= maxLv)) return false
+    for (let i = start + 1; i < slices.length; ++i) if (!sameBind(head, slices[i])) return false
+    return true
+  }
   function descend(k, c, r) {
     const cell = subtileCell(a, lo, k, c, r), ev = evFn(k, c, r, cell)
-    if (!ev?.visible) { ++culledCells; return [null, 1] }
+    if (!ev?.visible) { ++culledCells; return }
     if (k >= maxK || cell.level >= mx || ev.unitError / (1 << k) <= err) {
       const t = clampCell(cell, mx); if (desiredCells) desiredCells.push(t)
       if (k > maxDepthReached) maxDepthReached = k
-      return [[mkS(table.getSlice(p, k, c, r), t, rr ? rr(t, t.level) : null)], 0]
+      slices.push(mkS(table.getSlice(p, k, c, r), t, rr ? rr(t, t.level) : null))
+      return
     }
-    const list = []; let cul = 0
+    const start = slices.length, culledBefore = culledCells
     for (let dy = 0; dy < 2; ++dy) for (let dx = 0; dx < 2; ++dx) {
       const nc = c * 2 + dx, nr = r * 2 + dy
       if (!patternContainsCell(p, k + 1, nc, nr)) continue
-      const [cs, cc] = descend(k + 1, nc, nr); cul += cc
-      if (cs) list.push(...cs)
+      descend(k + 1, nc, nr)
     }
-    if (!list.length) return [null, cul]
-    if (rr && !cul && canMerge(list, cell.level)) {
+    if (rr && culledBefore === culledCells && canMerge(start, cell.level)) {
       ++coalescedNodes
-      return [[mkS(table.getSlice(p, k, c, r), clampCell(cell, mx), list[0].tile, list[0])], 0]
+      const head = slices[start]
+      slices.length = start
+      slices.push(mkS(table.getSlice(p, k, c, r), clampCell(cell, mx), head.tile, head))
     }
-    return [list, cul]
   }
-  const slices = []; let rCul = 0
   for (let sr = 0; sr < 2; ++sr) for (let sc = 0; sc < 2; ++sc) {
     if (!patternContainsCell(p, 1, sc, sr)) continue
-    const [cs, cc] = descend(1, sc, sr); rCul += cc; if (cs) slices.push(...cs)
+    descend(1, sc, sr)
   }
-  if (coalesceWholePatch && rr && !rCul && canMerge(slices, aL)) {
+  if (coalesceWholePatch && rr && !culledCells && canMerge(0, aL)) {
     ++coalescedNodes
     return {slices: [mkS(table.wholePatchSlice(1), clampCell({level: aL, row: a[1], column: a[2]}, mx), slices[0].tile, slices[0])],
       desiredCells, culledCells, coalescedNodes, maxDepthReached}

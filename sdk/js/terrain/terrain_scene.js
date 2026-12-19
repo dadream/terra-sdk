@@ -216,6 +216,9 @@ class TerrainScene{
     }
     if(!pl.spec._st){pl.spec._st=true;pl.spec.resources.push({key:'imagery-source/'+pl.spec.id,kind:'texture',bytes:0,imageRequest:{source:pl.spec.images}})}
     if(w){
+      // A new projection can change clipping without changing any texture.
+      // Preserve the mirrored keys only after checking the actual GPU handles.
+      if(w.synced&&t.tileResolver.matchesBindings(w,w.mKeys,pl.pinnedByName))return
       const nk=new Set()
       for(const sl of t.tileResolver.getBoundSlots(w))if(sl?.state==='resident'&&sl.handle){nk.add(sl.textureKey);t._mir(pl,sl.textureKey,sl.handle)}
       for(const k of w.mKeys)if(!nk.has(k)){const e=pl.pinnedByName.get(k);if(e?.poolOwned){e.pins.delete(pl);pl.pinnedByName.delete(k)}}

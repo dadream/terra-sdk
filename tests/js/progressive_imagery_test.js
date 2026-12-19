@@ -10,6 +10,42 @@ const {TerrainScene} = require('../../sdk/js/terrain/terrain_scene')
 const tileBytes = rgbaBytes(256, 256, false)
 const source = {id: 'test-source'}
 
+// A camera move and an unrelated image completion can arrive in one frame.
+// Keep an intact patch bound, but revisit clipped patches and changed cells.
+function verifyReprojectedDelta() {
+  const pool = new ImageryResidencyPool({sourceToken: source, imageryVersion: 1, epoch: 1,
+    maximumTextureBytes: 12 * tileBytes, tileSize: 256, mipmaps: false, retireHandle() {}})
+  const add = (level, column) => pool.admitTile({level, row: 0, column,
+    handle: {level, column}, pinnedByRoot: !level}).slot
+  const root = add(0, 0)
+  const resolver = new TileBindingResolver({pool})
+  const cut = {draws: [0, 1, 2].map(column => ({
+    subtileCapable: true, uvPattern: 0, anchor: [2, 0, column],
+    quadrantCells: Array.from({length: 4}, (_, q) => ({level: 3, row: q >> 1, column: column * 2 + (q & 1)}))
+  }))}
+  try {
+    const options = () => ({enableFade: false, projection: {}})
+    resolver.resolveCut(cut, options())
+    const [unchanged, clipped, updated] = cut.draws
+    const previous = cut.draws.map(draw => draw.subtiles)
+    resolver.cuts.get(cut).subs.get(1).culled = true
+    const detail = add(2, 2)
+    resolver.resolveCut(cut, options())
+    assert.equal(unchanged.subtiles, previous[0], 'Unrelated tile triggered a full rebind during reprojection')
+    assert.notEqual(clipped.subtiles, previous[1])
+    assert.equal(clipped.subtiles[0].texture, root.handle)
+    assert.equal(updated.subtiles[0].texture, detail.handle)
+    const first = unchanged.subtiles
+    add(3, 0)
+    resolver.resolveCut(cut, options())
+    assert.notEqual(unchanged.subtiles, first, 'A newly resident descendant must affect its patch')
+    const actual = cut.draws.map(draw => draw.subtiles.map(s => [s.texture, ...s.rect]))
+    resolver.resolveCut(cut, {...options(), force: true})
+    assert.deepEqual(cut.draws.map(draw => draw.subtiles.map(s => [s.texture, ...s.rect])), actual)
+  } finally { resolver.destroy(); pool.destroy() }
+}
+verifyReprojectedDelta()
+
 // During a switch, requests for the incoming source cannot share the
 // descriptor cache of the still displayed source. Mini uses no cache.
 {
@@ -65,6 +101,14 @@ const source = {id: 'test-source'}
   // Lifting the preview cap must expose resident detail even if no tile arrived.
   resolver.resolveCut(cut, {nowMs: 100, frameSerial: 1, enableFade: false})
   assert.equal(cut.draws[0].bindings[0].texture, fgSlot.handle, 'Foreground L15 must stay sharp (never collapse to L3)')
+  const pins = new Map()
+  for (const slot of resolver.getBoundSlots(cut))
+    pins.set(slot.textureKey, {handle:slot.handle, available:true, poolOwned:true})
+  const mirrored = new Set(pins.keys())
+  assert(resolver.matchesBindings(cut, mirrored, pins))
+  pins.get(fgSlot.textureKey).handle = {id:'stale'}
+  assert(!resolver.matchesBindings(cut, mirrored, pins))
+  pins.get(fgSlot.textureKey).handle = fgSlot.handle
 
   // Admit Wave-0 ancestor and verify progressive improvement without downgrading L15.
   for (const req of waves.wave0) {
@@ -72,6 +116,7 @@ const source = {id: 'test-source'}
   }
   const step1 = resolver.resolveCut(cut, {nowMs: 140, frameSerial: 2, enableFade: true})
   assert(step1.reboundQuadrants > 0, 'Wave-0 arrival must progressively advance horizon draw bindings')
+  assert(!resolver.matchesBindings(cut, mirrored, pins), 'New or fading slots need fresh pins')
   assert.equal(cut.draws[0].bindings[0].texture, fgSlot.handle, 'Wave-0 arrival must never downgrade foreground L15')
   assert(cut.draws[1].bindings[0].texture !== rootSlot.handle)
 

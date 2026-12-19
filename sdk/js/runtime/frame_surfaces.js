@@ -646,13 +646,16 @@ const surfaceMethods={
       mix=_mn(1,_mx(0,(f.time-nx.fadeStart)/FADE_MS))
     }
     t.fading=mix<1
-    const draws=nx.visible;draws.length=0
-    for(const d of nx.resolved){
+    const draws=nx.visible
+    let visible=0
+    for(let i=0;i<nx.resolved.length;++i){
+      const d=nx.resolved[i]
       if(!nx.root&&f.visible&&!f.visible(d)&&!d.baseRing)continue
       for(let a=0;a<3;++a)d.origin[a]=d.anchorOrigin[a]-(f.eyeOrigin?f.eyeOrigin[a]:0)
       if(nx.spec.fade&&d.previous)d.mix=mix
-      draws.push(d)
+      draws[visible++]=d
     }
+    draws.length=visible
     let bEnd=t.fading?nx.fadeStart+FADE_MS:0
     if(typeof f.resolveBindings==='function'){
       const bs=f.resolveBindings(nx,f,draws)
@@ -711,7 +714,7 @@ const surfaceMethods={
       }
     })()
     ++p.surfacePlanning
-    const task=p.tasks.runBackground({[Symbol.iterator](){return this},next:()=>cl.next(),return:()=>cl.next()})
+    const task=p.tasks.runBackground({[Symbol.iterator](){return this},next:()=>cl.next(),return:()=>cl.next()},'surface-release')
     const fin=err=>{--p.surfacePlanning;if(err&&err.name!=='AbortError')p.failure=err;pl._rc=true;p._clp(pl);p.wake();p.finishDestroy()}
     task.promise.then(()=>fin(),fin)
   },

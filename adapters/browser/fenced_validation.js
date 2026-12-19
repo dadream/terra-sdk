@@ -110,7 +110,13 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
       // may still be presenting the initial canvas on the compositor.
       const platform = tasks.platform
       await new Promise(resolve => {
-        const frame = platform.scheduleFrame(() => { platform.clearTimer(timer); resolve() })
+        const frame = platform.scheduleFrame(() => {
+          platform.clearTimer(timer)
+          // The callback runs before the compositor presents. No lastDrawAt
+          // exists yet to keep the first error query out of that interval.
+          if (active() && hal.drawVersion === 0) platform.setTimer(resolve, ACTIVE_QUIET_MS)
+          else resolve()
+        })
         const timer = platform.setTimer(() => { platform.cancelFrame(frame); resolve() }, 34)
       })
     }

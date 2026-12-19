@@ -87,9 +87,11 @@ function extractPatchCorners(pos, d = 64, st = 3, pad = 0) {
   out[9] = pad; return out
 }
 
-function subtileBox(m, pat, k, sc, sr, cn = null) {
+function subtileBox(m, pat, k, sc, sr, cn = null, box = []) {
   if (!m) return null
-  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity, 0]
+  box[0] = box[1] = box[2] = Infinity
+  box[3] = box[4] = box[5] = -Infinity
+  box[6] = 0
   const sh = Math.max(0, k - 2), bx0 = k === 1 ? sc * 2 : sc >> sh, by0 = k === 1 ? sr * 2 : sr >> sh, sp = k === 1 ? 2 : 1
   for (let dy = 0; dy < sp; ++dy) for (let dx = 0; dx < sp; ++dx) {
     const bx = bx0 + dx, by = by0 + dy, i = (((bx >> 1) + (by >> 1) * 2) * B + (bx & 1) + 2 * (by & 1)) * F
@@ -102,19 +104,26 @@ function subtileBox(m, pat, k, sc, sr, cn = null) {
     const g = 1 << k, mx = g - 1, pad = cn[9]
     const lx = pat === 0 ? sc : pat === 1 ? mx - sc : pat === 2 ? mx - sr : sr
     const ly = pat === 0 ? sr : pat === 1 ? mx - sr : pat === 2 ? sc : mx - sc
-    const pts = lx + ly === mx ? [[lx, ly], [lx + 1, ly], [lx, ly + 1]] : [[lx, ly], [lx + 1, ly], [lx, ly + 1], [lx + 1, ly + 1]]
+    const count = lx + ly === mx ? 3 : 4
     for (let a = 0; a < 3; ++a) {
       let lo = Infinity, hi = -Infinity; const p0 = cn[a], ex = (cn[3 + a] - p0) / g, ey = (cn[6 + a] - p0) / g
-      for (const [fx, fy] of pts) { const v = p0 + ex * fx + ey * fy; if (v < lo) lo = v; if (v > hi) hi = v }
+      for (let j = 0; j < count; ++j) {
+        const value = p0 + ex * (lx + (j & 1)) + ey * (ly + (j >> 1))
+        if (value < lo) lo = value
+        if (value > hi) hi = value
+      }
       box[a] = Math.max(box[a], lo - pad); box[3 + a] = Math.min(box[3 + a], hi + pad)
     }
   }
   return box
 }
 
+// Only the numeric result leaves this synchronous calculation. Direct callers
+// of subtileBox still receive independent bounds.
+const scratchBox = new Float64Array(7)
 function subtileErrorEstimate(m, pat, k, sc, sr, o, pr, ts, cn = null) {
   if (!m || !pr) return {visible: true, unitError: Infinity}
-  const box = subtileBox(m, pat, k, sc, sr, cn); if (!box) return {visible: false, unitError: 0}
+  const box = subtileBox(m, pat, k, sc, sr, cn, scratchBox); if (!box) return {visible: false, unitError: 0}
   for (const p of pr.sides) if (p[3] + p[0] * (o[0] + box[p[4]]) + p[1] * (o[1] + box[p[5]]) + p[2] * (o[2] + box[p[6]]) < -1) return {visible: false, unitError: 0}
   const v = pr.snapshot.viewMatrix; let mn = -v[11], mx = -v[11]
   for (let j = 0; j < 3; ++j) { const z = -v[8 + j]; mn += z * (o[j] + box[(z < 0 ? 3 : 0) + j]); mx += z * (o[j] + box[(z < 0 ? 0 : 3) + j]) }

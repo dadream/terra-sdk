@@ -4,6 +4,23 @@ const vert = '#version 300 es\nlayout(location=0)in vec3 pos;layout(location=1)i
 const frag = '#version 300 es\nprecision highp float;precision highp int;in vec2 coord;in float eye;uniform float texels,depthFactor;uniform uint first,grid;out uvec4 pixel;void main(){float r=gl_FragCoord.w;vec2 dx=(dFdx(coord*r)-coord*dFdx(r))/r,dy=(dFdy(coord*r)-coord*dFdy(r))/r;float a=dot(dx,dx),b=dot(dy,dy),c=dot(dx,dy),e=sqrt(.5*(a+b+length(vec2(a-b,2.*c))))/(abs(dx.x*dy.y-dx.y*dy.x)*texels);uint bx=min(grid-1u,uint(max(coord.x,0.)*float(grid))),by=min(grid-1u,uint(max(coord.y,0.)*float(grid))),t=first+by*grid+bx,h=packHalf2x16(vec2(e,0.))&65535u;if(unpackHalf2x16(h).x<e)++h;pixel=uvec4(t&255u,t>>8u,h&255u,h>>8u);gl_FragDepth=depthFactor>0.?clamp(log2(1.+eye)*depthFactor,0.,1.):gl_FragCoord.z;}'
 const halfVal = c => { const e = c >> 10, f = c & 1023; return e ? (1 + f / 1024) * 2 ** (e - 15) : f * 2 ** -24 }
 
+// Expand only covered samples. TypedArray.from with a mapper materializes
+// iterator values for the entire readback, including empty grid cells.
+function unpackFeedback(max, g) {
+  const b = g * g, h = g >> 1
+  const errors = new Float32Array(max.length / b * 4)
+  const subErrors = g > 2 ? new Float32Array(max.length) : undefined
+  for (let i = 0; i < max.length; ++i) {
+    if (!max[i]) continue
+    const v = halfVal(max[i])
+    if (!subErrors) { errors[i] = v; continue }
+    subErrors[i] = v
+    const j = i % b, q = Math.floor(i / b) * 4 + (j % g >= h ? 1 : 0) + (j >= b >> 1 ? 2 : 0)
+    if (v > errors[q]) errors[q] = v
+  }
+  return {errors, subErrors}
+}
+
 async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
   const pl = sc.pipeline, hal = pl.renderHAL, G = hal.gl, ep = hal.epoch, plan = pl.displayedCut, sp = plan && plan.spec
   if (!sp || sp.images !== sc.images || sc.previewVersion !== ver || hal.lost || sp.revision !== cap.revision || sp.viewVersion !== ver) return null
@@ -115,14 +132,7 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
     }
     cur(); if (!cov || G.getError() !== G.NO_ERROR) throw Error('m')
     chk = true
-    let errors, subErrors
-    if (g > 2) {
-      subErrors = Float32Array.from(max, halfVal); errors = new Float32Array(slots * 4)
-      for (let s = 0, h = g >> 1; s < slots; ++s) for (let j = 0; j < b; ++j) {
-        const v = subErrors[s * b + j], q = s * 4 + (j % g >= h ? 1 : 0) + (j >= b >> 1 ? 2 : 0)
-        if (v > errors[q]) errors[q] = v
-      }
-    } else errors = Float32Array.from(max, halfVal)
+    const {errors, subErrors} = unpackFeedback(max, g)
     await rememberDemand(sc, plan, slots, errors, wk, cur); cur(); ret = true
     return {errors, subErrors, subGrid: g, release() { pl.surfaceWorkBytes -= outB; pl.wake() }}
   } catch (e) {
@@ -141,4 +151,4 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
     }
   }
 }
-module.exports = {measureImagery}
+module.exports = {measureImagery, unpackFeedback}
