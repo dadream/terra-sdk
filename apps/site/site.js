@@ -290,6 +290,8 @@
     'demo.debug.inputApply': ['输入到应用 P95', 'Input to apply P95'],
     'demo.debug.inputSubmit': ['输入到提交 P95', 'Input to submit P95'],
     'demo.debug.atomic': ['最长单步', 'Longest task step'],
+    'demo.debug.streamActive': ['影像批次 活跃/待返回瓦片', 'Imagery batches active / tiles pending'],
+    'demo.debug.streamTotals': ['批量瓦片 累计接收/失败/取消', 'Batch tiles received / failed / cancelled'],
     'demo.debug.feedback': ['GPU 可见性反馈', 'GPU visibility feedback'],
     'demo.debug.activeQueued': ['进行中/排队', 'Active/queued'],
     'demo.debug.pending': ['待提交', 'Pending'],

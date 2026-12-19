@@ -14,6 +14,9 @@ assert.deepStrictEqual(lines, ['atomic 2.0 ms · core-step', 'terrain HTTP 200/4
   'workspace 1.5 MiB · LRU 1.0 MiB', 'staticIndex 0.5 MiB'])
 stats.imagery.targetTiles = 0
 assert(status.streamingLines(stats, key => key)[2].endsWith('—'))
+stats.imagery.streams = {active:2, pending:7, received:90, errors:1, cancelled:8, bytes:1048576}
+assert.deepStrictEqual(status.streamingLines(stats, key => key.split('.').pop()).slice(2, 4),
+  ['streamActive 2/7 · 1.0 MiB', 'streamTotals 90/1/8'])
 
 assert.strictEqual(status.distance(null), '—')
 assert.strictEqual(status.distance(0), '0 米')
