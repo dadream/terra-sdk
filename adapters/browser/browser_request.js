@@ -1,5 +1,5 @@
 const {responseLimit, responseSizeError} = require('../../sdk/js/transport/response_limits')
-const {appendBodyChunk} = require('./response_body')
+const {appendBodyChunk, getResponseHeaders} = require('./response_body')
 
 // Keep the deadline active through body consumption. AbortError alone cannot
 // distinguish a deadline from cancellation by the request owner.
@@ -13,9 +13,12 @@ function browserRequest(options) {
     controller.abort()
   }
   const timer = setTimeout(() => abort('TimeoutError'), options.timeout || 15000)
-  const promise = Promise.resolve().then(() => fetch(options.url, {
-    method: options.method || 'GET', signal: controller.signal, cache: 'no-store'
-  })).then(async response => {
+  const method = options.method || 'GET'
+  const send = () => fetch(options.url, {method, signal: controller.signal, cache: 'no-store'})
+  const promise = Promise.resolve().then(() => {
+    if (reason) throw Error(reason)
+    return method === 'GET' ? getResponseHeaders(send, controller.signal) : send()
+  }).then(async response => {
     // Never delegate bounded SDK input to an unbounded arrayBuffer()/text().
     // Fetch owns each incoming chunk; copy only accepted bytes into one bounded
     // buffer so a small subview cannot retain a large transport-owned backing.

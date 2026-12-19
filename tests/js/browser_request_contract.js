@@ -40,6 +40,28 @@ module.exports = async function () {
   const options = {url: 'https://terrain.example/record', responseType: 'arraybuffer', timeout: 15, maximumResponseBytes: 64}
   try {
     reset()
+    const fetchResponse = global.fetch, attempts = []
+    global.fetch = (url, init) => {
+      attempts.push(init.signal)
+      return attempts.length === 1 ? Promise.reject(new TypeError('Failed to fetch')) : fetchResponse(url, init)
+    }
+    const recovered = browserRequest(options)
+    consume.resolve(new Uint8Array([7]))
+    assert.equal((await recovered.promise).statusCode, 200)
+    assert.equal(attempts.length, 2)
+    assert.strictEqual(attempts[0], attempts[1])
+    let failures = 0
+    global.fetch = async () => { ++failures; throw new TypeError('Failed to fetch') }
+    await assert.rejects(browserRequest(options).promise, TypeError)
+    assert.equal(failures, 2)
+    await assert.rejects(browserRequest({...options, method:'POST'}).promise, TypeError)
+    assert.equal(failures, 3)
+    const stopped = browserRequest(options)
+    stopped.abort()
+    await assert.rejects(stopped.promise, {name:'AbortError'})
+    assert.equal(failures, 3)
+    assert.equal(timers.size, 0)
+    reset()
     const success = browserRequest(options), bytes = new Uint8Array([1, 2, 3])
     await started.promise; consume.resolve(bytes)
     assert.deepStrictEqual(await success.promise,

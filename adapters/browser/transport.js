@@ -2,7 +2,7 @@
 
 const {abortError, requestOptions, contentLength, headerObject, normalizeResponse} = require('../../sdk/js/transport/hal_response')
 const {responseSizeError} = require('../../sdk/js/transport/response_limits')
-const {appendBodyChunk} = require('./response_body')
+const {appendBodyChunk, getResponseHeaders} = require('./response_body')
 
 // Requests own separate abort signals and physical completions. Their absolute
 // deadlines can share one native alarm without holding a completed request.
@@ -95,12 +95,7 @@ function createBrowserTransport(platform, {shareDeadlines = false, cache, cacheM
       const get = () => platform.fetch(url, {method: 'GET', headers, signal: controller.signal, cache: requestCache})
       const promise = Promise.resolve().then(() => {
         if (reason) throw reason
-        // A rejected GET before headers has no response body to retire.
-        // Retry once within this same deadline, transport slot and signal.
-        return Promise.resolve(get()).catch(error => {
-          if (reason || error?.name !== 'TypeError') throw error
-          return get()
-        })
+        return getResponseHeaders(get, controller.signal)
       }).then(async response => {
         let reader = null, complete = false
         try {

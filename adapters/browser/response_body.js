@@ -17,4 +17,13 @@ function appendBodyChunk(buffer, used, chunk, maximumBytes, declaredBytes) {
   return buffer
 }
 
-module.exports = {appendBodyChunk}
+// Before headers there is no response body to retire. Both browser adapters
+// permit one rejected GET to reconnect within its original signal and timer.
+function getResponseHeaders(get, signal) {
+  return Promise.resolve(get()).catch(error => {
+    if (signal.aborted || error?.name !== 'TypeError') throw error
+    return get()
+  })
+}
+
+module.exports = {appendBodyChunk, getResponseHeaders}
