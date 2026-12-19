@@ -565,6 +565,8 @@ declare global {
       bindInteraction(viewer: TerraViewer, canvas: ViewerCreateOptions['canvas'], options?: {
         /** Allow native scroll and modified-wheel browser zoom on a host-owned viewport. Default prevent. */
         wheelDefault?: 'prevent' | 'allow'
+        /** Use early captured mouse positions where pointerrawupdate is supported. Default false. */
+        earlyMouse?: boolean
         now?: () => number
         onStart?: () => void
       }): { destroy(): void }
