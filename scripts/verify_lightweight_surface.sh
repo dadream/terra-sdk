@@ -198,6 +198,8 @@ SERVER=(python3 -m http.server "${PORT}" --bind 127.0.0.1 --directory "${OUTPUT_
 if [ "${CASE_NAME}" = full_navigation ]; then SERVER=(python3 -B "${ROOT_DIR}/tests/benchmarks/lightweight/fixture_server.py" "${PORT}" "${OUTPUT_DIR}/site"); fi
 if [ "${CASE_NAME}" = b2 ] && [ "${LIGHTWEIGHT_B2_ACQUIRE:-0}" = 1 ]; then
   SERVER=(node "${ROOT_DIR}/tests/benchmarks/navigation/capture_server.js" "${OUTPUT_DIR}" "${PORT}")
+elif [ "${CASE_NAME}" = b2 ]; then
+  SERVER=(python3 -B "${ROOT_DIR}/tests/benchmarks/lightweight/fixture_server.py" "${PORT}" "${OUTPUT_DIR}/site" --b2)
 fi
 "${SERVER[@]}" >"${OUTPUT_DIR}/server.log" 2>&1 &
 SERVER_PID=$!
