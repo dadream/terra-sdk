@@ -65,6 +65,7 @@ def ux_results(report, profile):
 
 def flight_results(report):
     cleanup = report['processCleanup']
+    check(not report.get('allocationProfile'), 'Allocation sampling is diagnostic only')
     check(report['hardware'] and report['rendererTraceRequested'] and not report['acquisition']
           and report['group'] == 'J' and report['postFlightLimitMs'] == 1500 and report['atomicLimitMs'] == 2.5,
           'Expected hardware B2 J with renderer trace and original thresholds')

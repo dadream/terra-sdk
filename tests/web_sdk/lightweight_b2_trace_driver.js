@@ -1,6 +1,8 @@
 'use strict'
 
 const traceRenderer = require('../benchmarks/web_performance/renderer_trace')
+const fs = require('node:fs')
+const path = require('node:path')
 
 module.exports = async options => {
   const {evaluate, deadline} = options
@@ -12,11 +14,23 @@ module.exports = async options => {
     catch (error) { if (!/execution context/i.test(error.message)) throw error }
     if (!ready) await wait()
   }
-  await traceRenderer(options, async () => {
+  const replay = async () => {
     await evaluate('window.startB2TraceReplay(); true')
     while (!await evaluate("['passed','failed'].includes(document.documentElement.dataset.terraStatus)")) {
       if (Date.now() >= deadline) throw Error('B2 traced replay did not finish')
       await wait()
     }
-  })
+  }
+  if (process.env.TERRA_PROFILE_RENDERER_ALLOCATIONS !== '1') return traceRenderer(options, replay)
+  // Diagnostic only. Include temporary objects already collected during
+  // replay, and keep the profile separate from the normal renderer trace.
+  await options.call('HeapProfiler.startSampling', {samplingInterval: 16384,
+    includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true})
+  try {
+    await traceRenderer(options, replay)
+  } finally {
+    const {profile} = await options.call('HeapProfiler.stopSampling')
+    fs.writeFileSync(path.join(process.env.TERRA_PERFORMANCE_OUTPUT, 'renderer.heapprofile'),
+      JSON.stringify(profile), {flag:'wx'})
+  }
 }

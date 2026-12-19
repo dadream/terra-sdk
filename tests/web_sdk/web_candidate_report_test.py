@@ -54,6 +54,8 @@ class CandidateChecks(unittest.TestCase):
                       cases=[dict(execution=mode, accepted=True, atomic=dict(maximumAtomicMs=2.5),
                                   phases=[dict(name='after-flight', stableFromMs=1500)]) for mode in EXECUTIONS])
         self.assertTrue(flight_results(report)['passed'])
+        with self.assertRaisesRegex(ValueError, 'diagnostic'):
+            flight_results({**report, 'allocationProfile': True})
         report['cases'][1]['atomic']['lifetimeMaximumAtomicMs'] = 2.6
         self.assertFalse(flight_results(report)['passed'])
         report['cases'].pop()

@@ -521,7 +521,7 @@ class FramePipeline {
     if (!entry.consumers.size || this.destroyed || !entry.owner.active) { this.dropImage(entry); return }
     entry.state = 'inspecting'
     try {
-      entry.inspection = this.tasks.runBackground(inspectEncodedImage(entry.inputLease.data, entry.limits))
+      entry.inspection = this.tasks.runBackground(inspectEncodedImage(entry.inputLease.data, entry.limits), 'image-inspection')
     } catch (error) { this.failImage(entry, error); return }
     ++this.inspectingImages
     entry.inspection.promise.then(info => this.finishInspection(entry, null, info), error => this.finishInspection(entry, error))
