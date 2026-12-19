@@ -12,7 +12,8 @@ module.exports = async (options, replay = drive) => {
     const key = 'terra-renderer-budget-' + name
     markers[key] = await evaluate('performance.mark(' + JSON.stringify(key) + ').startTime')
   }
-  await call('Tracing.start', {categories:'-*,toplevel,blink.user_timing',
+  const gc = process.env.TERRA_TRACE_RENDERER_GC === '1'
+  await call('Tracing.start', {categories:'-*,toplevel,blink.user_timing' + (gc ? ',v8,disabled-by-default-v8.gc' : ''),
     transferMode:'ReturnAsStream',streamCompression:'gzip'})
   try {
     await anchor('begin')

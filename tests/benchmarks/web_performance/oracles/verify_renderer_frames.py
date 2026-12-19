@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from renderer_frames import frame_costs, summarize_b2, task_spans
+from renderer_frames import frame_costs, slow_step_overlaps, summarize_b2, task_spans
 
 
 class RendererFramesTest(unittest.TestCase):
@@ -27,6 +27,15 @@ class RendererFramesTest(unittest.TestCase):
         self.assertEqual(row['busyMs'],[7,6,6,1])
         self.assertEqual(row['distribution']['p95'],7)
         self.assertEqual(frame_costs([0,10,20,30,40],spans,10,30)['busyMs'],[6,6])
+
+    def test_slow_step_gc_union_is_clipped_to_main_thread(self):
+        steps = [dict(end=10, ms=6, operation='prepare'), dict(end=16, ms=3, operation='draw')]
+        self.assertEqual(slow_step_overlaps(self.events, 1000, steps), [])
+        gc = dict(self.events[3], cat='disabled-by-default-v8.gc', name='V8.GC', ts=1002000, dur=4000)
+        self.events.extend([gc, dict(gc, ts=1005000, dur=500), dict(gc, ts=1009000), dict(gc, tid=53)])
+        result = slow_step_overlaps(self.events, 1000, steps)
+        self.assertEqual([r['gcOverlapMs'] for r in result], [3, 0])
+        self.assertEqual(result[0]['ms'], 6)
 
     def test_incomplete_trace_and_clock_drift(self):
         with self.assertRaises(ValueError):

@@ -120,6 +120,38 @@ def summarize(folder):
     return summarize_timeline(data, markers, spans, offset)
 
 
+def slow_step_overlaps(events, offset, steps):
+    """Wall time overlapping renderer GC, diagnostic only. Union nested spans."""
+    if not steps:
+        return []
+    anchor = next(e for e in events if e['name'] == 'terra-renderer-budget-begin'
+                  and 'blink.user_timing' in e.get('cat', ''))
+    spans = []
+    for e in events:
+        if (e.get('pid'), e.get('tid')) != (anchor['pid'], anchor['tid']) or e.get('ph') != 'X':
+            continue
+        if not ('v8' in e.get('cat', '') and 'GC' in e['name'] and e.get('dur', 0) > 0):
+            continue
+        start = e['ts'] / 1000 - offset
+        spans.append((start, start + e['dur'] / 1000))
+    if not spans:
+        return []
+    spans.sort()
+    rows = []
+    for step in steps:
+        end = step['end']
+        cursor = end - step['ms']
+        total = 0
+        for a, b in spans:
+            if a >= end:
+                break
+            if b > cursor:
+                total += min(b, end) - max(cursor, a)
+                cursor = b
+        rows.append({**step, 'gcOverlapMs': round(total, 3)})
+    return rows
+
+
 def summarize_b2(folder, cases):
     markers, events = load_trace(folder)
     spans, offset = task_spans(events, markers)
@@ -130,6 +162,7 @@ def summarize_b2(folder, cases):
             raise ValueError('Invalid B2 trace execution mode')
         trace = case['rendererTrace']
         report = summarize_timeline({**trace, 'inputs': []}, markers, spans, offset)
+        report['slowStepOverlaps'] = slow_step_overlaps(events, offset, trace.get('slowSteps', []))
         flight_count = sum(phase['name'] == 'after-flight' for phase in case['phases'])
         expected = {f'measure-b2-{index}' for index in range(flight_count)}
         if set(report['phases']) != expected:
