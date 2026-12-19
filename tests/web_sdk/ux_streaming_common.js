@@ -54,7 +54,7 @@ function round(value, digits = 2) {
 // Builds a self-contained browser bootstrap script intended for
 // Page.addScriptToEvaluateOnNewDocument so frame #0 instrumentation attaches on
 // the exact tick window.__terraProductDemo is assigned, with zero missed frames.
-function buildBootstrapScript(panQualityOracleSource) {
+function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
   return `(() => {
   if (window.__terraUxEvalBootstrapped) return
   window.__terraUxEvalBootstrapped = true
@@ -212,6 +212,7 @@ function buildBootstrapScript(panQualityOracleSource) {
         }
       }
     }
+    evalState.tileTrace?.bind(textures)
     const meanImageryLevel = weightedCount ? weightedLevelSum / weightedCount : 0
     const isRootOnly = !painted || painted === root || detailDraws === 0
     const cutId = painted && painted.spec ? painted.spec.id : null
@@ -260,18 +261,59 @@ function buildBootstrapScript(panQualityOracleSource) {
     return { kind: 'other', pathname }
   }
 
+  // Preserve the individual upstream responses in the scorecard when the
+  // proxy multiplexes them over one HTTP connection. The first/last times
+  // remain measured at the browser and server occupancy is kept separate.
+  const tracedBatches = new WeakMap()
+  function wrapBatch(transport) {
+    if (!transport.fetchBatch || tracedBatches.get(transport) === transport.fetchBatch) return
+    const batch = transport.fetchBatch.bind(transport)
+    transport.fetchBatch = function (urls, maxBytes, emit) {
+      const label = evalState.phase
+      const startedAt = performance.now()
+      const rows = urls.map(url => {
+        const info = classifyUrl(url)
+        return {level: info.level, tile: evalState.tileTrace?.start(info.pathname, true)}
+      })
+      function record(i, status, size, start, end, aborted, origin) {
+        const row = rows[i]
+        if (!row) return
+        rows[i] = null
+        const at = performance.now()
+        if (row.tile) Object.assign(row.tile, {status, end: at, aborted})
+        if (evalState.network.length < 30000) evalState.network.push({
+          label, kind: 'imagery', level: row.level, status, aborted, bytes: size, startAt: startedAt,
+          endAt: at, durationMs: at - startedAt, batch: startedAt, upstreamStart: start, upstreamEnd: end, origin
+        })
+      }
+      const task = batch(urls, maxBytes, (i, status, bytes, start, end, origin) => {
+        record(i, status, bytes.byteLength, start, end, false, origin)
+        emit(i, status, bytes, start, end)
+      })
+      task.promise.catch(error => rows.forEach((r, i) => {
+        if (r) record(i, 0, 0, null, null, error?.name === 'AbortError')
+      }))
+      return task
+    }
+    tracedBatches.set(transport, transport.fetchBatch)
+  }
+
   function wrapTransport(transport) {
     if (!transport || typeof transport.fetch !== 'function' || evalState.wrappedTransports.has(transport)) return
     evalState.wrappedTransports.add(transport)
+    wrapBatch(transport)
     const origFetch = transport.fetch.bind(transport)
     transport.fetch = function (url, options) {
       const info = classifyUrl(url)
+      const tile = info.kind === 'imagery' && evalState.tileTrace?.start(info.pathname)
       const startedAt = performance.now()
       const label = evalState.phase
       const handle = origFetch(url, options)
       if (handle && handle.promise && typeof handle.promise.then === 'function') {
         handle.promise.then(
           response => {
+            wrapBatch(transport)
+            if (tile) Object.assign(tile, {status: response?.status, end: performance.now()})
             if (evalState.network.length < 30000) {
               evalState.network.push({
                 label,
@@ -283,12 +325,13 @@ function buildBootstrapScript(panQualityOracleSource) {
                 startAt: startedAt,
                 endAt: performance.now(),
                 durationMs: performance.now() - startedAt,
-                bytes: response && response.body ? response.body.byteLength : 0
+                bytes: response?.data?.byteLength ?? response?.body?.byteLength ?? 0
               })
             }
           },
           error => {
             const aborted = !!(error && (error.name === 'AbortError' || error.code === 'aborted'))
+            if (tile) tile.aborted = aborted
             if (evalState.network.length < 30000) {
               evalState.network.push({
                 label,
@@ -626,6 +669,7 @@ function buildBootstrapScript(panQualityOracleSource) {
     const n = s.navigation
     const hal = p.renderHAL
 
+    ${tileTrace ? ';(' + require('./ux_tile_trace').attachTileTrace.toString() + ')(evalState, s);' : ''}
     // Observe existing GL work only. No additional reads, fences or queries.
     evalState.slowUploads = []
     for (const name of ['uploadError', 'startFence']) {
@@ -766,6 +810,7 @@ function buildBootstrapScript(panQualityOracleSource) {
       const gpuTex = p.gpuTextureBytes || 0
       const gpuFb = p.gpuFeedbackBytes || 0
       const gpuGeom = Math.max(0, gpuTotal - gpuTex - gpuFb)
+      evalState.tileTrace?.geometry(gpuGeom)
       const frameRow = {
         at: now,
         label: evalState.phase,
@@ -1129,6 +1174,10 @@ function summarizeNetworkWindow(networkEvents, labelFilter, releaseAt, settledAt
   const tCompleted = t200 + t404
   const i200 = imagery.filter(x => x.status === 200).length
   const iAborted = imagery.filter(x => x.aborted).length
+  const batchRows = imagery.filter(x => Number.isFinite(x.batch))
+  // Use one server clock for all overlapping batches. Browser queue time
+  // cannot be added to server offsets without skewing peak concurrency.
+  const streamed = batchRows.filter(x => Number.isFinite(x.origin) && x.origin > 0 && x.upstreamEnd > x.upstreamStart)
   const levels = {}
   for (const request of imagery) if (request.status === 200) {
     levels[request.level] = (levels[request.level] || 0) + 1
@@ -1137,6 +1186,13 @@ function summarizeNetworkWindow(networkEvents, labelFilter, releaseAt, settledAt
     windows: {
       terrain: requestWindow(terrain, releaseAt, settledAt),
       imagery: requestWindow(imagery, releaseAt, settledAt),
+      batch: batchRows.length ? {
+        requests: new Set(batchRows.map(x => x.batch)).size,
+        tiles: batchRows.length, aborted: batchRows.filter(x => x.aborted).length,
+        errors: batchRows.filter(x => !x.aborted && x.status !== 200).length,
+        bytes: batchRows.reduce((sum, x) => sum + x.bytes, 0),
+        upstream: transferWindow(streamed.map(x => [x.origin, x.origin + x.upstreamStart, x.origin + x.upstreamEnd]), 0, Infinity)
+      } : null,
       imageryTransfers: Number.isFinite(settledAt)
         ? transferWindow(transfers, Math.min(...imagery.map(x => x.startAt)), settledAt) : null
     },

@@ -373,6 +373,8 @@ def main():
                         help='Imagery max tail latency ms for --network-profile custom')
     parser.add_argument('--live-18766', action='store_true',
                         help='Explicit opt-in: bounded live validation against http://127.0.0.1:18766')
+    parser.add_argument('--local-gateway', action='store_true',
+                        help='Run the workstation proxy against the same frozen offline upstream')
     parser.add_argument('--no-screenshots', action='store_true',
                         help='Disable diagnostic PNG screenshot capture')
     parser.add_argument('--no-prefix-closed', action='store_true',
@@ -382,6 +384,8 @@ def main():
     parser.add_argument('--output-dir', type=Path, default=None,
                         help='Optional output directory inside viewer_verify_output/')
     args = parser.parse_args()
+    if args.local_gateway and args.live_18766:
+        parser.error('--local-gateway is for offline replays only')
 
     if not args.browser:
         parser.error('Set --browser or WEB_SDK_BROWSER_BIN to Chromium executable')
@@ -656,12 +660,14 @@ def main():
     class FixtureServer(http.server.ThreadingHTTPServer):
         daemon_threads = True
         allow_reuse_address = True
+        request_queue_size = 128
 
     report = {
         'schema': 'terra.ux-streaming-benchmark.v1',
         'mode': 'offline',
         'networkProfile': args.network_profile,
         'networkConfig': net_cfg,
+        'localGateway': args.local_gateway,
         'fixtureId': fixture_id,
         'fixtureTerrain200Records': count_200,
         'prefixClosed': not args.no_prefix_closed,
@@ -730,15 +736,34 @@ def main():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
+        gateway = None
         try:
+            port = server.server_port
+            if args.local_gateway:
+                gw_log = out_dir / 'gateway.log'
+                gw_fp = stack.enter_context(gw_log.open('w'))
+                gateway = subprocess.Popen(
+                    ['node', 'scripts/serve_workstation_web.js'], cwd=ROOT,
+                    env={**os.environ, 'SITE_ROOT': str(site), 'TERRA_LOCAL_FIXTURE_PORT': str(port)},
+                    stdout=gw_fp, stderr=subprocess.STDOUT)
+                for _ in range(100):
+                    match = re.search(r'ready host=127\.0\.0\.1 port=(\d+)', gw_log.read_text())
+                    if match:
+                        port = int(match[1])
+                        break
+                    if gateway.poll() is not None:
+                        raise RuntimeError('Offline gateway exited at startup')
+                    time.sleep(0.05)
+                else:
+                    raise RuntimeError('Offline gateway startup timeout')
             for execution in executions:
                 suffix = '&execution=direct' if execution == 'direct' else ''
                 for scenario in scenarios:
                     case_key = f'{scenario}-{execution}'
                     reset_proxy_stats()
                     print(f'Running [offline:{args.network_profile}] {case_key} ...', flush=True)
-                    landing = f'http://127.0.0.1:{server.server_port}/downloads/'
-                    target = f'http://127.0.0.1:{server.server_port}/demo/globe/?imagery=tianditu-img-c&profile=desktop{suffix}'
+                    landing = f'http://127.0.0.1:{port}/downloads/'
+                    target = f'http://127.0.0.1:{port}/demo/globe/?imagery=tianditu-img-c&profile=desktop{suffix}'
                     rec = run_case(
                         out_dir, case_key, scenario, landing, target,
                         args.browser, headed, args.network_profile,
@@ -756,6 +781,11 @@ def main():
             report['harnessPassed'] = all(c.get('harnessPassed') for c in report['cases'].values())
             report['gatesPassed'] = report['harnessPassed'] and all(c.get('gatesPassed') for c in report['cases'].values())
         finally:
+            if gateway is not None:
+                stop_proc(gateway)
+                report['gatewayExit'] = gateway.returncode
+                if gateway.returncode != 0:
+                    report['harnessPassed'] = report['gatesPassed'] = False
             server.shutdown()
             thread.join(timeout=10)
             server.server_close()

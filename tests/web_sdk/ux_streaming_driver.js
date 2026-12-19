@@ -204,7 +204,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
         // Extract aggregate timings after the gesture. Do not export tile
         // URLs, provider parameters or headers to the test process.
         imageryTransfers: performance.getEntriesByType('resource')
-          .filter(r => r.name.includes('/terra/v1/imagery/') && r.transferSize > 0 &&
+          .filter(r => r.name.includes('/terra/v1/imagery/') && !r.name.endsWith('/batch') && r.transferSize > 0 &&
             r.requestStart > 0 && r.responseEnd > r.requestStart &&
             (r.responseStatus === undefined || r.responseStatus === 200))
           .map(r => [r.startTime, r.requestStart, r.responseEnd]),
@@ -238,7 +238,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
   let scriptIdentifier = null
   try {
     const oracleSrc = fs.readFileSync(path.join(__dirname, 'pan_quality_oracle.js'), 'utf8')
-    const bootstrapSrc = buildBootstrapScript(oracleSrc)
+    const bootstrapSrc = buildBootstrapScript(oracleSrc, process.env.TERRA_UX_TRACE_TILES === '1')
 
     await call('Page.enable', {})
     const added = await call('Page.addScriptToEvaluateOnNewDocument', { source: bootstrapSrc })
@@ -825,6 +825,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
     // Global WebGL safety gate enforced across EVERY scenario.
     report.oracleStats = await safeEval('window.__terraUxEval ? window.__terraUxEval.oracleStats : null')
     report.slowUploads = await safeEval('window.__terraUxEval?.slowUploads || []')
+    if (process.env.TERRA_UX_TRACE_TILES === '1') report.tiles = await safeEval('window.__terraUxEval.tileTrace.finish()')
     report.gates.push(
       gate(
         'webgl.zeroOracleWhileValidating',
@@ -838,6 +839,13 @@ module.exports = async ({ evaluate, call, deadline }) => {
   } catch (error) {
     report.error = String(error && error.stack ? error.stack : error)
     report.harnessPassed = false
+    try {
+      report.failureState = await getState()
+      report.requestErrors = await safeEval(`(window.__terraUxEval?.network || [])
+        .filter(row => !row.aborted && (row.errorName || !row.status || row.status >= 500))
+        .slice(-16).map(({label,kind,level,status,errorName,durationMs}) =>
+          ({label,kind,level,status,errorName,durationMs}))`)
+    } catch (_) {}
   } finally {
     if (scriptIdentifier) {
       try { await call('Page.removeScriptToEvaluateOnNewDocument', { identifier: scriptIdentifier }) } catch (_) {}
