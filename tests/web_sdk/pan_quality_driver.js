@@ -75,8 +75,23 @@ module.exports=async ({evaluate,call,deadline})=>{
       projectionFallbacks:d.resources.projectionFallbacks,obsoleteStages:d.resources.obsoleteProjectionStages}
   })()`)
   function verifyTrace(label,t){
-    const moves=t.events.filter(e=>e.type==='pointermove'),up=t.events.find(e=>e.type==='pointerup')
-    assert(moves.length && moves.every(e=>e.trusted)&&up?.trusted,label+' did not use trusted DOM input')
+    const samples=t.events.filter(e=>e.type==='pointermove'||e.type==='pointerrawupdate')
+    const up=t.events.find(e=>e.type==='pointerup')
+    assert(samples.some(e=>e.type==='pointermove')&&samples.every(e=>e.trusted)&&up?.trusted,label+' did not use trusted DOM input')
+    // The SDK may have already submitted the pose before pointermove.
+    // Check the first dispatch of every physical sample, including raw
+    // samples coalesced into one pointermove and unmatched fallback moves.
+    const moves=[]
+    let raw
+    for(const e of samples){
+      if(e.type==='pointerrawupdate')raw=e
+      else{
+        const duplicate=raw&&raw.pointerId===e.pointerId&&raw.x===e.x&&raw.y===e.y
+        raw=null
+        if(duplicate)continue
+      }
+      moves.push(e)
+    }
     const changed=t.frames.filter(f=>f.longitude!==t.initial.longitudeDegrees||f.latitude!==t.initial.latitudeDegrees)
     assert(changed.length>0,label+' did not move the camera')
     assert(t.frames.length>1&&t.frames.every(f=>!f.rootOnly&&f.detail>0),label+' submitted the roots without local detail')
@@ -152,11 +167,11 @@ module.exports=async ({evaluate,call,deadline})=>{
         }
         return success
       }
-      for(const type of ['pointerdown','pointermove','pointerup']){
+      for(const type of ['pointerdown','pointerrawupdate','pointermove','pointerup']){
         document.querySelector('canvas').addEventListener(type,e=>{
-          if(probe.trace&&(type!=='pointermove'||e.buttons)){
+          if(probe.trace&&(type==='pointerup'||e.buttons)){
             const target=v.camera.getView().target
-            probe.trace.events.push({at:performance.now(),timestamp:e.timeStamp,type,trusted:e.isTrusted,x:e.clientX,y:e.clientY,
+            probe.trace.events.push({at:performance.now(),timestamp:e.timeStamp,type,trusted:e.isTrusted,pointerId:e.pointerId,x:e.clientX,y:e.clientY,
               longitude:target.longitudeDegrees,latitude:target.latitudeDegrees,nextDrawableFrame:probe.frameNumber+1})
           }
         },{capture:true,passive:true})

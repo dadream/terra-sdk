@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 'use strict'
 
 const fs = require('fs')
@@ -12,7 +13,8 @@ const port = fixture ? 0 : Number(process.env.PORT || 18766)
 const siteRoot = path.resolve(process.env.SITE_ROOT || 'viewer_verify_output/workstation_web/site')
 const upstreamOrigin = fixture ? 'http://127.0.0.1:' + fixture : 'http://49.233.185.96'
 const upstreamRequests = new Set()
-const gateway = imageryGateway(upstreamOrigin, upstreamRequests, Number(process.env.TERRA_IMAGERY_CONCURRENCY || 32))
+const concurrency = Number(process.env.TERRA_IMAGERY_CONCURRENCY || 32)
+const gateway = imageryGateway(upstreamOrigin, upstreamRequests, concurrency)
 const types = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -125,4 +127,4 @@ function stop() {
 process.on('SIGINT', stop)
 process.on('SIGTERM', stop)
 server.listen(port, host, () => console.log('[terra-sdk-web-local] ready host=' + host +
-  ' port=' + server.address().port + ' upstream=' + upstreamOrigin + ' site=' + siteRoot))
+  ' port=' + server.address().port + ' upstream=' + upstreamOrigin + ' imageryConcurrency=' + concurrency + ' site=' + siteRoot))

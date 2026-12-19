@@ -747,9 +747,10 @@ def main():
                     env={**os.environ, 'SITE_ROOT': str(site), 'TERRA_LOCAL_FIXTURE_PORT': str(port)},
                     stdout=gw_fp, stderr=subprocess.STDOUT)
                 for _ in range(100):
-                    match = re.search(r'ready host=127\.0\.0\.1 port=(\d+)', gw_log.read_text())
+                    match = re.search(r'ready host=127\.0\.0\.1 port=(\d+) upstream=\S+ imageryConcurrency=(\d+)', gw_log.read_text())
                     if match:
                         port = int(match[1])
+                        report['gatewayConcurrency'] = int(match[2])
                         break
                     if gateway.poll() is not None:
                         raise RuntimeError('Offline gateway exited at startup')
