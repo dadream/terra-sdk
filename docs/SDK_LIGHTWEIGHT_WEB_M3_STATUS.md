@@ -1,5 +1,7 @@
 # 桌面 Web 产品化验收记录
 
+后续工作见[12 月 19 日至 20 日的产品化复验](SDK_LIGHTWEIGHT_WEB_M3_20261219.md)，包括泰安旋转回退、WebGL 像素校验、到站停滞和实际工作站的交互数据。以下保留 12 月 18 日的基线。
+
 2026-12-18 · 分支 `feature/lightweight-sdk` · 基线 `milestone-m2-green`（`8ad0e48`） · 代码 `c98f43f`
 
 本轮按[产品化计划 M3、M4](SDK_LIGHTWEIGHT_PRODUCTIZATION_PLAN.md)推进桌面浏览器。当前不签发 `milestone-m3-green` 或 `web-product-v1-ready`。功能回归通过、一次飞行按时收敛，都不能代替整组交互验收。
