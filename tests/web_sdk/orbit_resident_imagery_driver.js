@@ -49,6 +49,31 @@ module.exports=async({evaluate,call,deadline})=>{
    const pool=()=>({texture:p.gpuTextureBytes,gpu:p.gpuBytes,geometry:p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes,
      limits:[p.maximumTextureBytes,p.maximumGpuBytes,p.maximumGeometryBytes],rootBridges:p.surfaceMetrics.rootBridges})
    const push=(k,row)=>a[k].push({label:a.label,at:performance.now(),...row})
+   const ip=s.imageryPool,mark=ip.markSettled,evict=ip.evictForBytes,desired=ip.markDesired
+   a.residency=[]
+   ip.markSettled=function(keys){
+     push('residency',{op:'settled',version:ip.desiredVersion,size:keys.size,phase:n.phase})
+     return mark.call(ip,keys)
+   }
+   ip.markDesired=function(keys,...args){
+     const version=desired.call(ip,keys,...args)
+     push('residency',{op:'desired',version,size:keys.size,phase:n.phase})
+     return version
+   }
+   ip.evictForBytes=function(bytes,options){
+     const retired=evict.call(ip,bytes,options)
+     if(a.lastTarget&&retired.length){
+       const lost=retired.filter(tile=>a.lastTarget.has(tile.key)).length
+       if(lost){
+         const epoch=ip.desiredVersion,old=a.residency.at(-1)
+         const mode=options?.allowCurrentFrame?'current':options?.allowPreviousView?'previous':'normal'
+         if(old?.op==='evict'&&old.version===epoch&&old.mode===mode&&old.label===a.label)old.lost+=lost
+         else push('residency',{op:'evict',version:epoch,mode,lost,phase:n.phase,previous:ip.settledVersion,
+           desired:options?.excludeKeys?.size,measured:s.settledImagery?.settled?.coherence?.measured})
+       }
+     }
+     return retired
+   }
    // Independent domain lookup over actual resident entries, including
    // composite textures whose geographic domain differs from sample level.
    const missedRoots=spec=>{
@@ -162,7 +187,7 @@ module.exports=async({evaluate,call,deadline})=>{
    assert(Math.abs(row.after.view.rangeMeters-range)<.01&&Math.abs(row.after.view.tiltDegrees-45)<.00001,'Yaw changed range or tilt')
    save();console.log(label,row.after.view.headingDegrees,row.after.texture/1048576,'poolTextures',row.after.poolTextures)
   }
-  report.trace=await evaluate(`(({frames,stages,events,witnesses,errors,ready})=>({frames,stages,events,witnesses,errors,ready}))(window.__orbitResidentAudit)`)
+  report.trace=await evaluate(`(({frames,stages,events,witnesses,errors,ready,residency})=>({frames,stages,events,witnesses,errors,ready,residency}))(window.__orbitResidentAudit)`)
   const t=report.trace
   assert(t.events.length&&t.events.every(e=>e.trusted)&&!t.errors.length)
   assert(t.frames.every(f=>f.draws>0&&f.source&&f.pool.texture<=f.pool.limits[0]&&f.pool.gpu<=f.pool.limits[1]&&f.pool.geometry<=f.pool.limits[2]))
@@ -181,6 +206,8 @@ module.exports=async({evaluate,call,deadline})=>{
    const events=t.events.filter(e=>e.label===row.label)
    row.recoveryMs=row.after.at-events.at(-1).at
    if(row.warm){
+     assert(row.reuse&&row.reuse.retained===row.reuse.previous,
+       'Reverse orbit lost the previous view before input: '+row.label+' '+JSON.stringify(row.reuse))
      const level=row.after.scene.imagery.coherence.uniformLevel
      assert(Number.isInteger(level)&&ws.every(w=>Object.entries(w.witness.all.imagery).reduce((sum,[z,count])=>
        sum+(Number(z)<level?count:0),0)<=w.witness.all.covered*.0001),

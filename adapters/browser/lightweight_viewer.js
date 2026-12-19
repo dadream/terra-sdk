@@ -11,6 +11,7 @@ const {instantiate} = require('../wasm/lightweight/terra_abi')
 const {viewerRenderHAL} = require('../webgl/viewer_render_hal')
 const {createBrowserTaskRunner} = require('./task_runner')
 const {createBrowserTransport} = require('./transport')
+const {enableImageryStream} = require('./imagery_stream')
 const {createBrowserImageDecoder, browserDecodeConcurrency} = require('./image_decode')
 const {browserRequest} = require('./browser_request')
 const {bindInteraction} = require('./interaction')
@@ -30,6 +31,8 @@ async function createRuntime(options) {
   const profile = view.matchMedia && view.matchMedia('(pointer: coarse)').matches ? 'mobile' : 'desktop'
   const effectiveProfile = options.profile || profile
   const desktop = effectiveProfile === 'desktop'
+  const imageTransport = createBrowserTransport(imagePlatform, {cacheMode})
+  if (desktop) enableImageryStream(imageTransport, imagePlatform, view.location?.origin, options)
   const maximumConcurrentDecodes = browserDecodeConcurrency(effectiveProfile)
   const worker = options.workerUrl && (options.workerFactory || view.Worker)
   let rawManifest = options.manifest || options.dataset || null
@@ -38,7 +41,7 @@ async function createRuntime(options) {
     reportError: typeof view.reportError === 'function' ? error => view.reportError(error) : undefined,
     transport: options.request ? viewerRequestTransport(request) :
       desktop ? createBrowserTransport(view, {shareDeadlines: true, cacheMode}) : http,
-    imageTransport: createBrowserTransport(imagePlatform, {cacheMode}),
+    imageTransport,
     manifest: async url => { rawManifest = await viewerManifest(request, url); return rawManifest },
     createTasks: () => createBrowserTaskRunner(canvas, {frameWorkBudgetMs:desktop ? (worker ? 8 : 12) : undefined,
       idleWorkBudgetMs: desktop && worker ? 5 : undefined}),

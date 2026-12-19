@@ -294,8 +294,102 @@ async function protectedResidentLruPartition() {
   assert.strictEqual(p.stats().evicted, evictedBeforeRelease, 'destroy inflated LRU eviction count')
 }
 
+async function streamedInputs() {
+  const test = setup({maximumInputBytes: 4 * 1048576, maximumConcurrentRequests: 1})
+  const {pipeline: p, source, transport} = test
+  const specs = ['a', 'b'].map(key => ({key, source, url:'/' + key, maxBytes:16}))
+  let emit, task, aborts = 0
+  transport.fetchBatch = (urls, limit, handler) => {
+    assert.deepStrictEqual(urls, ['/a', '/b'])
+    assert.strictEqual(limit, 16)
+    emit = handler
+    task = deferred()
+    return {promise:task.promise, abort() { ++aborts }, supportsPhysicalAbort:true}
+  }
+  const arrived = []
+  const start = () => p.requestImageBatch(source, specs, (i, status) => arrived.push([i, status]))
+  const h = start()
+  const streams = p.sources.get(source).streams
+  assert.strictEqual(streams.pending, 2)
+  await test.time.drain()
+  assert.strictEqual(p.stats().physicalInFlight, 1)
+  assert.strictEqual(start(), null)
+  emit(1, 200, Uint8Array.of(4, 5))
+  assert.strictEqual(p.stats().residentBytes, 2)
+  const b = await p.request(specs[1]).promise
+  assert.deepStrictEqual([...b.data], [4, 5])
+  assert.strictEqual(p.stats().cacheHits, 0)
+  b.release()
+  const second = await p.request(specs[1]).promise
+  assert.strictEqual(p.stats().cacheHits, 1)
+  second.release({cache:false})
+  emit(0, 404, new Uint8Array())
+  resolve(task, 0, 204)
+  const receipt = await h.promise
+  receipt.release({cache:false})
+  await h.done
+  assert.deepStrictEqual(arrived, [[1, 200], [0, 404]])
+  assert.deepStrictEqual(streams, {active:0, pending:0, received:1, errors:1, cancelled:0, bytes:2})
+  assert.strictEqual(p.stats().entries, 0)
+  assert.strictEqual(transport.calls.length, 0)
+  const next = start()
+  await test.time.drain()
+  const cancelled = assert.rejects(next.promise, {name:'AbortError'})
+  p.releaseSource(source)
+  await cancelled
+  assert.strictEqual(aborts, 1)
+  assert.strictEqual(p.stats().physicalInFlight, 1)
+  emit(0, 200, Uint8Array.of(6))
+  assert.strictEqual(arrived.length, 2)
+  task.reject(Error('closed'))
+  await next.done
+  assert.deepStrictEqual(streams, {active:0, pending:0, received:1, errors:1, cancelled:2, bytes:2})
+  assert.strictEqual(p.stats().physicalInFlight, 0)
+  await clean(test)
+  const small = setup()
+  assert.strictEqual(small.pipeline.requestImageBatch(small.source, specs, () => {}), null)
+  await clean(small)
+}
+
+async function deferredBatchUnderPressure() {
+  const test = setup({maximumInputBytes: 2 * 1048576, maximumConcurrentRequests: 2})
+  const {pipeline: p, source, transport, time} = test
+  const spec = {source, key:'tile', url:'/tile', maxBytes:524288}
+  const active = request(p, source, 'mesh', {maxBytes:524288})
+  await time.drain()
+  let launched = 0
+  transport.fetchBatch = (urls, limit, emit) => {
+    ++launched
+    emit(0, 200, Uint8Array.of(17))
+    return {promise:Promise.resolve({status:204, data:new Uint8Array()}), abort() {}, supportsPhysicalAbort:true}
+  }
+  const launch = () => p.requestImageBatch(source, [spec], () => {})
+  const discarded = launch()
+  const cancelled = assert.rejects(discarded.promise, {name:'AbortError'})
+  discarded.cancel()
+  await cancelled
+  const batch = launch()
+  await time.drain()
+  assert.equal(launched, 0)
+  assert.equal(p.stats().queued, 1)
+  resolve(transport.calls[0])
+  await time.drain()
+  active.result.value.release()
+  const lease = await batch.promise
+  lease.release({cache:false})
+  assert.equal(launched, 1)
+  const reply = await p.request(spec).promise
+  assert.equal(reply.data[0], 17)
+  reply.release()
+  assert.equal(transport.calls.length, 1)
+  assert(p.stats().peakInputBytes <= p.maximumInputBytes)
+  await clean(test)
+}
+
 async function main() {
   queueContract()
+  await streamedInputs()
+  await deferredBatchUnderPressure()
   await priorityAndLateReuse(); await renewalAndSourceFence(); await byteAdmissionAndBounds()
   await protectedResidentLruPartition()
   await exceptionsAndDestroy(); await actualAdapters()

@@ -158,14 +158,22 @@ const source = {id: 'test-source'}
 // Hold the terrain checkpoint while the current cut already has all imagery.
 // Also simulate pointer-up during a yielding demand scan: the obsolete
 // unmeasured target must never enter the request queue.
-async function checkpoint(releaseDuringScan) {
+async function checkpoint(releaseDuringScan, pressure = false) {
   const root = {level: 0, row: 0, column: 0}
   const cell = {level: 12, row: 0, column: 0}
   const pool = new ImageryResidencyPool({sourceToken: source, imageryVersion: 1, epoch: 1,
-    maximumTextureBytes: 8 * tileBytes, tileSize: 256, mipmaps: false})
+    maximumTextureBytes: (pressure ? 4 : 8) * tileBytes, tileSize: 256, mipmaps: false})
   pool.admitTile({...root, handle: {id: 'root'}, pinnedByRoot: true})
   pool.admitTile({...root, level: 2, handle: {id: 'preview'}})
   const sharp = pool.admitTile({...cell, handle: {id: 'sharp'}}).slot
+  let prior
+  if (pressure) {
+    prior = pool.admitTile({...cell, column: 1, handle: {id: 'reverse'}}).slot
+    const keys = new Set([sharp.key, prior.key])
+    pool.markDesired(keys)
+    pool.markSettled(keys)
+    pool.advanceFrame()
+  }
   const resolver = new TileBindingResolver({pool})
   const draws = [{visible: true, quadrantCells: Array(4).fill(cell)}]
   const cut = {draws}
@@ -176,11 +184,13 @@ async function checkpoint(releaseDuringScan) {
   assert.equal(draws[0].bindings[0].texture.id, 'preview')
   let measurements = 0, waits = 0, releases = 0
   const scene = {
-    images: source, preferVisible: true, interactionActive: releaseDuringScan, previewVersion: 7,
+    images: source, preferVisible: true, interactionActive: releaseDuringScan && !pressure, previewVersion: 7,
+    imageTransport: {}, manifest: {}, _nw: new Set(), _prb: 0,
     navigation: {version: 7, phase: 'refining', view: {threshold: .001}},
     selectionProjection: {}, targetPixelError: 1.25, maximumTiles: 8, mipmaps: false,
     adapter: {source: {tile_size: 256, maximum_level: 17}, rootTiles: () => [root]},
     pipeline: {displayedCut: plan, gpuBytes: 0, gpuTextureBytes: 0, gpuFeedbackBytes: 0,
+      poolTextureCapacity: () => ({availableBytes: 0}), maximumConcurrentRequests: 2,
       maximumSurfaceGpuBytes: 8 * tileBytes, renderHAL: {measureImagery() {
         ++measurements
         return {release() {++releases}}
@@ -190,12 +200,27 @@ async function checkpoint(releaseDuringScan) {
     _sync() {}, _subO() {}, _wFr() {}, scheduleFrame() {},
     *_demands(p, projection, feedback) {
       this.interactionActive = false
+      if (pressure && this.navigation.phase === 'refining') {
+        assert(feedback, 'Exercise a measured but nonfinal cut')
+        return {demands: [0, 2, 3].map(column => ({cell: {...cell, column}, rootError: 2 ** 12}))}
+      }
       const requested = feedback || !releaseDuringScan ? cell : {...cell, column: 1}
       return {demands: [{cell: requested, rootError: 2 ** 12}]}
     },
-    _admit() {assert.fail('Requested an obsolete target after pointer-up')},
+    async _admit(pool, tile, priority, work, options) {
+      assert(pressure && options.noEvict, 'Unexpected eviction for a temporary demand')
+      return {admitted:false, reason:'capacity'}
+    },
     _waitNav() {
       ++waits
+      assert.equal(waits, 1)
+      if (pressure) {
+        assert.equal(pool.getResident(12, 0, 1, false), prior, 'A provisional plan borrowed the reverse view')
+        assert.equal(pool.settledVersion, prior.lastSettled)
+        this.navigation.phase = 'settled'
+        return
+      }
+      assert.equal(pool.settledVersion, undefined, 'A provisional checkpoint displaced the settled view')
       assert.equal(spec.coherentCap, undefined)
       assert.equal(draws[0].bindings[0].texture, sharp.handle)
       this.navigation.phase = 'settled'
@@ -207,6 +232,7 @@ async function checkpoint(releaseDuringScan) {
     assert.equal(measurements, Number(releaseDuringScan))
     assert.equal(releases, measurements)
     assert(spec.coherentTarget)
+    assert.equal(pool.settledVersion, pool.desiredVersion)
   } finally {
     resolver.destroy()
     pool.destroy()
@@ -253,6 +279,6 @@ async function warmAfterFinalFrame() {
   pool.destroy()
 }
 
-Promise.all([checkpoint(false), checkpoint(true), warmAfterFinalFrame()]).then(() =>
+Promise.all([checkpoint(false), checkpoint(true), checkpoint(true, true), warmAfterFinalFrame()]).then(() =>
   console.log('Progressive imagery, held checkpoints, gesture release, coherent settle and tight-budget LRU passed')
 ).catch(error => {console.error(error); process.exitCode = 1})

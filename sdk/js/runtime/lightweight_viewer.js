@@ -229,6 +229,10 @@ class LightweightViewerRuntime extends ViewCamera {
   scheduleInteractionRefresh(_wheel = false, preview = false) {
     if (this.cameraPreviewChanged === false) return
     const now = this.frameClock.now(), fc = this.frameClock
+    if (desktopFlight && this.scene.imageTransport?.fetchBatch) {
+      fc.cancelWork('zoom-preview')
+      if (_wheel) fc.enqueueWork('zoom-preview', () => this.scene.previewZoom(), 65)
+    }
     if (preview && !this.interactionActive && !this.scene.flightActive && typeof this.tasks.cameraPreviewDeadline === 'function') {
       const enqueue = (at, pAt = at + DRAG_STREAM_MS) => {
         this.previewSelectionAt = pAt
@@ -570,10 +574,12 @@ class LightweightViewerRuntime extends ViewCamera {
   diagnosticsSnapshot() {
     const scene = this.scene, target = scene.settledImagery
     const pool = scene.imageryPool?.stats()
+    const streams = scene.pipeline.sources?.get(scene.images)?.streams
     const plan = target?.version === scene.navigation.version && target.images === scene.images ? target.settled : null
     return {frameCoordinator: this.frameClock.snapshot(true), tasks: this.tasks.stats(),
       navigation: {...scene.navigation.metrics},
       imagery: {resident: pool?.residentCount || 0, loading: pool?.inFlightCount || 0, evictions: pool?.evictions || 0,
+        ...(streams ? {streams:{...streams}} : {}),
         cacheHits: plan?.residentAtPlan || 0, targetTiles: plan?.targetTiles.length || 0},
       resources: scene.pipeline.stats(), renderer: this.hal.stats()}
   }

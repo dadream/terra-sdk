@@ -127,17 +127,68 @@ class FramePipeline {
     if (this.destroyed || !owner) return false
     const previous = owner.entries.get(key)
     if (previous && previous.consumers.size) return false
+    return this.storeIdle(owner, key, key, {data, byteLength: data.byteLength}, previous)
+  }
+  storeIdle(owner, key, signature, response, previous) {
     // A failed replacement leaves the earlier measurement available.
     if (!previous && this.entries.size >= this.maximumEntries) return false
-    if (this.inputBytes() - (previous ? previous.response.byteLength : 0) + data.byteLength > this.inputCapacity()) return false
+    if (this.inputBytes() - (previous ? previous.response.byteLength : 0) + response.byteLength > this.inputCapacity()) return false
     if (previous) this.forget(previous)
-    const entry = {owner, key, signature: key, state: 'ready', queueIndex: -1, consumers: new Set(),
-      response: {data, byteLength: data.byteLength}, done: Promise.resolve(), finish() {}, cacheable: true}
-    owner.entries.set(key, entry); this.entries.add(entry); this.residentBytes += data.byteLength
-    this.recentPrepared = entry
+    const entry = {owner, key, signature, state: 'ready', queueIndex: -1, consumers: new Set(),
+      response, done: Promise.resolve(), finish() {}, cacheable: true, fresh: key !== signature}
+    owner.entries.set(key, entry); this.entries.add(entry); this.residentBytes += response.byteLength
+    if (!entry.fresh) this.recentPrepared = entry
     this.metrics.peakEntries = Math.max(this.metrics.peakEntries, this.entries.size)
     this.addLru(entry); this.observeBytes()
     return true
+  }
+  // One physical stream fills the existing encoded-input LRU. Its scratch
+  // reservation covers a response chunk, one tile and its request table.
+  // Delivery still goes through the regular image admission and decode path.
+  requestImageBatch(source, requests, ready) {
+    const owner = this.sources.get(source)
+    if (!owner?.active || !requests.length || requests.length > 512) return null
+    const maxBytes = requests[0].maxBytes
+    const workspaceBytes = 1048576 + 65536 + maxBytes
+    if (!this.canStartInput(owner, true) || !this.canReserveInputWorkspace(workspaceBytes) ||
+        this.entries.size >= this.maximumEntries || this.destroyed) return null
+    const key = Symbol()
+    let admission
+    try {
+      admission = this.requestInput({owner, key, signature:key, workspaceBytes, batch:true, priority:0, options:{maxBytes}})
+    } catch (error) {
+      if (error.code === 'input_capacity') return null
+      throw error
+    }
+    const {entry, handle} = admission
+    const counts = owner.streams || (owner.streams = {active:0, pending:0, received:0, errors:0, cancelled:0, bytes:0})
+    let pending = requests.length
+    ++counts.active
+    counts.pending += pending
+    handle.done.then(() => {
+      --counts.active
+      counts.pending -= pending
+      if (entry.abandoned || entry.startedAt === undefined && entry.state === 'released') counts.cancelled += pending
+      else counts.errors += pending
+    })
+    // The normal cooperative input queue waits for transient decode/mesh
+    // workspaces instead of switching a whole cut back to serial GETs.
+    entry.launch = () => owner.transport.fetchBatch(requests.map(r => r.url), maxBytes, (i, status, data) => {
+      if (!owner.active || entry.abandoned || entry.state !== 'physical') return
+      const spec = requests[i]
+      --pending
+      --counts.pending
+      if (status === 200) { ++counts.received; counts.bytes += data.byteLength }
+      else ++counts.errors
+      if (status === 200 && !owner.entries.has(spec.key)) {
+        const response = normalizeResponse(status, data, {}, maxBytes)
+        Object.freeze(response.headers)
+        Object.freeze(response)
+        this.storeIdle(owner, spec.key, this.prepareInput(spec).signature, response)
+      }
+      ready(i, status)
+    })
+    return handle
   }
   borrowPreparedBytes(source, key) {
     const owner = this.sources.get(source)
@@ -154,7 +205,7 @@ class FramePipeline {
         if (this.lruHead) this.forget(this.evictionCandidate())
         else throw capacityError('Input entry count is full')
       }
-      entry = {owner, key, url, options, signature, workspaceBytes, serial: this.nextSerial(), priority,
+      entry = {owner, key, url, options, signature, workspaceBytes, batch:prepared.batch, serial: this.nextSerial(), priority,
         state: 'queued', queueIndex: -1, consumers: new Set(), task: null, response: null, cacheable: false,
         abandoned: false, abortAttempted: false, lru: false, previous: null, next: null}
       entry.done = new Promise(resolve => { entry.finish = resolve })
@@ -166,7 +217,9 @@ class FramePipeline {
     entry.consumers.add(consumer); ++this.logicalDemand
     if (internal) ++this.internalInputDemand
     if (entry.state === 'ready') {
-      ++this.metrics.cacheHits; this.removeLru(entry); this.deliver(entry, consumer)
+      if (entry.fresh) entry.fresh = false
+      else ++this.metrics.cacheHits
+      this.removeLru(entry); this.deliver(entry, consumer)
     } else {
       this.reprioritize(entry); this.wake()
     }
@@ -299,7 +352,7 @@ class FramePipeline {
       if ((!needsRequest || this.canStartInput(image.owner, true)) && (!needsEntry || this.lruHead))
         candidates.push({kind: 'image', entry: image, bytes: image.maximumQuote.workBytes + (needsRequest ? image.prepared.workspaceBytes : 0), needsEntry})
     }
-    if (raw && this.canStartInput(raw.owner, false))
+    if (raw && this.canStartInput(raw.owner, raw.batch))
       candidates.push({kind: 'input', entry: raw, bytes: raw.workspaceBytes})
     candidates.sort((a, b) => b.entry.priority - a.entry.priority || a.entry.serial - b.entry.serial)
     for (const candidate of candidates)
@@ -343,7 +396,7 @@ class FramePipeline {
     this.metrics.peakPhysicalInFlight = Math.max(this.metrics.peakPhysicalInFlight, this.physicalInFlight)
     this.observeBytes()
     let task, contractError = null
-    try { task = entry.owner.transport.fetch(entry.url, {...entry.options, priority: entry.priority}) }
+    try { task = entry.launch ? entry.launch() : entry.owner.transport.fetch(entry.url, {...entry.options, priority: entry.priority}) }
     catch (error) { this.settle(entry, error); return }
     if (!task || !task.promise || typeof task.promise.then !== 'function') {
       this.settle(entry, Error('TransportHAL did not return a physical promise')); return
