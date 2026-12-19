@@ -1,4 +1,5 @@
 'use strict'
+const mouseSamples=require('./mouse_samples')
 
 // The two reported field poses. A ready overview is checked at its actual
 // sampled GPU levels; the orbit case deliberately starts before refinement
@@ -60,8 +61,8 @@ module.exports=async({evaluate,call,deadline})=>{
       const job=query(...args);job.then(x=>push('proofs',{type:'end',id,at:performance.now(),ms:performance.now()-at,terminal:!!x.terminalRegion}),
       e=>push('proofs',{type:'end',id,at:performance.now(),ms:performance.now()-at,error:String(e)}));return job}
     const canvas=document.querySelector('canvas')
-    for(const type of ['pointermove','pointerdown','pointerup'])canvas.addEventListener(type,e=>{
-      if(type!=='pointermove'||e.buttons)push('events',{type,at:performance.now(),trusted:e.isTrusted})
+    for(const type of ['pointerrawupdate','pointermove','pointerdown','pointerup'])canvas.addEventListener(type,e=>{
+      if(type==='pointerup'||e.buttons)push('events',{type,at:performance.now(),trusted:e.isTrusted,pointerId:e.pointerId,x:e.clientX,y:e.clientY})
     },{capture:true,passive:true})
     return true
    })()`)
@@ -104,7 +105,7 @@ module.exports=async({evaluate,call,deadline})=>{
        report.actions.push(a);await drag(amount)
        a.reached=await until(name,s=>close(s.view.tiltDegrees,target,.15),limit+2000)
        const trace=await evaluate('(({frames,guards,events,proofs})=>({frames,guards,events,proofs}))(window.__fieldAudit)')
-       const events=trace.events.filter(e=>e.label===name&&e.type==='pointermove'),frames=trace.frames.filter(f=>f.label===name)
+       const events=mouseSamples(trace.events.filter(e=>e.label===name)),frames=trace.frames.filter(f=>f.label===name)
        assert(events.length===12&&events.every(e=>e.trusted),'Missing real pointer input')
        const first=frames.find(f=>Math.abs(f.tilt-start)>.05)
        assert(first,'No visual change after trusted orbit gesture')

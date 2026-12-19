@@ -1,4 +1,5 @@
 'use strict'
+const mouseSamples=require('./mouse_samples')
 const assert=require('assert'),fs=require('fs'),path=require('path')
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 
@@ -81,17 +82,7 @@ module.exports=async ({evaluate,call,deadline})=>{
     // The SDK may have already submitted the pose before pointermove.
     // Check the first dispatch of every physical sample, including raw
     // samples coalesced into one pointermove and unmatched fallback moves.
-    const moves=[]
-    let raw
-    for(const e of samples){
-      if(e.type==='pointerrawupdate')raw=e
-      else{
-        const duplicate=raw&&raw.pointerId===e.pointerId&&raw.x===e.x&&raw.y===e.y
-        raw=null
-        if(duplicate)continue
-      }
-      moves.push(e)
-    }
+    const moves=mouseSamples(t.events)
     const changed=t.frames.filter(f=>f.longitude!==t.initial.longitudeDegrees||f.latitude!==t.initial.latitudeDegrees)
     assert(changed.length>0,label+' did not move the camera')
     assert(t.frames.length>1&&t.frames.every(f=>!f.rootOnly&&f.detail>0),label+' submitted the roots without local detail')

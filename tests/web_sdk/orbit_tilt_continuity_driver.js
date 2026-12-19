@@ -1,4 +1,5 @@
 'use strict'
+const mouseSamples=require('./mouse_samples')
 
 const fs=require('fs'),path=require('path'),assert=require('node:assert/strict')
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
@@ -93,8 +94,8 @@ module.exports=async({evaluate,call,deadline})=>{
      }catch(error){push('errors',{cut:c.spec.id,error:String(error)})}
      return ok
    }
-   for(const type of ['pointerdown','pointermove','pointerup'])document.querySelector('canvas').addEventListener(type,e=>{
-     if(type!=='pointermove'||e.buttons)push('events',{type,trusted:e.isTrusted})
+   for(const type of ['pointerdown','pointerrawupdate','pointermove','pointerup'])document.querySelector('canvas').addEventListener(type,e=>{
+     if(type==='pointerup'||e.buttons)push('events',{type,trusted:e.isTrusted,pointerId:e.pointerId,x:e.clientX,y:e.clientY,timestamp:e.timeStamp})
    },{capture:true,passive:true})
    return true
   })()`)
@@ -138,7 +139,7 @@ module.exports=async({evaluate,call,deadline})=>{
   // draw of the previous pose).
   const lags=[]
   for(const action of report.actions){
-   const moves=t.events.filter(e=>e.label===action.label&&e.type==='pointermove')
+   const moves=mouseSamples(t.events.filter(e=>e.label===action.label))
    assert.equal(moves.length,action.steps)
    for(let i=0;i<moves.length;++i){
     const frame=frames.find(f=>{

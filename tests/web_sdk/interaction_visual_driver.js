@@ -1,4 +1,5 @@
 'use strict'
+const mouseSamples=require('./mouse_samples')
 
 // Product negative cases for the two observed failures. The visual phase
 // uses real submitted buffers/texture identities and an untimed GPU
@@ -90,7 +91,7 @@ module.exports=async({evaluate,call,deadline})=>{
  function orbitMetrics(row,target,direction,limit=140){
   const t=report.trace, lo=row.start, hi=row.end+80
   const frames=t.frames.filter(f=>f.label===row.name&&f.at>=lo&&f.at<=hi)
-  const moves=t.events.filter(e=>e.label===row.name&&e.type==='pointermove')
+  const moves=mouseSamples(t.events.filter(e=>e.label===row.name))
   assert(moves.length&&frames.length>3,'Missing trusted orbit sample')
   const start=row.before.view.tiltDegrees
   let last=start,changes=0,maxJump=0,longestHold=0,positionAt=moves[0].at,first=null
@@ -160,8 +161,8 @@ module.exports=async({evaluate,call,deadline})=>{
    const guard=r.guardCamera.bind(r);r.guardCamera=function(c){const out=guard(c);if(!c||c===r.camera)push('guards',{at:performance.now(),view:v.camera.getView(),ground:{...r.cameraGround}});return out}
    const ctrl=v.interactionController,flush=ctrl.flush.bind(ctrl)
    ctrl.flush=function(){const input=ctrl.pending?.inputTimeMs;try{return flush()}finally{if(Number.isFinite(input))push('flushes',{input,applied:performance.now()})}}
-   for(const type of ['pointerdown','pointermove','pointerup','wheel'])document.querySelector('canvas').addEventListener(type,e=>{
-    if(type!=='pointermove'||e.buttons)push('events',{at:performance.now(),type,trusted:e.isTrusted})
+   for(const type of ['pointerdown','pointerrawupdate','pointermove','pointerup','wheel'])document.querySelector('canvas').addEventListener(type,e=>{
+    if(type==='pointerup'||type==='wheel'||e.buttons)push('events',{at:performance.now(),type,trusted:e.isTrusted,pointerId:e.pointerId,x:e.clientX,y:e.clientY})
    },{capture:true,passive:true})
    const exact=s.queryTerrain.bind(s);s.queryTerrain=(...args)=>{a.terminalQueries=(a.terminalQueries||0)+1;return exact(...args)}
    const query=s.queryGround.bind(s)

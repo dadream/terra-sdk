@@ -1,7 +1,18 @@
 'use strict'
 
 const assert = require('node:assert/strict')
+const mouseSamples = require('./mouse_samples')
 const {analyzeInputLatency, summarizeNetworkWindow, TARGET_GATES} = require('./ux_streaming_common')
+
+const move = (type, x, at, pointerId = 1) => ({type, x, y: 0, at, pointerId})
+const first = move('pointerrawupdate', 3, 7)
+const second = move('pointerrawupdate', 5, 9)
+const coalesced = move('pointermove', 5, 13)
+const fallback = move('pointermove', 7, 20)
+assert.deepEqual(mouseSamples([first, second, coalesced, fallback]), [first, second, fallback])
+assert.deepEqual(mouseSamples([coalesced, fallback]), [coalesced, fallback])
+assert.deepEqual(mouseSamples([second, move('pointerup', 5, 10), coalesced]), [second, coalesced])
+assert.equal(mouseSamples([second, move('pointermove', 5, 13, 2)]).length, 2)
 
 const label = 'zoom'
 const input = analyzeInputLatency(
