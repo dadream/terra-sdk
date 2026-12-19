@@ -178,6 +178,7 @@ if [ "${CASE_NAME}" = b2 ] && { [ "${LIGHTWEIGHT_B2_HEADED:-0}" = 1 ] || [ "${TR
 fi
 if [ "${TRACE_B2}" = 1 ]; then
   TARGET_URL+='?trace=1'
+  if [ "${LIGHTWEIGHT_B2_COLD_TRACE:-0}" = 1 ]; then TARGET_URL+='&coldTrace=1'; fi
   DRIVER_ARGS+=(--input-driver "${ROOT_DIR}/tests/web_sdk/lightweight_b2_trace_driver.js")
 fi
 SERVER_PID=

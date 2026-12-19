@@ -85,6 +85,20 @@ async function main() {
   const camera = {width: 640, height: 360, longitude: 0, latitude: 0, range: 12756000}
   const base = {threshold: .1, budget: {topologyChanges: 0}}
   try {
+    // A bounded Direct facade can be interrupted after camera setup,
+    // before the first Wasm selection. A replacement must still get roots.
+    const steps = tasks.maximumSteps
+    tasks.maximumSteps = 1
+    facade.maximumLodStepMs = 1
+    const cold = facade.exchange({...base, camera: {...camera, longitude: 10}})
+    const abandoned = observe(cold.promise)
+    await turn()
+    assert(!facade.latest && !abandoned.settled)
+    cold.cancel()
+    await drain()
+    assert.strictEqual(abandoned.error.name, 'AbortError')
+    tasks.maximumSteps = steps
+    facade.maximumLodStepMs = 0
     const first = facade.exchange({...base, camera}), cancelled = facade.exchange(base), cancellation = observe(cancelled.promise)
     assert.throws(() => facade.exchange(base), error => error.code === 'core_capacity')
     cancelled.cancel(); await flush(); assert(cancellation.error && cancellation.error.name === 'AbortError')

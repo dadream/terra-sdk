@@ -94,6 +94,24 @@ void (async()=>{
         if(debug)row.renderer=gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)
         if(tracing){
           const trace=row.rendererTrace={frameTimes:[],frames:[],phases:[],motionStart:{},slowSteps:[]}
+          if(execution==='direct' && new URL(location.href).searchParams.get('coldTrace')==='1'){
+            // Diagnostic runs only. Attribute the first few slow control
+            // calls, without logging request contents or individual tiles.
+            const core=viewer.runtime.core.core
+            trace.cold=[]
+            for(const method of ['step','setCamera','submitRecords','readRequests','stats','cameraSnapshot','beginCut','captureCut']){
+              const fn=core[method]
+              let n=0
+              core[method]=function(...args){
+                const start=performance.now(), bytes=this.memory.buffer.byteLength
+                const result=fn.apply(this,args), end=performance.now()
+                if(++n===64)delete this[method]
+                if(end-start>.4 && trace.cold.length<40)
+                  trace.cold.push({method,n,end,ms:end-start,growth:this.memory.buffer.byteLength-bytes})
+                return result
+              }
+            }
+          }
           const tasks=viewer.runtime.tasks, record=tasks.recordAtomic
           tasks.recordAtomic=function(ms,operation){
             if(ms>2 && trace.slowSteps.length<32)

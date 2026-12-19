@@ -111,7 +111,12 @@ class TerrainCoreFacade {
         if (ok&&!res&&req.advance!==false&&!this.destroyed&&!this.core.failure) this.advanceSelection(req)
       }
     }
-    if (req.camera) this.core.setCamera(req.camera)
+    if (req.camera) {
+      this.core.setCamera(req.camera)
+      // The first camera and LOD call both initialize Wasm code. Before
+      // the first snapshot there is no previous revision to invalidate.
+      if (this.maximumLodStepMs&&!this.latest&&!req.records.length&&req.advance!==false) yield
+    }
     if (req.advance!==false) {
       const n=req.advanceToSnapshot&&req.discover&&!req.capture&&!req.records.length&&!req.evictions.length?8:1
       for (let i=0;i<n;++i) {
