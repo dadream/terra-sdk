@@ -247,6 +247,68 @@ function verifyCoveredFlightTransit() {
   assert.deepStrictEqual(cancelled, [stage])
 }
 
+async function verifyArrivalLiveness() {
+  const listen = () => () => {}
+  const camera = {longitude: 116, latitude: 40, range: 12000, yaw: 0}
+  const aborted = () => Object.assign(Error('Superseded operation'), {name: 'AbortError'})
+  for (const failure of ['exchange', 'publish', 'stalled', 'persistent', 'pause', 'early-release', 'late-release']) {
+    let attempts = 0, leases = 0, captures = 0, release
+    const pipeline = {onSurfaceChange: listen, core: {onCaptureRelease(fn) { release = fn; return () => {} }},
+      fetchTerrainRecord() { throw Error('No input needed for the resident arrival') }}
+    const nav = new TerrainNavigation({pipeline, source: {}, recordUrl() {}, prioritizeInitialPrecision: true,
+      async publish() {
+        if (failure === 'persistent' || failure === 'publish' && attempts === 1) throw aborted()
+      }})
+    nav.root = {release() {}}
+    nav.exchange = async (work, request) => {
+      if (request.camera) {
+        assert(++attempts <= 2, 'Repeated a failed arrival without a bound')
+        if (attempts === 1 && failure === 'pause') nav.pause()
+        if (attempts === 1 && (failure === 'exchange' || failure === 'pause')) throw aborted()
+      }
+      if (request.capture && ++captures === 1 && failure.endsWith('-release')) {
+        // The worker can acknowledge a released capture before the pending
+        // full-capacity reply reaches navigation, or after drive goes idle.
+        if (failure === 'early-release') release()
+        return {captureLimited: true, stats: {captures: 3}}
+      }
+      const lease = () => {
+        ++leases
+        return {draws: [{}], retain: lease, release() { --leases }}
+      }
+      return {state: {valid: true, snapshotReady: true, revision: 2, feasibleThreshold: .001},
+        requests: [], requestsFinished: true, requestBatch: {converged: failure !== 'stalled' || attempts > 1},
+        capture: request.capture ? lease() : null}
+    }
+    try {
+      nav.setView(camera, .001)
+      await nav.whenIdle()
+      assert(!nav._ac && !nav._ap, failure + ' left the previous terrain input pool active')
+      if (failure === 'pause') {
+        assert.strictEqual(attempts, 1)
+        nav.resume()
+        await nav.whenIdle()
+      }
+      if (failure === 'late-release') {
+        assert.strictEqual(nav.phase, 'waiting-capture')
+        release()
+        await nav.whenIdle()
+      }
+      assert.strictEqual(attempts, failure === 'early-release' ? 1 : 2, failure)
+      assert(!nav.waitingForCapture)
+      assert.strictEqual(nav.metrics.restarts, failure.endsWith('-release') || failure === 'pause' ? 0 : 1)
+      if (failure === 'persistent') {
+        assert.strictEqual(nav.phase, 'failed')
+        assert(nav.error.retryable)
+      } else {
+        assert.strictEqual(nav.phase, 'settled', failure)
+        assert.strictEqual(nav.displayVersion, nav.version)
+      }
+    } finally { await nav.destroy() }
+    assert.strictEqual(leases, 0)
+  }
+}
+
 async function verifyCapacityLiveness() {
   const onChange = () => () => {}
   const nav = new TerrainNavigation({pipeline: {core: {onCaptureRelease: onChange}, onSurfaceChange: onChange},
@@ -368,4 +430,4 @@ async function verifyOutOfOrderStreamingAndCheckpoints() {
 }
 
 const deadline=setTimeout(()=>{throw Error('Navigation did not drain')},170000)
-verifyCapacityLiveness().then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit).then(verifyOutOfOrderStreamingAndCheckpoints).then(() => main(false)).then(() => main(true)).then(() => console.log('terrain_navigation verified')).catch(error => { console.error(error); process.exitCode = 1 }).finally(()=>clearTimeout(deadline))
+verifyArrivalLiveness().then(verifyCapacityLiveness).then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit).then(verifyOutOfOrderStreamingAndCheckpoints).then(() => main(false)).then(() => main(true)).then(() => console.log('terrain_navigation verified')).catch(error => { console.error(error); process.exitCode = 1 }).finally(()=>clearTimeout(deadline))

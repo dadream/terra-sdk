@@ -112,7 +112,7 @@ class TerrainNavigation {
       version:0,requested:false,paused:false,closed:false,lost:false,runner:null,work:null,root:null,display:null,restore:false,
       _ac:false,_ap:null,_tu:false,_ct:false,
       recentViews:[],known:new KnownTerrainRecords(),phase:'idle',error:null,releaseSerial:0,waitingForCapture:false,
-      metrics:{requests:0,exchanges:0,captures:0,checkpointsPublished:0,capacityStops:0,evictions:0}})
+      metrics:{requests:0,exchanges:0,captures:0,checkpointsPublished:0,capacityStops:0,evictions:0,restarts:0}})
     this.unsubscribeCapture=pipeline.core.onCaptureRelease(()=>{
       ++this.releaseSerial;if (this.waitingForCapture){this.waitingForCapture=false;this.invalidate()}
     })
@@ -154,8 +154,9 @@ class TerrainNavigation {
   pause() {this.paused=true;this._tu=false;if (this.work) this.work.cancel()}
   resume() {this.paused=false;this.invalidate()}
   async drive() {
+    let restarted=-1
     while (this.requested&&!this.closed&&!this.paused&&!this.lost) {
-      this.requested=this._tu=this._ct=false
+      this.requested=this._tu=this._ct=this.waitingForCapture=false
       const work=new TerrainWork(),v=this.view,ver=this.version
       this.work=work
       try {
@@ -194,8 +195,15 @@ class TerrainNavigation {
         if (this._tu) this.requested=true
         if (!this.requested&&this.phase==='refining') this.state('settled')
       } catch (err){
-        if (err.name!=='AbortError') this.state(err.retryable?'limited':'failed',err)
-        else if ((this._tu||this.phase==='refining'&&this.version!==ver)&&!this.closed&&!this.paused&&!this.lost) this.requested=true
+        if (err.name!=='AbortError'&&err.code!=='terrain_stalled') this.state(err.retryable?'limited':'failed',err)
+        else if (!this.closed&&!this.paused&&!this.lost) {
+          // A superseded pose already has a successor. An aborted dependency
+          // of the current pose (or an idle non-converged core) has no wakeup.
+          if (this.requested||this._tu||this.version!==ver) this.requested=true
+          else if (restarted!==ver) {restarted=ver;++this.metrics.restarts;this.requested=true}
+          else this.state('failed',Object.assign(Error('Terrain selection made no progress'),
+            {code:'terrain_stalled',retryable:true,cause:err}))
+        }
       }
       finally {if (this.work===work) this.work=null}
     }
@@ -284,9 +292,8 @@ class TerrainNavigation {
     const pool=typeof this.pipeline.fetchTerrainRecord==='function'?new TerrainFetchPool(this.pipeline,this.source,this.recordUrl,work):null
     if (!root&&!resOnly){this._ac=true;this._ap=pool}
     let stalled=false,capStall=false,topo=0,batches=0,lastRev=0,lastErr=null,lastCpMs=-1
-    let cur=await this.exchange(work,{...req,camera:view.camera});topo+=cur.state.topologyChanges||0
+    let cur,started
     const now=()=>this.pipeline.tasks?.nowMs?.()??0
-    const started=now()
     const sync=async()=>{
       if (root||resOnly||!this._tu) return false
       this._tu=false;this._ct=true
@@ -319,6 +326,8 @@ class TerrainNavigation {
       return lim
     }
     try {
+      cur=await this.exchange(work,{...req,camera:view.camera});topo+=cur.state.topologyChanges||0
+      started=now()
       for (;;) {
         work.check();await sync()
         if (!cur.state.valid) throw Error('Invalid numeric navigation state')
@@ -392,7 +401,7 @@ class TerrainNavigation {
           return fin.status==='projected'?'projected':true
         }
         const unch=!sub&&!pend&&s.snapshotReady&&!s.workPending&&!s.topologyChanges&&!s.inputChanges&&!s.heightsBuilt&&cur.requestBatch&&!cur.requestBatch.converged
-        if (unch&&stalled){this.state('waiting');return false}
+        if (unch&&stalled) throw Object.assign(Error('Terrain selection stalled'),{code:'terrain_stalled'})
         stalled=Boolean(unch)
         if (!sub){cur=await this.exchange(work,req);topo+=cur.state.topologyChanges||0}
       }
