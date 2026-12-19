@@ -5,11 +5,51 @@ void (async function () {
   const api = window.TerraWebSdk.lightweightSurface
   const identity = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1])
   const contexts = []
+  async function checkFirstSlice(gl, type) {
+    const hal = new window.TerraWebSdk.renderHAL.WebGLRenderHAL(gl, {nowMs: () => performance.now()})
+    const buffer = (data, target = 'vertex') => ({kind:'buffer', target, data, bytes:data.byteLength})
+    const batch = hal.uploadBatch([
+      buffer(new Float32Array([-1,-1,0, 3,-1,0, -1,3,0])),
+      buffer(new Float32Array(6).fill(.5)),
+      buffer(new Uint16Array([0,1,2]), 'index'),
+      {kind:'texture', width:2, height:2, bytes:16,
+        pixels:new Uint8Array([255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255])}
+    ])
+    hal.finishPending('pressure')
+    await batch.completion
+    const [positions, uv, indices, texture] = batch.handles
+    const slice = {indices, texture, offset:0, count:3, rect:[.5,.5,.5,.5], mix:1}
+    const draw = {positions, uv, origin:[0,0,0], vertexCount:3, subtiles:[slice]}
+    const sample = expected => {
+      assert(hal.drawBatch({projection:identity, draws:[draw]}), type + ' first slice submission failed')
+      const color = new Uint8Array(4)
+      gl.readPixels(64,64,1,1,gl.RGBA,gl.UNSIGNED_BYTE,color)
+      assert(color.every((v,i) => Math.abs(v - expected[i]) <= 1),
+        type + ' first slice got ' + color + ' expected ' + expected)
+      return [...color]
+    }
+    try {
+      assert(batch.accepted, type + ' test texture upload failed')
+      hal.setViewport(128,128)
+      const first = sample([255,255,255,255])
+      Object.assign(slice, {rect:[.5,.5,0,.5], previousTexture:texture, previousRect:[.5,.5,.5,0], mix:.5})
+      const blend = sample([0,128,128,255])
+      report.cases.push({type,kind:'first-subtile-transform',first,blend})
+    } finally {
+      const retirement = hal.retire(batch.handles)
+      hal.finishPending('destroy')
+      await retirement
+      hal.destroy()
+    }
+  }
   try {
+    await new Promise(requestAnimationFrame)
     for (const type of ['webgl', 'webgl2']) {
       const canvas = document.createElement('canvas'); canvas.width = canvas.height = 128
+      document.body.appendChild(canvas)
       const gl = canvas.getContext(type, {alpha: false, antialias: true, depth: true, preserveDrawingBuffer: true})
       assert(gl, type + ' unavailable'); contexts.push(gl)
+      canvas.addEventListener('webglcontextlost', e => { report.lost = {type, reason:e.statusMessage} })
       assert(gl.getContextAttributes().antialias, type + ' MSAA unavailable')
       const buffers = [], textures = [], programs = [], shaders = []
       let candidate, logarithmic
@@ -113,6 +153,7 @@ ${webgl2 ? 'textureGrad(previous,uv,dx,dy),textureGrad(image,uv,dx,dy)' : 'textu
           {name: 'explicit-uv', positions: quad, uv: [.13,.07,.87,.19,.06,.83,.06,.83,.87,.19,.92,.91]}
         ]
         for (const geometry of geometries) {
+          await new Promise(requestAnimationFrame)
           upload(geometry.positions, geometry.uv); vertexCount = geometry.positions.length / 3
           for (const delta of [0,1,8,9,20,28]) {
             const extent = 2**delta, column = Math.floor(extent*.37), row = Math.floor(extent*.73)
@@ -185,14 +226,16 @@ ${webgl2 ? 'textureGrad(previous,uv,dx,dy),textureGrad(image,uv,dx,dy)' : 'textu
         }
         async function retireGeometry() {
           if(webgl2) {
+            assert(!gl.isContextLost(), 'Context lost before retirement')
             const fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);assert(fence,'Missing fence');gl.flush()
             try {
               const deadline=performance.now()+2000
               for(;;) {
+                await new Promise(requestAnimationFrame)
                 const result=gl.clientWaitSync(fence,0,0)
                 if(result===gl.CONDITION_SATISFIED || result===gl.ALREADY_SIGNALED)break
-                assert(result!==gl.WAIT_FAILED && performance.now()<deadline,'GPU retirement fence did not complete')
-                await new Promise(resolve=>setTimeout(resolve,1))
+                if (result===gl.WAIT_FAILED) throw Error('GPU retirement fence failed, GL error ' + gl.getError())
+                assert(performance.now()<deadline,'GPU retirement fence exceeded 2 s')
               }
             } finally {gl.deleteSync(fence)}
           } else gl.finish() // Functional oracle only; not a production timing path.
@@ -224,7 +267,15 @@ ${webgl2 ? 'textureGrad(previous,uv,dx,dy),textureGrad(image,uv,dx,dy)' : 'textu
           assert(targetPixels[(64*128+32)*4+1]>200 && targetPixels[(64*128+96)*4+2]>200,'Target regions were not published together')
           report.cases.push({type,kind:'closed-cut-gpu-handoff',oldBytes:240,newBytes:240,budgetBytes:360,
             bridgeBytes:120,retirement:webgl2?'real-fence':'test-only-finish'})
-        } finally {pool.destroy();await retireGeometry();assert(pool.drained,'Geometry pool did not drain')}
+        } catch (error) {
+          report.handoffError = error.message
+          throw error
+        } finally {
+          pool.destroy()
+          if (!gl.isContextLost()) await retireGeometry()
+          assert(pool.drained,'Geometry pool did not drain')
+        }
+        await checkFirstSlice(gl, type)
         assert(gl.getError()===gl.NO_ERROR,type+' GL error')
       } finally {
         if (candidate) candidate.destroy()
@@ -236,7 +287,7 @@ ${webgl2 ? 'textureGrad(previous,uv,dx,dy),textureGrad(image,uv,dx,dy)' : 'textu
     report.status='passed'
   } catch (error) { report.status='failed';report.error=error.stack||String(error) }
   finally {
-    contexts.forEach(gl=>{const extension=gl.getExtension('WEBGL_lose_context');if(extension)extension.loseContext()})
+    contexts.forEach(gl=>{const extension=gl.getExtension('WEBGL_lose_context');if(extension)extension.loseContext();gl.canvas.remove()})
     report.cleanup=true
     document.getElementById('report').textContent=JSON.stringify(report)
     document.documentElement.dataset.terraStatus=report.status

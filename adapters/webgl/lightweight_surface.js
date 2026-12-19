@@ -51,7 +51,7 @@ void main(){
   } else {
     samps = 'uniform sampler2D u_texture0,u_old0,u_texture1,u_old1,u_texture2,u_old2,u_texture3,u_old3;'
     rects = 'uniform vec4 u_rect[4],u_old_rect[4];'
-    const smp = (n, r) => w2 ? `textureGrad(${n},cell*${r}.xy+${r}.zw,dx*${r}.xy,dy*${r}.zw)` : `texture2D(${n},cell*${r}.xy+${r}.zw)`
+    const smp = (n, r) => w2 ? `textureGrad(${n},cell*${r}.xy+${r}.zw,dx*${r}.xy,dy*${r}.xy)` : `texture2D(${n},cell*${r}.xy+${r}.zw)`
     const br = i => `{vec2 cell=v_uv*2.0-vec2(${i % 2}.0,${i >> 1}.0);color=${smp('u_texture' + i, 'u_rect[' + i + ']')};if(u_mix<1.0)color=mix(${smp('u_old' + i, 'u_old_rect[' + i + ']')},color,u_mix);}`
     const sel = qa ? 'v_cell' : 'v_uv'
     body = `${w2 ? 'vec2 dx=dFdx(v_footprint)*2.0,dy=dFdy(v_footprint)*2.0;' : ''}

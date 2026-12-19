@@ -43,6 +43,7 @@ cp "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm" "${RUN_DIR}/reference.w
       node tests/js/frame_pipeline_test.js
       node tests/js/frame_surface_pipeline_test.js
       node tests/js/render_hal_test.js
+      node tests/js/dyadic_subtile_slice_test.js
       node tests/js/globe_capabilities_test.js
       node tests/js/frame_core_pipeline_test.js
       node tests/js/terra_interaction_controller_test.js

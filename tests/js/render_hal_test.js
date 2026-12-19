@@ -146,6 +146,38 @@ async function completionModes() {
   const end = fair.hal.retire(first.handles.concat(second.handles)); fair.hal.finishPending('destroy'); await end; fair.hal.destroy()
 }
 
+async function coldTextureValidation(suspended) {
+  let now = 0
+  const scheduled = new Set(), checks = []
+  const schedule = (callback, delay) => {
+    const item = {callback, at:now + delay}
+    scheduled.add(item)
+    return item
+  }
+  const tasks = {
+    nowMs:() => now,
+    platform:{setTimer:schedule, clearTimer:h => scheduled.delete(h),
+      scheduleFrame:cb => schedule(cb, suspended ? 200 : 16), cancelFrame:h => scheduled.delete(h)},
+    runBackground:iter => ({promise:Promise.resolve(iter.next().value)})
+  }
+  const hal = {epoch:1, drawVersion:0, completions:new Set(), canRetire:() => true,
+    startFence() { const sync = {mode:'sync', at:now}; this.completions.add(sync); return sync },
+    poll() { this.completions.clear() }}
+  const result = observe(validateAfterDraw(tasks, hal, () => checks.push(now), 0, 1))
+  for (let i = 0; i < 10 && !result.settled; ++i) {
+    const next = [...scheduled].sort((a,b) => a.at - b.at)[0]
+    assert(next)
+    scheduled.delete(next)
+    now = next.at
+    next.callback()
+    await flush()
+  }
+  assert.equal(result.value, 1)
+  assert(checks[0] >= (suspended ? 34 : 22) && checks[0] <= 40)
+  assert.equal(scheduled.size, 0)
+  assert.equal(hal.completions.size, 0)
+}
+
 async function quietUploadChecksOnlyLastDraw(extraDraws = 8) {
   let now = 0
   const events = [], receipts = [], checks = []
@@ -431,6 +463,8 @@ async function main() {
   rebindIdleVertexArray()
   await acceptedAndRetired(); await failedBatch(); await contextFence(); await completionModes()
   await dynamicBindingValidationInDrawBatch()
+  await coldTextureValidation(false)
+  await coldTextureValidation(true)
   await quietUploadChecksOnlyLastDraw()
   await quietUploadChecksOnlyLastDraw(0)
   await uploadValidationFrameWindow()

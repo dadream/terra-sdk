@@ -305,6 +305,26 @@ function testHierarchicalMixedKCullingAndCoalescing() {
     'All emitted slices must intersect the visible frustum')
 }
 
+function testFeedbackDecoding() {
+  for (const g of [2, 4, 8, 16]) {
+    // Include every finite, nonnegative half value, zeroes, and slot gaps.
+    const data = new Uint16Array(0x7c00 + g * g)
+    for (let i = 0; i < 0x7c00; ++i) data[i + g * g] = i
+    const {errors, subErrors} = visibleDemand.unpackFeedback(data, g)
+    const expected = new Float32Array(data.length / (g * g) * 4)
+    assert.strictEqual(subErrors?.length, g === 2 ? undefined : data.length)
+    for (let i = 0; i < data.length; ++i) {
+      const bits = data[i], exp = bits >> 10
+      const value = ((exp ? 1024 : 0) + (bits & 1023)) * 2 ** (Math.max(1, exp) - 25)
+      if (subErrors) assert.strictEqual(subErrors[i], value)
+      const x = i % g, y = Math.floor(i / g) % g
+      const q = Math.floor(i / (g * g)) * 4 + Math.floor(x * 2 / g) + 2 * Math.floor(y * 2 / g)
+      expected[q] = Math.max(expected[q], value)
+    }
+    assert.deepStrictEqual(errors, expected)
+  }
+}
+
 async function testWebGL1AndWebGL2SubtileHAL() {
   // Confirm composeImagery is deleted and measureImagery remains exported.
   assert.strictEqual(typeof visibleDemand.measureImagery, 'function')
@@ -313,6 +333,7 @@ async function testWebGL1AndWebGL2SubtileHAL() {
   for (const webgl2 of [false, true]) {
     let serial = 0, activeUnit = 0
     const sources = [], deletedBuffers = [], boundTextures = new Map(), draws = [], enabledAttrs = new Set()
+    const transforms = {}
     const gl = {
       NO_ERROR: 0, ALREADY_SIGNALED: 3, CONDITION_SATISFIED: 4, TIMEOUT_EXPIRED: 5, WAIT_FAILED: 6,
       MAX_TEXTURE_SIZE: 7, ARRAY_BUFFER: 8, ELEMENT_ARRAY_BUFFER: 9,
@@ -342,9 +363,13 @@ async function testWebGL1AndWebGL2SubtileHAL() {
       pixelStorei() {}, texParameteri() {}, texImage2D() {}, texSubImage2D() {},
       activeTexture(u) { activeUnit = u - 100 },
       bindFramebuffer() {}, disable() {}, enable() {}, depthFunc() {}, depthMask() {}, clearColor() {}, clear() {},
-      useProgram() {}, uniformMatrix4fv() {}, uniform1f() {}, uniform1i() {}, uniform3f() {}, uniform3fv() {}, uniform4fv() {},
+      useProgram() {}, uniformMatrix4fv() {}, uniform1f() {}, uniform1i() {}, uniform3f() {}, uniform3fv() {},
+      uniform4fv(name, data) { transforms[name] = Array.from(data) },
       enableVertexAttribArray(i) { enabledAttrs.add(i) }, disableVertexAttribArray(i) { enabledAttrs.delete(i) }, vertexAttribPointer() {},
-      drawElements(mode, count, type, offset) { draws.push({mode, count, type, offset, elemBuf: this.elemBuf, unit0: boundTextures.get(0), unit1: boundTextures.get(1)}) },
+      drawElements(mode, count, type, offset) {
+        draws.push({mode, count, type, offset, elemBuf: this.elemBuf, unit0: boundTextures.get(0), unit1: boundTextures.get(1),
+          rect:transforms.u_tile_xform, previousRect:transforms.u_old_xform})
+      },
       deleteBuffer(b) { assert(!this.lost); deletedBuffers.push(b) },
       deleteTexture() {}, flush() {}, finish() {},
       getError() { ++this.queries; return 0 }
@@ -409,6 +434,13 @@ async function testWebGL1AndWebGL2SubtileHAL() {
     assert.strictEqual(draws[1].unit0, hal.resources.get(texB.handles[0]).native)
     assert.strictEqual(draws[1].unit1, hal.resources.get(texA.handles[0]).native)
     assert.strictEqual(hal.stats().subtileDrawCalls, 2)
+    assert.deepStrictEqual(draws[0].rect, draw.subtiles[0].rect, 'First slice must initialize the UV transform')
+    assert.deepStrictEqual(draws[1].rect, draw.subtiles[1].rect)
+    assert.deepStrictEqual(draws[1].previousRect, draw.subtiles[1].previousRect)
+    // The next frame starts with a different transform than the last slice.
+    assert(hal.drawBatch({projection: new Float32Array(16), draws: [draw]}))
+    assert.deepStrictEqual(draws[2].rect, draw.subtiles[0].rect, 'Stale UV transform carried across frames')
+    assert.deepStrictEqual(draws[3].previousRect, draw.subtiles[1].previousRect)
 
     // On WebGL2 (16 units), verify a mixed frame combining a standard 4-quadrant draw + sub-tile draw!
     if (webgl2) {
@@ -426,6 +458,7 @@ async function testWebGL1AndWebGL2SubtileHAL() {
       assert(hal.drawBatch({projection: new Float32Array(16), draws: [quadDraw, draw]}))
       assert.strictEqual(gl.queries, qBefore, 'Mixed quadrant + subtile drawBatch must never call gl.getError()')
       assert.strictEqual(draws.length - drawsBefore, 3, 'Mixed batch must emit 1 quadrant draw + 2 subtile draws')
+      assert.deepStrictEqual(draws[drawsBefore + 1].rect, draw.subtiles[0].rect)
       const retireExtra = hal.retire(extra.handles)
       while (hal.stats().completions) hal.poll()
       await retireExtra
@@ -467,6 +500,7 @@ async function main() {
   testExactLatticeProof()
   testNativeLayoutMetricParity()
   testHierarchicalMixedKCullingAndCoalescing()
+  testFeedbackDecoding()
   await testWebGL1AndWebGL2SubtileHAL()
   console.log('Dyadic subtile slice proof (patterns 0..3 x k=1..5, 4096 tris, 0 cracks, mixed-k culling/coalescing, WebGL1+2 HAL zero-leak) passed')
 }

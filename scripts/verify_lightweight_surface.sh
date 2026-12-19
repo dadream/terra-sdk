@@ -31,6 +31,7 @@ const entries = {
   lightweightSurface: 'adapters/webgl/lightweight_surface.js',
   closedCutPool: 'sdk/js/terrain/closed_cut_pool.js'
 }
+if (caseName === 'surface') entries.renderHAL = 'adapters/webgl/render_hal.js'
 if (inputs) {
   entries.depth = 'sdk/js/camera/depth_encoding.js'
   entries.surface = 'sdk/js/terrain/terra_surface_plan.js'
@@ -164,6 +165,9 @@ fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><meta charset=
 JS
 
 DRIVER_ARGS=()
+if [ "${CASE_NAME}" = surface ] && [ "${LIGHTWEIGHT_SURFACE_HEADED:-0}" = 1 ]; then
+  DRIVER_ARGS=(--headed 1 --gpu-info-output "${OUTPUT_DIR}/gpu.json")
+fi
 TARGET_URL="http://127.0.0.1:${PORT}/"
 TRACE_B2=0
 if [ "${CASE_NAME}" = viewer ]; then
@@ -248,6 +252,7 @@ for name, encoded in report.pop('images', {}).items():
 gpu_file = output / 'gpu.json'
 if 'postFlightLimitMs' in report:
     report['rendererFrameBudgetStatus'] = 'unverified'
+    report['allocationProfile'] = (output / 'renderer.heapprofile').is_file()
 if gpu_file.is_file() and 'postFlightLimitMs' in report:
     gpu = json.loads(gpu_file.read_text())
     report['hardware'] = all(gpu['featureStatus'].get(name) == 'enabled' for name in ('gpu_compositing', 'webgl')) and all(

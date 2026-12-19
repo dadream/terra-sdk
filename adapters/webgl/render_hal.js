@@ -272,7 +272,7 @@ class WebGLRenderHAL {
     this.gl.viewport(0, 0, w, h)
   }
   ensureSubtileIndexBuffer(k, d = DEFAULT_DIMENSION, tbl = null) {
-    this.usable(); const key = d + ':' + k; let e = this.subtileBuffers.get(key); if (e) return e
+    this.usable(); const key = d === DEFAULT_DIMENSION ? k : d + ':' + k; let e = this.subtileBuffers.get(key); if (e) return e
     const lv = (tbl || getSubtileIndexTable(Math.max(k, desktopWeb ? DESKTOP_MAX_SUBTILE_DEPTH : MINI_MAX_SUBTILE_DEPTH), d)).levels[k]
     if (!lv) throw Error('depth')
     const g = this.gl, nat = g.createBuffer(); if (!nat) throw fault('gpu_allocation', 'alloc')
@@ -332,7 +332,7 @@ class WebGLRenderHAL {
     const {projection, draws, clearColor = [0.02, 0.04, 0.07, 1], logDepth = 0, cull = 'none'} = frame
     this.usable(); fin(projection, 16, 'proj'); fin(clearColor, 4, 'clear')
     if (!Array.isArray(draws) || draws.length > 65536 || !Number.isFinite(logDepth) || logDepth < 0 || !['none', 'cw', 'ccw'].includes(cull)) throw Error('batch')
-    for (const d of draws) if (!this.preparedDraws.has(d)) this.validateDraw(d)
+    for (let i = 0; i < draws.length; ++i) if (!this.preparedDraws.has(draws[i])) this.validateDraw(draws[i])
     const g = this.gl, sh = Boolean(draws.length && draws[0].shaded), hm = sh && frame.debug && frame.debug.mode === 'height'
     const hc = sh && (!desktopWeb || !this.webgl2 || Boolean(hm))
     g.bindFramebuffer(g.FRAMEBUFFER, null); g.disable(g.BLEND)
@@ -375,7 +375,8 @@ class WebGLRenderHAL {
       }
     }
     try {
-      for (const d of draws) {
+      for (let di = 0; di < draws.length; ++di) {
+        const d = draws[di]
         if (Array.isArray(d.subtiles)) {
           if (!d.subtiles.length) continue
           const p = act(true); defV = true
@@ -389,15 +390,17 @@ class WebGLRenderHAL {
             if (!lastD) g.enableVertexAttribArray(p.attributes.uv); g.vertexAttribPointer(p.attributes.uv, 2, g.FLOAT, false, 0, 0)
           }
           setO(p, d); const dm = d.subtileDimension || DEFAULT_DIMENSION, dM = d.mix ?? 1
-          for (const s of d.subtiles) {
+          for (let i = 0; i < d.subtiles.length; ++i) {
+            const s = d.subtiles[i]
             const el = s.indices ? resN(s.indices, 'buffer') : this.ensureSubtileIndexBuffer(s.k, dm).native
             if (lastEl !== el) { g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, el); lastEl = el }
             bT(0, s.texture)
-            if (!txV || updR(tx, 0, s.rect)) { g.uniform4fv(p.uniforms.tile_xform, tx); txV = true }
+            // Copy the first transform even when the shader uniform is invalid.
+            if (updR(tx, 0, s.rect) || !txV) { g.uniform4fv(p.uniforms.tile_xform, tx); txV = true }
             const sm = s.mix ?? dM; if (sm !== lastM) { g.uniform1f(p.uniforms.mix, sm); lastM = sm }
             if (!desktopWeb || !oxV || sm < 1) {
               bT(1, s.previousTexture || s.texture)
-              if (!oxV || updR(ox, 0, s.previousRect || s.rect)) { g.uniform4fv(p.uniforms.old_xform, ox); oxV = true }
+              if (updR(ox, 0, s.previousRect || s.rect) || !oxV) { g.uniform4fv(p.uniforms.old_xform, ox); oxV = true }
             }
             g.drawElements(g.TRIANGLES, s.count, g.UNSIGNED_SHORT, s.byteOffset ?? s.offset * 2)
             ++this.metrics.drawCalls; ++this.metrics.subtileDrawCalls

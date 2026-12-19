@@ -195,6 +195,11 @@ BROWSER_PROFILE=
 WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_IMAGE_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_images" \
   bash "${ROOT_DIR}/scripts/verify_lightweight_images.sh"
 
+# Check actual ancestor mip selection and the first subtile of each frame
+# against independent pixels before replaying complete native captures.
+WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_surface" \
+  bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
+
 # Full native membership, including offscreen surfaces, is independently
 # regenerated before the GL ownership/closed-cut integration gate.
 node "${ROOT_DIR}/tests/benchmarks/lightweight/capture_surface.js" \
@@ -230,7 +235,7 @@ folder = pathlib.Path(sys.argv[1])
 summary = folder / 'summary.json'
 data = json.loads(summary.read_text())
 cases = {}
-for name in ['lightweight_images','lightweight_frame_pipeline','lightweight_live_core','lightweight_navigation','lightweight_viewer','lightweight_full_navigation']:
+for name in ['lightweight_images','lightweight_surface','lightweight_frame_pipeline','lightweight_live_core','lightweight_navigation','lightweight_viewer','lightweight_full_navigation']:
     report = json.loads((folder / name / 'report.json').read_text())
     if report['status'] != 'passed' or not report['cleanup'] or not report['processCleanup']['browserStopped']:
         raise ValueError('Incomplete browser evidence in ' + name)
