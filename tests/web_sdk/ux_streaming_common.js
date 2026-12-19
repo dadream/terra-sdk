@@ -1175,6 +1175,9 @@ function summarizeNetworkWindow(networkEvents, labelFilter, releaseAt, settledAt
   const i200 = imagery.filter(x => x.status === 200).length
   const iAborted = imagery.filter(x => x.aborted).length
   const batchRows = imagery.filter(x => Number.isFinite(x.batch))
+  const failures = {}
+  for (const row of batchRows) if (!row.aborted && row.status !== 200)
+    failures[row.status] = (failures[row.status] || 0) + 1
   // Use one server clock for all overlapping batches. Browser queue time
   // cannot be added to server offsets without skewing peak concurrency.
   const streamed = batchRows.filter(x => Number.isFinite(x.origin) && x.origin > 0 && x.upstreamEnd > x.upstreamStart)
@@ -1190,6 +1193,7 @@ function summarizeNetworkWindow(networkEvents, labelFilter, releaseAt, settledAt
         requests: new Set(batchRows.map(x => x.batch)).size,
         tiles: batchRows.length, aborted: batchRows.filter(x => x.aborted).length,
         errors: batchRows.filter(x => !x.aborted && x.status !== 200).length,
+        failures,
         bytes: batchRows.reduce((sum, x) => sum + x.bytes, 0),
         upstream: transferWindow(streamed.map(x => [x.origin, x.origin + x.upstreamStart, x.origin + x.upstreamEnd]), 0, Infinity)
       } : null,

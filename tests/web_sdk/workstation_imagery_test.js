@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict')
 const http = require('node:http')
 const {once} = require('node:events')
+const {spawn} = require('node:child_process')
 const {setTimeout: wait} = require('node:timers/promises')
 const {imageryGateway, endpoint, contentType} = require('../../scripts/workstation_imagery')
 const {imageryStream} = require('../../adapters/browser/imagery_stream')
@@ -23,9 +24,54 @@ async function until(condition) {
   for (let trial = 0; trial < 200 && !condition(); ++trial) await wait(10)
   assert(condition(), 'Expected network cleanup or dispatch within two seconds')
 }
+async function testProxyReuse() {
+  const sockets = new Set(), seen = []
+  let hold, child
+  const source = http.createServer((req, res) => {
+    seen.push(req.socket)
+    if (req.url.endsWith('/hold')) hold = res
+    else res.end('terrain')
+  })
+  source.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)) })
+  try {
+    await listen(source)
+    child = spawn(process.execPath, [require.resolve('../../scripts/serve_workstation_web')], {
+      env:{...process.env, TERRA_LOCAL_FIXTURE_PORT:String(source.address().port)}, stdio:['ignore','pipe','inherit']})
+    let log = ''
+    child.stdout.on('data', chunk => { log += chunk })
+    await until(() => /ready host=127\.0\.0\.1 port=(\d+) /.test(log))
+    const url = 'http://127.0.0.1:' + / port=(\d+)/.exec(log)[1] + '/terra/v1/datasets/globe/'
+    const controller = new AbortController()
+    const waiting = fetch(url + 'hold', {signal:controller.signal})
+    const canceled = assert.rejects(waiting)
+    try {
+      await until(() => hold)
+      for (const path of ['root/0/0/0', 'detail/1/2/3']) {
+        const res = await fetch(url + path, {signal:AbortSignal.timeout(2000)})
+        assert.equal(await res.text(), 'terrain')
+      }
+      assert.equal(seen.length, 3)
+      assert(seen[1] === seen[2] && seen[1] !== seen[0])
+    } finally {
+      controller.abort()
+      await canceled
+    }
+    await until(() => !sockets.size)
+    const last = await fetch(url + 'root/0/0/1', {signal:AbortSignal.timeout(2000)})
+    assert.equal(await last.text(), 'terrain')
+    await until(() => !sockets.size)
+  } finally {
+    if (child && child.exitCode === null && !child.signalCode) {
+      const done = once(child, 'exit')
+      child.kill()
+      await done
+    }
+    await shutdown(source)
+  }
+}
 async function test() {
   const outstanding = new Set(), paths = [], sockets = new Set()
-  let active = 0, peak = 0, gateway
+  let active = 0, peak = 0, gateway, payload, afterProbes = 0
   const source = http.createServer((req, res) => {
     assert.equal(req.method, 'GET')
     assert.equal(req.headers.cookie, undefined)
@@ -33,6 +79,12 @@ async function test() {
     peak = Math.max(peak, ++active)
     res.on('close', () => --active)
     const x = Number(req.url.split('/').at(-2))
+    if (payload) {
+      if (x >= 12) afterProbes = Math.max(afterProbes, active)
+      const timer = setTimeout(() => res.end(payload), 25)
+      res.on('close', () => clearTimeout(timer))
+      return
+    }
     if (x >= 7) return // deliberately never responds
     if (x === 4) { res.writeHead(200, {'Content-Length': 600000}); res.end(); return }
     if (x === 5) { res.writeHead(302, {Location: '/forbidden'}); res.end(); return }
@@ -85,10 +137,30 @@ async function test() {
     gateway.close()
     await interrupted
     await until(stopped)
+    gateway = imageryGateway(upstream, outstanding)
+    payload = Buffer.alloc(128 * 1024)
+    const stream = () => transport(Array.from({length:24}, (_, x) => root + '4/' + x + '/2.jpg'),
+      512 * 1024, (i, status, data) => { assert.equal(status, 200); assert.equal(data.length, payload.length) })
+    await stream().promise
+    await until(stopped)
+    assert.equal(peak, 8)
+    assert.equal(afterProbes, 2)
+    payload = Buffer.alloc(4096)
+    await stream().promise
+    await until(stopped)
+    assert(peak > 8)
+    payload = undefined
+    // One unanswered record yields one explicit failure, no server retries.
+    const count = paths.length
+    await request([7]).promise
+    assert.deepEqual(receipts.at(-1), [7, 504, []])
+    assert.equal(paths.length, count + 1)
+    await until(stopped)
   } finally {
     gateway?.close()
     await Promise.all([shutdown(source), shutdown(proxy)])
   }
-  console.log('Loopback gateway bounds, out-of-order records, status, backpressure and zero open upstream sockets passed')
+  await testProxyReuse()
+  console.log('Loopback gateway window, out-of-order records, status, TCP reuse and zero open upstream sockets passed')
 }
 test().catch(e => { console.error(e); process.exitCode = 1 })

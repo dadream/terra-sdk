@@ -50,7 +50,10 @@ const streamed = summarizeNetworkWindow([
 assert.equal(streamed.imagery200, 2)
 assert.equal(streamed.imageryAborted, 1)
 assert.deepEqual(streamed.windows.batch, {requests:2, tiles:4, aborted:1, errors:1, bytes:9,
-  upstream:{count:3, peak:2, occupiedMs:11, packedMs:5.5}})
+  failures:{404:1}, upstream:{count:3, peak:2, occupiedMs:11, packedMs:5.5}})
+const failed = summarizeNetworkWindow([0, 502, 504, 504].map(status =>
+  ({...request, status, batch:4, bytes:0})), label, 10, 20)
+assert.deepEqual(failed.windows.batch.failures, {0:1, 502:1, 504:2})
 assert.equal(TARGET_GATES.tiltHorizon.peakGpuGeometryMiBMax, 30)
 assert.equal(TARGET_GATES.tiltHorizon.peakGpuTotalMiBMax, 240)
 console.log('UX input timing, request windows and M3 GPU thresholds passed')

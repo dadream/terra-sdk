@@ -15,6 +15,10 @@ const upstreamOrigin = fixture ? 'http://127.0.0.1:' + fixture : 'http://49.233.
 const upstreamRequests = new Set()
 const concurrency = Number(process.env.TERRA_IMAGERY_CONCURRENCY || 32)
 const gateway = imageryGateway(upstreamOrigin, upstreamRequests, concurrency)
+// Reuse TCP connections only while there is overlapping GET/HEAD work.
+// Batches have separate lifetimes, so they cannot keep this pool alive.
+const proxyAgent = new http.Agent({keepAlive: true, maxFreeSockets: 6})
+let proxyActive = 0
 const types = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -34,7 +38,7 @@ function proxy(req, res) {
       accept: req.headers.accept || '*/*',
       'user-agent': 'TerraWorkstationWeb/20261006'
     },
-    agent: false
+    agent: proxyAgent
   }, response => {
     const headers = Object.assign({}, response.headers)
     delete headers.connection
@@ -45,7 +49,11 @@ function proxy(req, res) {
     response.pipe(res)
   })
   upstreamRequests.add(upstream)
-  upstream.on('close', () => upstreamRequests.delete(upstream))
+  ++proxyActive
+  upstream.on('close', () => {
+    upstreamRequests.delete(upstream)
+    if (--proxyActive === 0) proxyAgent.destroy()
+  })
   upstream.setTimeout(30000, () => upstream.destroy(new Error('upstream timeout')))
   upstream.on('error', () => {
     if (!res.headersSent) {
@@ -53,7 +61,7 @@ function proxy(req, res) {
       res.end('{"error":"data_service_unavailable"}\n')
     } else res.destroy()
   })
-  res.on('close', () => upstream.destroy())
+  res.on('close', () => { if (!res.writableFinished) upstream.destroy() })
   req.on('aborted', () => upstream.destroy())
   upstream.end()
 }
@@ -120,6 +128,7 @@ const server = http.createServer((req, res) => {
 function stop() {
   gateway.close()
   upstreamRequests.forEach(request => request.destroy())
+  proxyAgent.destroy()
   server.close(() => process.exit(0))
   server.closeIdleConnections()
   setTimeout(() => { server.closeAllConnections(); process.exit(0) }, 5000).unref()

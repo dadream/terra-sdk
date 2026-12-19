@@ -9,6 +9,10 @@ const contentType = 'application/vnd.terra.tiles-v1'
 const tileLimit = 512 * 1024
 const maxCount = 512
 const maxBatches = 4
+// Aim for ~0.5 s of queued payload on a 4 Mbit/s link. This is a
+// scheduling estimate. tileLimit and the process-wide slot cap remain hard.
+const windowBytes = 256 * 1024
+const idleMs = 4000
 
 function pathsFor(body) {
   if (!body.length || body.length > 12 * maxCount || body.length % 12) return
@@ -29,7 +33,15 @@ function readTile(origin, path, agent, active, outstanding) {
     outstanding.add(request)
     active.add(request)
     let status, bytes
-    request.setTimeout(12000, () => request.destroy())
+    // One attempt per tile. A silent connection must not pin the last
+    // record for most of the 20 s batch deadline. Progress resets the timer.
+    const expire = () => { status = 504; request.destroy() }
+    const connectDeadline = setTimeout(expire, idleMs)
+    request.once('socket', socket => {
+      if (socket.connecting) socket.once('connect', () => clearTimeout(connectDeadline))
+      else clearTimeout(connectDeadline)
+    })
+    request.setTimeout(idleMs, expire)
     request.on('response', response => {
       const code = response.statusCode
       if (code !== 200) {
@@ -55,6 +67,7 @@ function readTile(origin, path, agent, active, outstanding) {
     })
     request.on('error', () => request.destroy())
     request.on('close', () => {
+      clearTimeout(connectDeadline)
       outstanding.delete(request)
       active.delete(request)
       resolve({status: status || 502, bytes})
@@ -67,9 +80,13 @@ function imageryGateway(origin, outstanding, concurrency = 32) {
     throw Error('Invalid imagery concurrency')
   const batches = new Set()
   let running = 0
+  let estimate = 0, samples = 0
 
   function pump() {
-    while (running < concurrency) {
+    // Begin with eight probes. Share the window across simultaneous views,
+    // including during cancellation. A single large record can always run.
+    const slots = samples >= 4 ? Math.max(1, Math.floor(windowBytes / estimate)) : 8
+    while (running < Math.min(concurrency, slots)) {
       const batch = [...batches].find(b => b.paths && b.next < b.paths.length && !b.paused)
       if (!batch) return
       // Round-robin across views. A stalled response blocks only its own queue.
@@ -80,6 +97,7 @@ function imageryGateway(origin, outstanding, concurrency = 32) {
       ++running
       readTile(origin, batch.paths[i], batch.agent, batch.active, outstanding).then(({status, bytes}) => {
         if (!batches.has(batch)) return
+        if (bytes) estimate += (bytes.length - estimate) / Math.min(8, ++samples)
         const header = Buffer.alloc(16)
         header.writeUInt16LE(i)
         header.writeUInt16LE(status, 2)
@@ -118,6 +136,7 @@ function imageryGateway(origin, outstanding, concurrency = 32) {
     const deadline = setTimeout(() => res.destroy(), 20000)
     batch.close = () => {
       if (!batches.delete(batch)) return
+      if (!batches.size) samples = estimate = 0
       clearTimeout(deadline)
       for (const r of batch.active) r.destroy()
       batch.agent.destroy()
