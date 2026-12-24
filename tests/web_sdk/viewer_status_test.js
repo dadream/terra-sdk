@@ -14,6 +14,8 @@ assert.deepStrictEqual(lines, ['atomic 2.0 ms · core-step', 'terrain HTTP 200/4
   'workspace 1.5 MiB · LRU 1.0 MiB', 'staticIndex 0.5 MiB'])
 stats.imagery.targetTiles = 0
 assert(status.streamingLines(stats, key => key)[2].endsWith('—'))
+assert(status.streamingLines({...stats, imagery: {...stats.imagery, targetTiles: 5, cacheHits: undefined}},
+  key => key)[2].endsWith('—'))
 stats.imagery.streams = {active:2, pending:7, received:90, errors:1, cancelled:8, bytes:1048576}
 assert.deepStrictEqual(status.streamingLines(stats, key => key.split('.').pop()).slice(2, 4),
   ['streamActive 2/7 · 1.0 MiB', 'streamTotals 90/1/8'])
@@ -21,6 +23,12 @@ assert.deepStrictEqual(status.streamingLines(stats, key => key.split('.').pop())
 assert.strictEqual(status.distance(null), '—')
 assert.strictEqual(status.distance(0), '0 米')
 assert.strictEqual(status.distance(12345, true), '12.3 km')
+assert.strictEqual(status.groundHeight(), '—')
+assert.strictEqual(status.groundHeight({terrainHeightMeters: null}), '—')
+assert.strictEqual(status.groundHeight({terrainHeightMeters: 0, constraintSource: 'reference-sphere'}), '—')
+assert.strictEqual(status.groundHeight({terrainHeightMeters: 0, constraintSource: 'rendered-surface'}), '0 米')
+assert.strictEqual(status.groundHeight({terrainHeightMeters: -5.5, constraintSource: 'rendered-surface'}, true), '-5.5 m')
+assert.strictEqual(status.groundHeight({terrainHeightMeters: 1280, constraintSource: 'resident-region'}), '≈ 1.28 公里')
 assert.strictEqual(status.center({ mode: 'globe', target: {
   latitudeDegrees: -12.5, longitudeDegrees: 179.9999999
 } }), '12°30′00.0″S 180°00′00.0″E')
@@ -100,6 +108,19 @@ assert.strictEqual(timers.size, 0, 'Destroyed observer retained callbacks')
 advance(1000)
 assert.strictEqual(statusRenders, 3)
 assert.strictEqual(debugRenders, 5)
+const background = status.observe(viewer, {...options, active: false})
+background.setDebugVisible(true)
+background.refresh() // Language changed in another tab.
+events.get('statechange')()
+advance(500)
+assert.deepStrictEqual([statusReads, diagnosticReads, timers.size], [3, 5, 0])
+background.setActive(true)
+background.refresh()
+assert.deepStrictEqual([statusReads, diagnosticReads, timers.size], [5, 7, 1])
+background.destroy()
+assert.strictEqual(timers.size, 0)
+assert.throws(() => status.observe(viewer, {...options, onStatus() { throw Error('initial render') }}), /initial render/)
+assert.strictEqual(events.size, 0, 'An initial render exception leaked subscriptions')
 let reentrant
 const reentrantOptions = Object.assign({}, options, {onDiagnostics() { reentrant.destroy() }})
 reentrant = status.observe(viewer, reentrantOptions)
@@ -154,4 +175,46 @@ readout.destroy()
 assert.strictEqual(releases.size,0)
 assert.strictEqual(doc.events.size+win.events.size,0)
 assert.strictEqual(content,'released')
-console.log('Map status formatting, projection scale, invalidation, hidden HUD, pause and teardown passed')
+
+// Exercise the browser camera facade and its actual walk start/stop notifications.
+// A deferred local height query keeps cancellation pending until its producer exits.
+async function walkControls() {
+  const {LightweightViewerRuntime} = require('../../sdk/js/runtime/lightweight_viewer')
+  const {TerraViewer} = require('../../adapters/browser/lightweight_viewer')
+  const buttons = {'#walk-enter': {}, '#walk-forward': {}, '#walk-stop': {}, '#walk-exit': {}}
+  const panel = {hidden: true, querySelector: id => buttons[id]}
+  const disabled = () => Object.values(buttons).map(button => button.disabled)
+  const notifications = []
+  const runtime = new LightweightViewerRuntime({onStateChange() {
+    status.updateWalkControls(panel, map.camera, runtime.getView())
+    notifications.push(disabled())
+  }}, {}, {radius: 6371000}, {})
+  let now = 0, nextFrame, finishQuery
+  runtime.frameClock = {now: () => now, enqueueWork: (_, fn) => fn(),
+    request(_, fn) { nextFrame = fn; return 1 }, cancel() {}, destroy() {}}
+  runtime.setInteractionActive = () => {} // Teardown releases the pointer controller without a renderer.
+  runtime.getView = () => ({schema: 'terra.eye-view.v1', mode: 'globe', headingDegrees: 0, pitchDegrees: -5,
+    position: {longitudeDegrees: 117, latitudeDegrees: 36, heightMeters: 520}})
+  runtime.queryTerrain = () => new Promise(resolve => { finishQuery = resolve })
+  const map = new TerraViewer(runtime)
+  status.updateWalkControls(panel, null) // Closed panel does not read the camera.
+  panel.hidden = false
+  status.updateWalkControls(panel, null, {schema: 'terra.view-state.v2'})
+  assert.deepStrictEqual(disabled(), [false, true, true, true])
+  status.updateWalkControls(panel, map.camera)
+  assert.deepStrictEqual(disabled(), [true, false, true, false])
+  const stopped = assert.rejects(map.camera.walkBy({forwardMeters: 5}), {code: 'camera_walk_cancelled'})
+  assert.strictEqual(map.camera.getWalkState().pending, true)
+  now = 16
+  nextFrame()
+  assert.strictEqual(map.camera.getWalkState().state, 'terrain-wait')
+  assert.strictEqual(map.camera.stopWalking(), true)
+  assert.strictEqual(map.camera.getWalkState().pending, true)
+  finishQuery()
+  await stopped
+  assert.strictEqual(map.camera.getWalkState().pending, false)
+  assert.deepStrictEqual(notifications, [[true, true, false, false], [true, true, false, false], [true, false, true, false]])
+  await map.destroy()
+}
+walkControls().then(() => console.log('Map status, walking controls, hidden HUD, pause and teardown passed'),
+  error => { console.error(error); process.exitCode = 1 })

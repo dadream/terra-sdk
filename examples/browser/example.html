@@ -1,27 +1,101 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Terra Web SDK</title>
-<style>html,body,canvas{width:100%;height:100%;margin:0;display:block}output{position:absolute;top:1rem;left:1rem;color:white;background:#222}</style>
+<style>
+  html,body,canvas{width:100%;height:100%;margin:0;display:block}
+  canvas{touch-action:none}
+  output{position:absolute;top:1rem;left:1rem;right:1rem;color:white;background:#222}
+</style>
 <canvas id="map"></canvas><output id="message"></output>
 <script src="./terra_browser_bundle.js"></script>
 <script>
+const message = document.getElementById('message')
 async function openMap() {
+  if (!window.TerraWebSdk) throw Error('未能加载 terra_browser_bundle.js，请检查部署路径。')
   const parameters = new URLSearchParams(location.search)
   const origin = new URL(parameters.get('service') || location.origin).origin
+  const level = parameters.get('terrainDataMaxLevel')
+  if (level !== null && (!/^\d+$/.test(level) || Number(level) > 39)) throw Error('terrainDataMaxLevel 应为 0 到 39 的整数')
   const canvas = document.getElementById('map')
-  const viewer = await TerraWebSdk.viewer.TerraViewer.create({
+  const viewport = () => ({width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight), devicePixelRatio})
+  let size = viewport()
+  const creating = TerraWebSdk.viewer.TerraViewer.create({
     canvas, mode: 'globe', serviceOrigin: origin, manifestPath: '/terra/v1/datasets/globe/manifest',
-    wasmUrl: './terra_sdk.wasm', workerUrl: './terra_worker.js',
-    viewport: {width: canvas.clientWidth, height: canvas.clientHeight, devicePixelRatio},
+    terrainDataMaxLevel: level === null ? undefined : Number(level),
+    wasmUrl: './terra_sdk.wasm', workerUrl: parameters.get('execution') === 'direct' ? null : './terra_worker.js',
+    viewport: size, webgl1: parameters.get('webgl') === '1',
     imagery: TerraWebSdk.imagery.resolveImageryProfile('blue-marble', '', 'blue-marble', origin)
   })
-  const binding = TerraWebSdk.viewer.bindInteraction(viewer, canvas)
-  const destroy = () => { binding.destroy(); return viewer.destroy() }
-  window.addEventListener('pagehide', destroy, {once: true})
-  return {viewer, destroy}
+
+  const lifetime = new AbortController(), {signal} = lifetime
+  let viewer, binding, observer, timer, closing, paused = false
+  function resize() {
+    if (paused || signal.aborted) return
+    const next = viewport()
+    if (size.width === next.width && size.height === next.height && size.devicePixelRatio === next.devicePixelRatio) return
+    viewer.resize(next)
+    size = next
+  }
+  function scheduleStatus() {
+    if (paused || signal.aborted || timer != null) return
+    timer = setTimeout(() => {
+      timer = null
+      const scene = viewer.getSceneState()
+      const error = scene.error ? '地图加载失败，请检查地形和影像服务。' :
+        scene.limitationReasons.includes('image-failure') ? '影像加载失败，请检查图源。' :
+        scene.limitationReasons.includes('imagery-source-data') ? '当前区域缺少部分影像。' : ''
+      if (message.textContent !== error) message.textContent = error
+    }, 250)
+  }
+  function visibilityChanged(event) {
+    const hidden = event?.type === 'pagehide' || document.hidden
+    if (!viewer || paused === hidden) return
+    paused = hidden
+    if (paused) {
+      clearTimeout(timer)
+      timer = null
+      viewer.pause()
+    } else {
+      viewer.resume()
+      resize()
+      scheduleStatus()
+    }
+  }
+  function destroy() {
+    if (closing) return closing
+    lifetime.abort()
+    clearTimeout(timer)
+    observer?.disconnect()
+    viewer?.off('statechange', scheduleStatus)
+    binding?.destroy()
+    closing = viewer ? viewer.destroy() : creating.then(map => map.destroy(), () => {})
+    return closing
+  }
+  window.addEventListener('pagehide', event => {
+    if (event.persisted) visibilityChanged(event)
+    else destroy()
+  }, {signal})
+  try {
+    viewer = await creating
+    if (signal.aborted) throw Error('页面已关闭')
+    binding = TerraWebSdk.viewer.bindInteraction(viewer, canvas)
+    observer = new ResizeObserver(resize)
+    observer.observe(canvas)
+    window.addEventListener('resize', resize, {signal})
+    window.addEventListener('pageshow', visibilityChanged, {signal})
+    document.addEventListener('visibilitychange', visibilityChanged, {signal})
+    viewer.on('statechange', scheduleStatus)
+    visibilityChanged()
+    scheduleStatus()
+    return {viewer, destroy}
+  } catch (error) {
+    await destroy()
+    throw error
+  }
 }
 const mapReady = openMap()
-mapReady.catch(error => { document.getElementById('message').textContent = error.message })
+mapReady.catch(error => { message.textContent = error.message })
 </script>
 </html>

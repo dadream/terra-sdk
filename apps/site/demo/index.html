@@ -23,7 +23,7 @@
       <div class="viewer-tools" data-i18n-aria-label="demo.controls" aria-label="地形控制">
         <label class="imagery-control" for="imagery-profile">
           <span data-i18n="demo.imagery">影像</span>
-          <select id="imagery-profile">
+          <select id="imagery-profile" disabled>
             <option value="blue-marble">Blue Marble</option>
             <option data-i18n="demo.tianditu" value="tianditu-img-c">天地图</option>
           </select>
@@ -56,7 +56,7 @@
           <button id="flight-start" class="primary-button" type="button" disabled><span aria-hidden="true">↗</span><span data-i18n="demo.flight.start">飞往目的地</span></button>
           <button id="flight-stop" type="button" data-i18n="demo.flight.stop" disabled>停止</button>
         </div>
-        <div class="flight-progress" aria-live="polite"><span id="flight-status" data-i18n="demo.flight.ready">准备就绪</span><span id="flight-percent"></span></div>
+        <div class="flight-progress" aria-live="polite"><span id="flight-status">准备就绪</span><span id="flight-percent"></span></div>
         <div id="scene-readiness" class="section-description" role="status"></div>
         <progress id="flight-progress" value="0" max="100" data-i18n-aria-label="demo.flight.progress" aria-label="飞行进度"></progress>
         <div class="flight-phases" id="flight-phases" aria-hidden="true"><span data-i18n="demo.flight.ascend">抬升</span><span data-i18n="demo.flight.cruise">巡航</span><span data-i18n="demo.flight.descend">下降</span></div>
@@ -130,14 +130,14 @@
         <option value="flight" data-i18n="demo.scenario.flight">跨地区飞行</option>
         <option value="oblique" data-i18n="demo.scenario.oblique">大倾角环视</option>
         <option value="roam" data-i18n="demo.scenario.roam">缩放漫游</option>
-              <option value="S1">S1 · Wheel</option>
-        <option value="S2">S2 · Beijing → Paris</option>
-        <option value="S3">S3 · Oblique drag</option>
-        <option value="S4">S4 · Delayed transport</option>
-        <option value="S5">S5 · Imagery and sky</option>
-        <option value="S6">S6 · Mini budget</option>
+        <option value="S1" data-i18n="demo.scenario.S1">S1 · 滚轮缩放</option>
+        <option value="S2" data-i18n="demo.scenario.S2">S2 · 北京 → 巴黎</option>
+        <option value="S3" data-i18n="demo.scenario.S3">S3 · 斜视拖动</option>
+        <option value="S4" data-i18n="demo.scenario.S4">S4 · 延迟传输</option>
+        <option value="S5" data-i18n="demo.scenario.S5">S5 · 换源与画面恢复</option>
+        <option value="S6" data-i18n="demo.scenario.S6">S6 · 小程序预算</option>
       </select>
-      <button id="scenario-run" type="button" data-i18n="demo.scenario.run">运行 8 秒</button>
+      <button id="scenario-run" type="button" data-i18n="demo.scenario.run">运行</button>
       <button id="scenario-stop" type="button" data-i18n="demo.scenario.stop" disabled>停止</button>
       <button id="scenario-report" type="button" data-i18n="demo.scenario.report" disabled>下载报告</button>
       <span id="scenario-status" role="status" aria-live="polite"></span>
@@ -163,6 +163,7 @@
   </main>
   <script src="/site.js?rev=__TERRA_ASSET_REVISION__"></script>
   <script src="/assets/terra_browser_bundle.js?rev=__TERRA_ASSET_REVISION__"></script>
+  <script src="/demo/imagery_stream.js?rev=__TERRA_ASSET_REVISION__"></script>
   <script src="/demo/viewer_status.js?rev=__TERRA_ASSET_REVISION__"></script>
   <script src="/demo/lightweight_scenarios.js?rev=__TERRA_ASSET_REVISION__"></script>
   <script src="/demo/navigation_scenarios.js?rev=__TERRA_ASSET_REVISION__"></script>

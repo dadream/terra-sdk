@@ -117,9 +117,11 @@
     'quickstart.native.intro': ['解压原生归档，并让 CMake 指向其安装包目录。', 'Extract the native archive and point CMake at its installed package directory.'],
     'quickstart.native.body': ['稳定的 C 边界使用 Terra::c_api，仓库解码使用 Terra::codec。可运行的 C 与 C++ 消费端示例安装在 share/doc/TerraSdk/examples。', 'Use Terra::c_api for the stable C boundary or Terra::codec for repository decoding. Working C and C++ consumers are installed under share/doc/TerraSdk/examples.'],
     'quickstart.web.title': ['桌面 Web', 'Desktop Web'],
-    'quickstart.terrainLevel': ['示例中的数据最高为 20 级。接入其他地形库时，请填写其实际最高层级，未知时省略 terrainDataMaxLevel。', 'The sample terrain ends at level 20. For other datasets, use their actual maximum level or omit terrainDataMaxLevel if unknown.'],
-    'quickstart.web.intro': ['解压 Web 发行包，通过 HTTP 打开 example.html。页面加载 terra_browser_bundle.js，按示例配置地形、影像服务及同版 Worker 和 Wasm 的路径。', 'Extract the Web archive and serve example.html over HTTP. It loads terra_browser_bundle.js and configures the terrain service, imagery, Worker and Wasm URLs.'],
-    'quickstart.web.body': ['通过 viewer.interaction 绑定指针或触控事件；通过 viewer.camera 提供确定性控制；并将 viewer.resize、pause、resume 与 destroy 接入宿主生命周期。', 'Bind pointer or touch events through viewer.interaction, use viewer.camera for deterministic controls, and call viewer.resize, pause, resume, and destroy with the host lifecycle.'],
+    'quickstart.terrainLevel': ['上例假设地形库最高为 20 级。terrainDataMaxLevel 接受 0 到 39 的整数，实际最高层级未知时请省略。影像矩阵编号由图源独立指定。', 'This example assumes terrain data up to level 20. Set terrainDataMaxLevel to an integer from 0 to 39 or omit it if the limit is unknown. The imagery source defines its own matrix identifiers.'],
+    'quickstart.web.intro': ['解压 Web 发行包，通过 HTTPS 或本机回环 HTTP 打开 example.html。下例使用同源数据服务和同包的 terra_browser_bundle.js、Worker 与 Wasm。传入 workerUrl 为 null 可使用 Direct。', 'Extract the Web archive and serve example.html over HTTPS or loopback HTTP. This example uses same-origin data and the terra_browser_bundle.js, Worker and Wasm files from one archive. Set workerUrl to null for Direct mode.'],
+    'quickstart.web.imagery': ['接入标准 TMS 或 WMTS 时，请参考包内 README.md。单域 HTTP/2 可使用固定地址，多域可在地址中使用 {s} 并提供 subdomains。工作站代理可选。', 'See README.md in the archive for TMS and WMTS examples. Use a fixed URL for a single HTTP/2 origin, or supply a URL containing {s} and a subdomains list. The workstation proxy is optional.'],
+    'quickstart.web.limits': ['桌面 Web 默认并发 8 个影像请求，maximumTextureRequests 上限为 48。maximumTileBytes 默认每片 512 KiB，超限响应会被拒绝。请按图源保证的最大响应体大小配置。', 'Desktop Web defaults to 8 concurrent imagery requests and supports up to 48 via maximumTextureRequests. maximumTileBytes defaults to 512 KiB per tile. Larger responses are rejected. Use a bound guaranteed by the source.'],
+    'quickstart.web.body': ['使用 viewer.camera 控制相机。将 viewer.resize、pause、resume 接入宿主生命周期，卸载时调用并等待 closeMap()。', 'Control the camera with viewer.camera. Call viewer.resize, pause and resume with the host lifecycle, then await closeMap() when the host unmounts.'],
     'quickstart.verify.title': ['验证下载内容', 'Verify the download'],
     'quickstart.verify.body': ['Web 发行包使用包内 manifest.json 校验各文件。原生归档的 SHA256SUMS 与发布清单随 GitHub Release 提供。', 'Use manifest.json inside the Web archive to verify its files. Native release checksums and manifests are available on GitHub.'],
     'quickstart.download': ['下载 v0.1.0', 'Download v0.1.0'],
@@ -221,9 +223,14 @@
     'demo.status.initializing': ['初始化中', 'Initializing'],
     'demo.status.loading': ['加载中', 'Loading'],
     'demo.status.refining': ['细化中', 'Refining'],
-    'demo.status.limited': ['精度受限', 'Quality limited'],
+    'demo.status.inactive': ['已暂停', 'Paused'],
+    'demo.status.contextLost': ['等待恢复画面', 'Waiting for graphics recovery'],
+    'demo.status.capacity-limited': ['资源容量受限', 'Resource limit'],
+    'demo.status.source-limited': ['数据源精度受限', 'Source resolution limit'],
+    'demo.status.degraded': ['画质下降', 'Reduced quality'],
     'demo.status.ready': ['就绪', 'Ready'],
     'demo.status.failed': ['失败', 'Failed'],
+    'demo.error.assets': ['未能加载地图组件，请刷新页面重试。', 'Map components failed to load. Refresh the page to retry.'],
     'demo.frame': ['帧', 'frame'],
     'demo.patches': ['地形块', 'patches'],
     'demo.draws': ['绘制', 'draws'],
@@ -241,6 +248,7 @@
     'demo.debug.target': ['目标', 'target'],
     'demo.debug.range': ['距离', 'range'],
     'demo.debug.tilt': ['倾角', 'tilt'],
+    'demo.debug.pitch': ['俯仰角', 'pitch'],
     'demo.debug.heading': ['方位', 'heading'],
     'demo.debug.terrain': ['地形', 'terrain'],
     'demo.debug.records': ['记录', 'records'],
@@ -276,7 +284,16 @@
     'demo.scenario.reverse': ['旋转—反向—停止', 'Rotate, reverse, stop'],
     'demo.scenario.oblique': ['大倾角环视', 'Oblique orbit'],
     'demo.scenario.roam': ['缩放漫游', 'Zoom and roam'],
-    'demo.scenario.run': ['运行 8 秒', 'Run 8 seconds'],
+    'demo.scenario.S1': ['S1 · 滚轮缩放', 'S1 · Wheel zoom'],
+    'demo.scenario.S2': ['S2 · 北京 → 巴黎', 'S2 · Beijing → Paris'],
+    'demo.scenario.S3': ['S3 · 斜视拖动', 'S3 · Oblique drag'],
+    'demo.scenario.S4': ['S4 · 延迟传输', 'S4 · Delayed transport'],
+    'demo.scenario.S5': ['S5 · 换源与画面恢复', 'S5 · Imagery and context recovery'],
+    'demo.scenario.S5Source': ['S5 · 需配置 reprojectedTiles', 'S5 · Requires reprojectedTiles'],
+    'demo.scenario.S6': ['S6 · 小程序预算', 'S6 · Mini budget'],
+    'demo.scenario.contextUnavailable': ['浏览器不支持模拟 WebGL 上下文丢失', 'Simulated WebGL context loss is unavailable'],
+    'demo.scenario.contextTimeout': ['恢复 WebGL 上下文超时', 'WebGL context recovery timed out'],
+    'demo.scenario.run': ['运行', 'Run'],
     'demo.scenario.stop': ['停止', 'Stop'],
     'demo.scenario.report': ['下载报告', 'Download report'],
     'demo.scenario.preparation': ['正在准备起点…', 'Preparing start…'],
@@ -395,14 +412,12 @@
   function setLanguage(value, persist) {
     const next = normalizeLanguage(value)
     if (persist !== false) storeLanguage(next)
-    const changed = next !== language
+    if (next === language) return
     language = next
     applyTranslations(document)
-    if (changed) {
-      window.dispatchEvent(new CustomEvent('terra-language-change', {
-        detail: { language }
-      }))
-    }
+    window.dispatchEvent(new CustomEvent('terra-language-change', {
+      detail: { language }
+    }))
   }
 
   function installSwitcher() {

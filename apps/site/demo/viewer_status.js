@@ -14,6 +14,22 @@
     return number + (english ? (kilometers ? ' km' : ' m') : (kilometers ? ' 公里' : ' 米'))
   }
 
+  function groundHeight(ground, english) {
+    if (!Number.isFinite(ground?.terrainHeightMeters) || ground.constraintSource === 'reference-sphere') return '—'
+    // A resident region supplies a local estimate until an eye sample arrives.
+    return (ground.constraintSource === 'resident-region' ? '≈ ' : '') + distance(ground.terrainHeightMeters, english)
+  }
+
+  function updateWalkControls(panel, camera, view) {
+    if (panel.hidden) return
+    const eye = (view || camera.getView()).schema === 'terra.eye-view.v1'
+    const pending = eye && camera.getWalkState().pending
+    panel.querySelector('#walk-enter').disabled = eye
+    panel.querySelector('#walk-forward').disabled = !eye || pending
+    panel.querySelector('#walk-stop').disabled = !pending
+    panel.querySelector('#walk-exit').disabled = !eye
+  }
+
   function degrees(value, positive, negative) {
     if (!Number.isFinite(value)) return '—'
     const tenths = Math.round(Math.abs(value) * 36000)
@@ -162,7 +178,7 @@
   // Called by a user gesture while the displayed snapshot is held. The
   // selection fallback works on HTTP and when Clipboard API is denied.
   // If both paths fail, leave the complete snapshot selected for Ctrl+C.
-  async function copyText(element) {
+  async function copyText(element, current = () => true) {
     const doc = element.ownerDocument, win = doc.defaultView
     const value = element.textContent
     if (!value) return 'unavailable'
@@ -172,6 +188,8 @@
         return 'copied'
       }
     } catch (_) { /* Clipboard permission may be unavailable. */ }
+    // A permission prompt can outlive the panel. Do not select a new snapshot.
+    if (!current()) return 'unavailable'
     const selection = win.getSelection()
     if (!selection) return 'unavailable'
     try {
@@ -196,7 +214,7 @@
   // lifetime and are never collected while the HUD or document is hidden.
   function observe(viewer, options) {
     const setTimer = options.setTimer || setTimeout, clearTimer = options.clearTimer || clearTimeout
-    let statusTimer = null, debugTimer = null, debugVisible = false, active = true, destroyed = false
+    let statusTimer = null, debugTimer = null, debugVisible = false, active = options.active !== false, destroyed = false
     const cancel = () => {
       if (statusTimer !== null) clearTimer(statusTimer)
       if (debugTimer !== null) clearTimer(debugTimer)
@@ -217,11 +235,16 @@
       options.onDiagnostics(viewer.diagnostics.snapshot())
       if (!destroyed && active && debugVisible) debugTimer = setTimer(diagnostics, 250)
     }
+    function refreshAll() {
+      cancel()
+      refresh()
+      if (debugVisible) diagnostics()
+    }
+    refresh()
     const events = ['statechange', 'camerachange', 'cameramotion']
     events.forEach(type => viewer.on(type, schedule))
-    refresh()
     return {
-      refresh,
+      refresh: refreshAll,
       setDebugVisible(visible) {
         debugVisible = Boolean(visible)
         if (debugTimer !== null) clearTimer(debugTimer)
@@ -230,8 +253,7 @@
       },
       setActive(value) {
         active = Boolean(value)
-        cancel()
-        if (active) { refresh(); if (debugVisible) diagnostics() }
+        refreshAll()
       },
       destroy() {
         destroyed = true
@@ -246,7 +268,8 @@
     const http = resources.terrainCache
     const streams = imagery?.streams
     const mib = bytes => Number.isFinite(bytes) ? (bytes / 1048576).toFixed(1) : '—'
-    const hits = imagery?.targetTiles > 0 ? (100 * imagery.cacheHits / imagery.targetTiles).toFixed(1) + '%' : '—'
+    const hits = imagery?.targetTiles > 0 && Number.isFinite(imagery.cacheHits)
+      ? (100 * imagery.cacheHits / imagery.targetTiles).toFixed(1) + '%' : '—'
     return [
       text('demo.debug.atomic') + ' ' + tasks.maximumAtomicMs.toFixed(1) + ' ms' +
         (tasks.maximumAtomicOperation ? ' · ' + tasks.maximumAtomicOperation : ''),
@@ -268,5 +291,5 @@
     ]
   }
 
-  return { distance, center, scale, observe, setText, preserveText, copyText, streamingLines }
+  return { distance, groundHeight, updateWalkControls, center, scale, observe, setText, preserveText, copyText, streamingLines }
 })

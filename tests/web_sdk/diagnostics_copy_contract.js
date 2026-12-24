@@ -142,6 +142,23 @@ module.exports = async function ({evaluate, call}) {
     await mapClick()
     await until('resumed diagnostics',`document.getElementById('debug-pause').getAttribute('aria-pressed')==='false' &&
       document.getElementById('debug-text').textContent!==${JSON.stringify(frozen)}`)
+    // A denied permission prompt from a closed panel must not select or copy
+    // the replacement snapshot, even when diagnostics were immediately reopened.
+    assert(await evaluate(`(async()=>{
+      const toggle=document.getElementById('debug-toggle'),copy=document.getElementById('debug-copy')
+      let deny
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+        writeText(){return new Promise((_,reject)=>{deny=reject})}
+      }})
+      copy.click()
+      toggle.click()
+      toggle.click()
+      deny(Error('permission denied'))
+      await Promise.resolve()
+      await Promise.resolve()
+      delete navigator.clipboard
+      return !copy.disabled && getSelection().isCollapsed && !document.getElementById('debug-copy-status').textContent
+    })()`), 'A late clipboard rejection changed the reopened HUD')
     await click('debug-toggle')
     await until('closed HUD',"document.getElementById('debug-panel').hidden")
     const closedReads=await evaluate('window.__copyContract.reads')

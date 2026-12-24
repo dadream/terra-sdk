@@ -52,6 +52,7 @@ const copies = [
   ['apps/site/site.js', 'site.js'],
   ['apps/site/demo/styles.css', 'demo/styles.css'],
   ['apps/site/demo/app.js', 'demo/app.js'],
+  ['adapters/browser/imagery_stream.js', 'demo/imagery_stream.js'],
   ['apps/site/demo/viewer_status.js', 'demo/viewer_status.js'],
   ['apps/miniprogram/utils/lightweight_scenarios.js', 'demo/lightweight_scenarios.js'],
   ['tests/benchmarks/navigation/scenarios.js', 'demo/navigation_scenarios.js'],
@@ -72,6 +73,7 @@ const assetRevision = crypto.createHash('sha256').update(workerSource).update(fs
   .update(fs.readFileSync(path.join(output, 'site.js')))
   .update(fs.readFileSync(path.join(output, 'styles.css')))
   .update(fs.readFileSync(path.join(output, 'demo/app.js')))
+  .update(fs.readFileSync(path.join(output, 'demo/imagery_stream.js')))
   .update(fs.readFileSync(path.join(output, 'demo/viewer_status.js')))
   .update(fs.readFileSync(path.join(output, 'demo/lightweight_scenarios.js')))
   .update(fs.readFileSync(path.join(output, 'demo/navigation_scenarios.js')))

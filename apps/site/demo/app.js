@@ -75,6 +75,7 @@
   }
   const state = {
     viewer: null,
+    lifetime: new AbortController(),
     interactionMode: 'move',
     debugVisible: false,
     debugPaused: false,
@@ -89,6 +90,13 @@
     environmentFrame: null,
     resizeObserver: null,
     destroyed: false
+  }
+  if (!sdk || !viewerStatus || !i18n) {
+    document.documentElement.dataset.terraStatus = 'failed'
+    elements.runtime.textContent = i18n ? text('demo.status.failed') : '失败'
+    elements.error.textContent = i18n ? text('demo.error.assets') : '未能加载地图组件，请刷新页面重试。'
+    elements.error.hidden = false
+    return
   }
   const debugReadout = viewerStatus.preserveText([elements.debugText])
   const liveReadouts = viewerStatus.preserveText([
@@ -132,8 +140,8 @@
   window.addEventListener('terra-language-change', () => {
     updateStaticLabels()
     if (state.statusObserver) state.statusObserver.refresh()
-    if (state.debugVisible && !state.debugPaused && state.viewer) diagnostics(state.viewer.diagnostics.snapshot())
-  })
+    else renderFlight()
+  }, {signal: state.lifetime.signal})
 
   function installCanvasAdapter() {
     canvas.createImage = () => {
@@ -169,8 +177,12 @@
   }
 
   function browserRequest(options) {
-    return sdk.transport.browserRequest(Object.assign({}, options,
+    // A simulated S4 request may reach this adapter after its delay expires.
+    if (state.destroyed) throw new DOMException('Viewer closed', 'AbortError')
+    const task = sdk.transport.browserRequest(Object.assign({}, options,
       {url: rewriteLoopbackUrl(options.url)}))
+    if (!options.responseType) state.manifestRequest = task
+    return task
   }
 
   function imageryProfile(name) {
@@ -379,8 +391,6 @@
     const altitude = isGlobe
       ? (current.cameraGround && current.cameraGround.eyeHeightMeters)
       : view.rangeMeters
-    const ground = current.cameraGround && current.cameraGround.terrainSampleAvailable
-      ? current.cameraGround.terrainHeightMeters : null
     elements.compass.style.transform = `rotate(${-Number(view.headingDegrees || 0)}deg)`
     const topView = !eyeMode && Math.abs(view.tiltDegrees || 0) < 1
     const viewAction = text(topView ? 'demo.view.tilt' : 'demo.view.top')
@@ -399,7 +409,7 @@
       viewerStatus.setText(elements.cameraHeight, viewerStatus.distance(altitude, english))
       viewerStatus.setText(elements.centerLabel, text(eyeMode ? 'demo.eyePosition' : 'demo.center'))
       viewerStatus.setText(elements.center, viewerStatus.center(view))
-      viewerStatus.setText(elements.groundHeight, viewerStatus.distance(ground, english))
+      viewerStatus.setText(elements.groundHeight, viewerStatus.groundHeight(current.cameraGround, english))
       elements.scaleReadout.hidden = !scale
       if (scale) {
         elements.scaleReadout.title = text('demo.scale')
@@ -418,9 +428,10 @@
 
   function setDebugPaused(paused) {
     state.debugPaused = Boolean(paused)
-    debugReadout.setPaused(state.debugPaused || state.debugCopying)
+    const frozen = state.debugPaused || state.debugCopying
+    debugReadout.setPaused(frozen)
     updateDebugControls()
-    if (state.statusObserver) state.statusObserver.setDebugVisible(state.debugVisible && !state.debugPaused)
+    if (state.statusObserver) state.statusObserver.setDebugVisible(state.debugVisible && !frozen)
   }
 
   function setDebugVisible(visible) {
@@ -429,26 +440,31 @@
     elements.scenarioControls.hidden = !state.debugVisible || !isGlobe
     elements.debugToggle.setAttribute('aria-pressed', String(state.debugVisible))
     if (!state.debugVisible) {
+      state.debugCopying = false
       state.debugCopyResult = null
       debugReadout.release()
       setDebugPaused(false)
-    } else if (state.statusObserver) state.statusObserver.setDebugVisible(!state.debugPaused)
+    } else if (state.statusObserver) {
+      viewerStatus.updateWalkControls(elements.scenarioControls, state.viewer.camera)
+      state.statusObserver.setDebugVisible(!state.debugPaused)
+    }
   }
 
   async function copyDiagnostics() {
-    if (state.debugCopying || !elements.debugText.textContent) return
-    state.debugCopying = true
-    debugReadout.setPaused(true)
-    updateDebugControls()
+    if (state.destroyed || !state.debugVisible || state.debugCopying || !elements.debugText.textContent) return
+    const copy = state.debugCopying = {}
+    const current = () => !state.destroyed && state.debugCopying === copy
+    state.debugCopyResult = null
+    setDebugPaused(state.debugPaused)
     try {
-      const result = await viewerStatus.copyText(elements.debugText)
+      const result = await viewerStatus.copyText(elements.debugText, current)
+      if (!current()) return
       state.debugCopyResult = result === 'copied' ? 'demo.debug.copied' :
         result === 'selected' ? 'demo.debug.copyManual' : 'demo.debug.copyUnavailable'
     } finally {
-      state.debugCopying = false
-      if (!state.destroyed) {
-        debugReadout.setPaused(state.debugPaused)
-        updateDebugControls()
+      if (current()) {
+        state.debugCopying = false
+        setDebugPaused(state.debugPaused)
       }
     }
   }
@@ -557,10 +573,7 @@
       liveReadouts.write(elements.attribution, imageryProfile(current.imageryId).attribution)
     }
     const view = current.view || {}, eyeMode = view.schema === 'terra.eye-view.v1'
-    document.getElementById('walk-enter').disabled = eyeMode
-    document.getElementById('walk-forward').disabled = !eyeMode || Boolean(current.walk && current.walk.pending)
-    document.getElementById('walk-stop').disabled = !current.walk || !current.walk.pending
-    document.getElementById('walk-exit').disabled = !eyeMode
+    viewerStatus.updateWalkControls(elements.scenarioControls, state.viewer.camera, view)
     for (const id of ['zoom-in', 'zoom-out', 'top-down', 'tilt-45', 'observe-sun'])
       document.getElementById(id).disabled = eyeMode
     updateMapStatus(current, view)
@@ -572,13 +585,15 @@
       current.imageryId
     ].join(' · '))
     const scene = current.scene
-    const label = scene.status === 'failed' ? 'failed' : scene.ready ? 'ready'
-      : ['capacity-limited', 'source-limited', 'degraded'].includes(scene.status) ? 'limited'
-      : scene.status === 'refining' ? 'refining' : 'loading'
-    liveReadouts.write(elements.runtime, text('demo.status.' + label))
-    liveReadouts.write(elements.sceneReadiness, text('demo.scene.label') + ': ' +
-      text('demo.status.' + label))
+    const label = text('demo.status.' + (scene.status === 'inactive' && current.contextLost ? 'contextLost' : scene.status))
+    liveReadouts.write(elements.runtime, label)
+    liveReadouts.write(elements.sceneReadiness, text('demo.scene.label') + ': ' + label)
     document.documentElement.dataset.terraStatus = scene.status
+    if (scene.error) showError(scene.error, true)
+    else if (state.sceneError) {
+      state.sceneError = false
+      elements.error.hidden = true
+    }
   }
 
   function diagnostics(snapshot) {
@@ -588,8 +603,12 @@
     const ground = status.cameraGround || {}
     const value = [
       text('demo.debug.modeLabel') + ' ' + status.profile + ' · ' + status.scene.status,
+      text('demo.imagery') + ' ' + (status.imageryId || '—'),
       text(status.view.schema === 'terra.eye-view.v1' ? 'demo.eyePosition' : 'demo.center') + ' ' + viewerStatus.center(status.view),
-      text('demo.debug.range') + ' ' + number(status.view.rangeMeters, 1) + ' m',
+      ...(Number.isFinite(status.view.rangeMeters) ? [text('demo.debug.range') + ' ' + number(status.view.rangeMeters, 1) + ' m'] : []),
+      ...(isGlobe ? [text('demo.debug.heading') + ' ' + number(status.view.headingDegrees, 1) + '° · ' +
+        (Number.isFinite(status.view.pitchDegrees) ? text('demo.debug.pitch') + ' ' + number(status.view.pitchDegrees, 1) :
+          text('demo.debug.tilt') + ' ' + number(status.view.tiltDegrees, 1)) + '°'] : []),
       text('demo.draws') + ' ' + status.renderer.draws.submitted,
       text('demo.debug.handoff') + ' ' + status.renderer.transition.handoff.phase,
       text('demo.debug.inputSubmit') + ' ' + number(timing.inputToSubmit.p95Ms, 1) + ' ms',
@@ -610,7 +629,7 @@
         ' → ' + (ground.constraintSource || 'unknown')] : []),
       ...(ground.sampling ? [text('demo.debug.groundSample')] : []),
       ...status.scene.waitingReasons, ...status.scene.limitationReasons,
-      ...(status.resources.reason ? [status.resources.reason] : [])
+      ...[status.scene.error, status.resources.reason].filter(Boolean).map(sdk.common.redactSensitiveText)
     ].join('\n')
     debugReadout.render('diagnostics', () => {
       viewerStatus.setText(elements.debugText, value)
@@ -618,14 +637,54 @@
     })
   }
 
-  function showError(error) {
-    const message = sdk && sdk.common
-      ? sdk.common.redactSensitiveText(error.message || String(error))
-      : String(error)
+  function showError(error, sceneError = false) {
+    if (state.destroyed) return
+    const message = sdk.common.redactSensitiveText(error.message || String(error))
+    state.sceneError = sceneError
     elements.error.hidden = false
     liveReadouts.write(elements.error, message)
     liveReadouts.write(elements.runtime, text('demo.status.failed'))
     document.documentElement.dataset.terraStatus = 'failed'
+  }
+
+  // Once loss has been requested, even a stopped S5 must restore the live
+  // canvas. Only page teardown can abandon restoration and drop the handlers.
+  function restoreContext() {
+    return new Promise((resolve, reject) => {
+      const signal = state.lifetime.signal
+      const gl = canvas.getContext('webgl2') || canvas.getContext('webgl')
+      const extension = gl && gl.getExtension('WEBGL_lose_context')
+      if (!extension) return reject(Error(text('demo.scenario.contextUnavailable')))
+      let restore
+      const done = error => {
+        clearTimeout(deadline)
+        clearTimeout(restore)
+        canvas.removeEventListener('webglcontextlost', lost)
+        canvas.removeEventListener('webglcontextrestored', restored)
+        signal.removeEventListener('abort', cancel)
+        if (error) reject(error)
+        else resolve()
+      }
+      const cancel = () => done(Error('Navigation scenario cancelled'))
+      const restored = () => done()
+      const lost = event => {
+        event.preventDefault()
+        restore = setTimeout(() => {
+          try { extension.restoreContext() } catch (error) { done(error) }
+        }, 32)
+      }
+      const deadline = setTimeout(() => done(Error(text('demo.scenario.contextTimeout'))), 5000)
+      if (signal.aborted) return cancel()
+      canvas.addEventListener('webglcontextlost', lost)
+      canvas.addEventListener('webglcontextrestored', restored)
+      signal.addEventListener('abort', cancel)
+      try { extension.loseContext() } catch (error) { done(error) }
+    })
+  }
+
+  function scenarioPhase(phase) {
+    state.scenarioPhase = phase
+    liveReadouts.write(elements.scenarioStatus, text('demo.scenario.' + phase))
   }
 
   async function runScenario(name) {
@@ -639,32 +698,33 @@
     const controller = new AbortController()
     state.scenarioController = controller
     renderFlight()
+    elements.scenarioName.value = name
+    elements.scenarioName.disabled = true
+    if (name === 'S5') elements.imagery.disabled = true
     elements.scenarioRun.disabled = true
     elements.scenarioStop.disabled = false
     elements.scenarioReport.disabled = true
     state.scenarioResult = null
     try {
       if (window.TerraLightweightScenarios.names.includes(name)) {
-        const host = {signal: controller.signal, input: 'DOM wheel', frame: cb => requestAnimationFrame(cb), cancelFrame: id => cancelAnimationFrame(id),
-          now: () => performance.now(), fault: state.fault, firstSource: imageryProfile('blue-marble'),
+        scenarioPhase('motion')
+        const host = {
+          signal: controller.signal, input: 'DOM wheel', frame: cb => requestAnimationFrame(cb), cancelFrame: id => cancelAnimationFrame(id),
+          now: () => performance.now(), fault: state.fault, firstSource: imageryProfile(elements.imagery.value),
+          get restore() { return !state.destroyed },
           wheel: delta => canvas.dispatchEvent(new WheelEvent('wheel', {deltaY:delta, clientX:canvas.clientWidth/2, clientY:canvas.clientHeight/2, cancelable:true})),
-          restoreContext: () => new Promise((resolve,reject) => {
-            const gl=canvas.getContext('webgl2') || canvas.getContext('webgl'), ext=gl && gl.getExtension('WEBGL_lose_context')
-            if (!ext) {reject(Error('Context loss extension unavailable'));return}
-            let restore
-            const done=error=>{clearTimeout(timer);clearTimeout(restore);canvas.removeEventListener('webglcontextlost',lost);
-              canvas.removeEventListener('webglcontextrestored',restored);controller.signal.removeEventListener('abort',cancel);error?reject(error):resolve()}
-            const restored=()=>done(), cancel=()=>done(Error('Navigation scenario cancelled'))
-            const lost=()=>{restore=setTimeout(()=>ext.restoreContext(),32)}
-            const timer=setTimeout(()=>done(Error('Context restore timed out')),5000)
-            canvas.addEventListener('webglcontextlost',lost); canvas.addEventListener('webglcontextrestored',restored)
-            controller.signal.addEventListener('abort',cancel);ext.loseContext()
-          })}
-        const reprojected=new URLSearchParams(location.search).get('reprojectedTiles')
-        if (reprojected) host.secondSource=sdk.viewer.createTmsImagerySource({id:'mercator-4326',url:reprojected,
-          texture:{level_zero_columns:4,level_zero_rows:2,crs:'EPSG:4326'}})
-        const report=await window.TerraLightweightScenarios.run(state.viewer,name,host)
-        state.scenarioResult=report;elements.scenarioReport.disabled=false
+          restoreContext
+        }
+        if (name === 'S5') {
+          const url = parameters.get('reprojectedTiles')
+          if (!url) throw Error(text('demo.scenario.S5Source'))
+          host.secondSource = sdk.viewer.createTmsImagerySource({id: 'mercator-4326', url,
+            texture: {level_zero_columns: 4, level_zero_rows: 2, crs: 'EPSG:4326'}})
+        }
+        const report = await window.TerraLightweightScenarios.run(state.viewer, name, host)
+        scenarioPhase('complete')
+        state.scenarioResult = report
+        elements.scenarioReport.disabled = false
         return report
       }
       const configuration = name === 'oblique-reverse' ? await fetch('/demo/oblique-reverse.json',
@@ -673,28 +733,33 @@
           return response.json()
         }) : undefined
       const report = await window.TerraNavigationScenarios.run(state.viewer, name, {
-        signal: controller.signal, configuration,
-        onPhase(phase) {
-          state.scenarioPhase = phase
-          liveReadouts.write(elements.scenarioStatus, text('demo.scenario.' + phase))
-        }
+        signal: controller.signal, configuration, onPhase: scenarioPhase
       })
       state.scenarioResult = report
       elements.scenarioReport.disabled = false
       return report
     } catch (error) {
+      scenarioPhase(controller.signal.aborted ? 'cancelled' : 'failed')
       state.scenarioResult = error.report || null
       elements.scenarioReport.disabled = !state.scenarioResult
       throw error
     } finally {
       state.scenarioController = null
       renderFlight()
+      elements.scenarioName.disabled = false
+      if (name === 'S5' && !state.destroyed) elements.imagery.disabled = !isGlobe
       elements.scenarioRun.disabled = false
       elements.scenarioStop.disabled = true
     }
   }
 
   function wireScenarios() {
+    if (!parameters.get('reprojectedTiles')) {
+      const option = elements.scenarioName.querySelector('[value="S5"]')
+      option.disabled = true
+      option.dataset.i18n = 'demo.scenario.S5Source'
+      option.textContent = text(option.dataset.i18n)
+    }
     elements.scenarioRun.addEventListener('click', () => {
       runScenario(elements.scenarioName.value).catch(error => {
         if (error.message !== 'Navigation scenario cancelled') showError(error)
@@ -714,8 +779,10 @@
   }
 
   function destroy() {
-    if (state.destroyed) return
+    if (state.destroyed) return state.closing
     state.destroyed = true
+    state.lifetime.abort()
+    state.manifestRequest?.abort()
     if (state.scenarioController) state.scenarioController.abort()
     if (state.statusObserver) state.statusObserver.destroy()
     debugReadout.destroy()
@@ -727,8 +794,39 @@
     }
     if (state.resizeObserver) state.resizeObserver.disconnect()
     if (state.inputBinding) state.inputBinding.destroy()
-    if (state.viewer) state.viewer.destroy()
+    const viewer = state.viewer
     state.viewer = null
+    elements.imagery.disabled = true
+    // An in-progress create owns the SDK until it settles. Never bind a
+    // late viewer to the page, and let explicit callers await actual cleanup.
+    state.closing = viewer ? viewer.destroy() : state.creating?.then(late => late.destroy(), () => {})
+    return state.closing
+  }
+
+  function resizeViewport() {
+    if (!state.viewer || state.suspended) return
+    const next = viewport(), previous = state.viewport
+    // Even a no-op resize ends the SDK gesture and starts a new selection.
+    if (next.width === previous.width && next.height === previous.height &&
+        next.devicePixelRatio === previous.devicePixelRatio) return
+    state.viewer.resize(next)
+    state.viewport = next
+  }
+
+  function visibilityChanged(event) {
+    const suspended = event.type === 'pagehide' || document.hidden
+    if (!state.viewer || state.suspended === suspended) return
+    state.suspended = suspended
+    if (suspended) {
+      state.statusObserver.setActive(false)
+      if (state.scenarioController) state.scenarioController.abort()
+      stopManualFlight()
+      state.viewer.pause()
+    } else {
+      state.viewer.resume()
+      resizeViewport()
+      state.statusObserver.setActive(true)
+    }
   }
 
   async function main() {
@@ -750,7 +848,9 @@
         ? '/terra/v1/datasets/globe/manifest'
         : '/terra/v1/datasets/ps-1k/manifest',
       wasmUrl: '/assets/terra_sdk.wasm',
-      fetchTextures: (url, options) => fetch(rewriteLoopbackUrl(url), options),
+      fetchTextures: (url, options) => state.destroyed
+        ? Promise.reject(new DOMException('Viewer closed', 'AbortError'))
+        : fetch(rewriteLoopbackUrl(url), options),
       workerUrl: '/assets/terra_worker.js' +
         new URL(document.currentScript && document.currentScript.src ||
           document.querySelector('script[src*="app.js"]').src, window.location.href).search,
@@ -764,6 +864,7 @@
     if (['mini', 'mobile', 'desktop'].includes(profile)) options.profile = profile
     if (profile === 'mini' || parameters.get('execution') === 'direct') options.workerUrl = null
     if (isGlobe) {
+      options.configureImageTransport = window.TerraWorkstationImagery
       options.initialTarget = {
         longitudeDegrees: 116.4074,
         latitudeDegrees: 39.9042
@@ -776,29 +877,24 @@
         options.terrainDataMaxLevel = 20
       }
     }
-    state.viewer = await sdk.viewer.TerraViewer.create(options)
+    state.creating = sdk.viewer.TerraViewer.create(options)
+    const viewer = await state.creating
+    state.creating = state.manifestRequest = null
+    if (state.destroyed) return
+    state.viewer = viewer
+    state.viewport = options.viewport
+    state.suspended = document.hidden
+    if (state.suspended) viewer.pause()
     wirePointerInteraction()
+    elements.imagery.disabled = !isGlobe
     liveReadouts.write(elements.attribution, imagery.attribution)
-    state.resizeObserver = new ResizeObserver(() => {
-      if (state.viewer) state.viewer.resize(viewport())
-    })
+    state.resizeObserver = new ResizeObserver(resizeViewport)
     state.resizeObserver.observe(canvas)
-    state.statusObserver = viewerStatus.observe(state.viewer, {
-      onStatus: renderStatus, onDiagnostics: diagnostics
+    window.addEventListener('resize', resizeViewport, {signal: state.lifetime.signal})
+    state.statusObserver = viewerStatus.observe(viewer, {
+      active: !document.hidden, onStatus: renderStatus, onDiagnostics: diagnostics
     })
-    state.statusObserver.setActive(!document.hidden)
-    document.addEventListener('visibilitychange', () => {
-      if (!state.viewer) return
-      state.statusObserver.setActive(!document.hidden)
-      if (document.hidden) {
-        if (state.scenarioController) state.scenarioController.abort()
-        stopManualFlight()
-        state.viewer.pause()
-      }
-      else state.viewer.resume()
-    })
-    window.addEventListener('pagehide', destroy, { once: true })
-    window.addEventListener('beforeunload', destroy, { once: true })
+    document.addEventListener('visibilitychange', visibilityChanged, {signal: state.lifetime.signal})
     window.__terraProductDemo = {
       mode,
       viewer: state.viewer,
@@ -809,5 +905,14 @@
     if (parameters.get('scenario') === 'S6' && parameters.get('profile') === 'mini') await runScenario('S6')
   }
 
-  main().catch(showError)
+  window.addEventListener('pagehide', event => {
+    if (event.persisted) visibilityChanged(event)
+    else destroy()
+  }, {signal: state.lifetime.signal})
+  window.addEventListener('pageshow', visibilityChanged, {signal: state.lifetime.signal})
+  main().catch(error => {
+    if (state.destroyed || error.message === 'Navigation scenario cancelled') return
+    showError(error)
+    if (!window.__terraProductDemo) return destroy()
+  })
 })()

@@ -122,7 +122,7 @@ button[aria-pressed="true"] { color: #d7fff3; border-color: rgba(120, 223, 197, 
 .environment-range input { width: 100%; }
 .environment-range output { color: var(--ink); text-align: right; }
 .environment-range input:disabled { opacity: .35; }
-.scenario-controls { top: 76px; right: 16px; display: flex; flex-wrap: wrap; gap: 6px; width: min(570px, calc(100% - 32px)); padding: 10px; }
+.scenario-controls { top: 76px; right: 16px; display: flex; flex-wrap: wrap; gap: 6px; width: min(570px, calc(100% - 32px)); max-height: 100px; overflow-y: auto; padding: 10px; }
 .scenario-controls button, .scenario-controls select { min-height: 32px; padding: 0 9px; font-size: 11px; }
 #scenario-status { align-self: center; color: #b4c9c1; font-size: 11px; }
 .debug-panel { top: 180px; right: 16px; width: min(570px, calc(100% - 32px)); max-height: calc(100% - 248px); margin: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; overflow: hidden; color: #dbe8e0; font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; }
@@ -132,7 +132,7 @@ button[aria-pressed="true"] { color: #d7fff3; border-color: rgba(120, 223, 197, 
 .debug-text { min-height: 0; margin: 0; overflow: auto; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; user-select: text; }
 .debug-text:focus-visible { outline: 1px solid var(--green); outline-offset: 2px; }
 .status-bar, .runtime-badge, .flight-progress, #scene-readiness, #scenario-status, .error-banner { user-select: text; }
-.error-banner { right: 16px; bottom: 115px; max-width: min(520px, calc(100% - 32px)); padding: 12px 15px; border-color: #b3584d; background: #351713; color: #ffd5ce; }
+.error-banner { right: 16px; bottom: 115px; max-width: min(520px, calc(100% - 32px)); max-height: 36%; overflow: auto; overflow-wrap: anywhere; padding: 12px 15px; border-color: #b3584d; background: #351713; color: #ffd5ce; }
 
 body[data-mode="planar"] .imagery-control, body[data-mode="planar"] #environment-toggle, body[data-mode="planar"] .environment-panel, body[data-mode="planar"] .flight-card, body[data-mode="planar"] #ground-readout { display: none; }
 body[data-mode="planar"] .interaction-settings { margin-top: 0; border-top: 0; }

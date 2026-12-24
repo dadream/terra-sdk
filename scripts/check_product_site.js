@@ -18,6 +18,7 @@ const required = [
   'demo/planar/index.html',
   'demo/styles.css',
   'demo/app.js',
+  'demo/imagery_stream.js',
   'demo/viewer_status.js',
   'demo/navigation_scenarios.js',
   'demo/oblique-reverse.json',
@@ -60,7 +61,10 @@ if (web.schema !== 'terra.web-release.v1' || web.version !== release.version ||
     web.files['terra_sdk.wasm'] !== release.runtime.wasmSha256)
   throw Error('Web archive and demo runtime metadata differ')
 for (const file of ['terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.wasm']) {
-  const actual = hash(fs.readFileSync(path.join(output, 'assets', file)))
+  const bytes = fs.readFileSync(path.join(output, 'assets', file))
+  if (bytes.includes('x-terra-imagery-stream') || bytes.includes('application/vnd.terra.tiles-v1'))
+    throw Error('Workstation imagery protocol leaked into ' + file)
+  const actual = hash(bytes)
   if (actual !== web.files[file] || actual !== hash(unpack(file)))
     throw Error('Web archive and demo differ for ' + file)
 }
@@ -127,6 +131,12 @@ if (fs.statSync(path.join(output, 'assets/terra_sdk.wasm')).size < 10000) {
   throw new Error('Terra Wasm artifact is incomplete')
 }
 const demo = fs.readFileSync(path.join(output, 'demo/app.js'), 'utf8')
+if (!bundle.includes('configureImageTransport') ||
+    !demo.includes('options.configureImageTransport = window.TerraWorkstationImagery') ||
+    hash(fs.readFileSync(path.join(output, 'demo/imagery_stream.js'))) !==
+    hash(fs.readFileSync(path.join(__dirname, '../adapters/browser/imagery_stream.js')))) {
+  throw new Error('Product demo imagery transport adapter is missing or out of date')
+}
 if (!demo.includes('fetch(rewriteLoopbackUrl(url), options)') ||
     !demo.includes("workerUrl: '/assets/terra_worker.js'")) {
   throw new Error('Product demo is missing its Worker or texture fetch URL adapter')
@@ -156,6 +166,8 @@ for (const mode of ['globe', 'planar']) {
     /src="\/assets\/terra_browser_bundle\.js\?rev=([0-9a-f]{12})"/.exec(html)
   const statusMatch =
     /src="\/demo\/viewer_status\.js\?rev=([0-9a-f]{12})"/.exec(html)
+  const imageryMatch =
+    /src="\/demo\/imagery_stream\.js\?rev=([0-9a-f]{12})"/.exec(html)
   const appMatch =
     /src="\/demo\/app\.js\?rev=([0-9a-f]{12})"/.exec(html)
   const scenarioMatch =
@@ -164,10 +176,12 @@ for (const mode of ['globe', 'planar']) {
     /src="\/site\.js\?rev=([0-9a-f]{12})"/.exec(html)
   const styleMatch =
     /href="\/demo\/styles\.css\?rev=([0-9a-f]{12})"/.exec(html)
-  if (!bundleMatch || !statusMatch || !appMatch || !scenarioMatch || !siteMatch || !styleMatch) {
+  if (!bundleMatch || !statusMatch || !imageryMatch || !appMatch || !scenarioMatch || !siteMatch || !styleMatch) {
     throw new Error(`${mode} demo is missing versioned runtime assets`)
   }
+  if (imageryMatch.index > appMatch.index) throw Error('Imagery adapter must load before the demo')
   if (bundleMatch[1] !== statusMatch[1] ||
+      bundleMatch[1] !== imageryMatch[1] ||
       bundleMatch[1] !== appMatch[1] ||
       bundleMatch[1] !== scenarioMatch[1] ||
       bundleMatch[1] !== siteMatch[1] ||
