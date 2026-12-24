@@ -225,7 +225,8 @@ void test_fragment_caps_profiles() {
             "HorizonBaseRing exceeded configured max_horizon_fragments cap");
   }
 
-  // Dynamic live shrink 150 -> 72 -> 48.
+  // Include odd limits. A leaf containing both fragments cannot be split
+  // when only one slot remains.
   cylindrical_lod_controller lod;
   lod.configure(6378000.0, 64U, 24U, 8192U);
   lod_update_budget budget;
@@ -236,7 +237,7 @@ void test_fragment_caps_profiles() {
   budget.base_ring_radius_metres = 185000.0;
   budget.base_ring_threshold = 0.015F;
   budget.horizon_max_level = 18U;
-  for (std::size_t cap : {std::size_t(150U), std::size_t(72U), std::size_t(48U)}) {
+  for (std::size_t cap : {std::size_t(150U), std::size_t(73U), std::size_t(72U), std::size_t(49U), std::size_t(48U)}) {
     budget.max_horizon_fragments = cap;
     const auto stats = run_to_convergence(lod, threshold, nadir, budget);
     require(stats.converged, "dynamic cap shrink did not converge");
@@ -305,7 +306,7 @@ void test_ring_cap_convergence_no_waiting_stall() {
       cam2.set_distance(14000.0);
       cam2.set_tilt_radians(0.0);
       const camera_snapshot snap2 = cam2.snapshot();
-      for (std::size_t cap : {std::size_t(150U), std::size_t(72U), std::size_t(48U)}) {
+      for (std::size_t cap : {std::size_t(150U), std::size_t(73U), std::size_t(72U), std::size_t(49U), std::size_t(48U)}) {
         if (width == 880 && cap != 150U) continue;
         cylindrical_lod_controller lod;
         lod.configure(6378000.0, 64U, 30U, 8192U);

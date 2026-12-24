@@ -796,6 +796,11 @@ struct cylindrical_lod_controller::implementation {
   // Dense membership changes with each atomic topology mutation. Map nodes
   // keep stable addresses while level maps move in the outer vector.
   std::vector<active_node> active_leaves, active_parents;
+  struct ring_candidate {
+    active_node leaf;
+    double distance;
+  };
+  std::vector<ring_candidate> ring_order;
   std::set<candidate, refine_less> desired_refinements;
   std::set<candidate, refine_less> ready_refinements;
   std::set<candidate, coarsen_less> ready_coarsenings;
@@ -2082,35 +2087,38 @@ struct cylindrical_lod_controller::implementation {
       return;
     }
     const std::size_t ring_max = current_ring_max_level();
+    // This pass completes the snapshot, after the cooperative time checks.
+    // Compute each eligible leaf's distance once, even when the camera moves
+    // across a large ring. The nearest whole leaf that fits still wins.
+    ring_order.clear();
     for (const auto& leaf : active_leaves) {
       leaf.state->base_ring_suppressed =
           leaf.level <= ring_max && leaf.state->accounted_ring_fragment_mask != 0U;
-    }
-    std::size_t kept = 0U;
-    while (kept < evaluated_max_horizon_fragments) {
-      node* best = nullptr;
-      double best_d = std::numeric_limits<double>::max();
-      std::size_t best_level = 0U;
-      std::size_t best_frags = 0U;
-      for (const auto& leaf : active_leaves) {
-        if (!leaf.state->base_ring_suppressed) continue;
-        std::size_t frags = 0U;
-        double d = std::numeric_limits<double>::max();
-        for (std::size_t f = 0U; f < 2U; ++f) {
-          if (!leaf.state->has_fragment[f]) continue;
-          ++frags;
+      if (!leaf.state->base_ring_suppressed) continue;
+      double d = std::numeric_limits<double>::max();
+      for (std::size_t f = 0U; f < 2U; ++f) {
+        if (leaf.state->has_fragment[f])
           d = std::min(d, distance_to(leaf.state->bounds[f], view.ground_target));
-        }
-        if (kept + frags > evaluated_max_horizon_fragments) continue;
-        if (!best || d < best_d || (d == best_d && (leaf.level < best_level ||
-            (leaf.level == best_level && morton_less()(leaf.state->diamond.id(), best->diamond.id()))))) {
-          best = leaf.state; best_d = d; best_level = leaf.level; best_frags = frags;
-        }
       }
-      if (!best) break;
+      ring_order.push_back({leaf, d});
+    }
+    const auto farther = [](const ring_candidate& a, const ring_candidate& b) {
+      if (a.distance != b.distance) return a.distance > b.distance;
+      if (a.leaf.level != b.leaf.level) return a.leaf.level > b.leaf.level;
+      return morton_less()(b.leaf.state->diamond.id(), a.leaf.state->diamond.id());
+    };
+    std::make_heap(ring_order.begin(), ring_order.end(), farther);
+    std::size_t kept = 0U;
+    while (kept < evaluated_max_horizon_fragments && !ring_order.empty()) {
+      auto* best = ring_order.front().leaf.state;
+      std::pop_heap(ring_order.begin(), ring_order.end(), farther);
+      ring_order.pop_back();
+      const std::size_t best_frags = best->has_fragment[0] + best->has_fragment[1];
+      if (kept + best_frags > evaluated_max_horizon_fragments) continue;
       best->base_ring_suppressed = false;
       kept += best_frags;
     }
+    ring_order.clear();
     any_ring_suppressed = true;
   }
 
