@@ -43,6 +43,69 @@ class TiltDetailTest(unittest.TestCase):
                                for order in itertools.permutations(final))
                 self.assertEqual(minimum_behind(Counter(current), Counter(final), gap), matching)
 
+    def test_release_skipped_preserves_other_samples(self):
+        case = sample()
+        points = case['checkpoints']
+        points['release'] = dict(executed=False, skippedReason='hal_validating', at=304)
+        historical = analyze(case)
+        self.assertEqual(historical['elapsedOrigin'], 'unknown')
+        self.assertIsNone(historical['checkpoints']['plus1500ms']['elapsedMs'])
+        self.assertEqual(historical['checkpoints']['plus1500ms']['atLeastTwoLevels'], 542236)
+        case['metrics'] = dict(coldTilt=dict(releaseAt=80))
+        points['plus1500ms']['sampleAt'] = 1589.7
+        points['settled']['screenDetail'] = dict(
+            plus1500ms=dict(pixels=627513, exactlyOneLevel=85277, atLeastTwoLevels=542236),
+            plus3000ms=dict(unavailable='different-camera'))
+        result = analyze(case)['checkpoints']
+        self.assertEqual(result['release']['unavailable'], 'hal_validating')
+        self.assertEqual(result['plus1500ms']['elapsedMs'], 1509.7)
+        self.assertEqual(result['plus1500ms']['sameScreen']['exactlyOneLevel'], 85277)
+        self.assertEqual(result['plus3000ms']['unavailable'], 'different-camera')
+        points['settled']['screenDetail']['plus1500ms']['atLeastTwoLevels'] -= 1
+        with self.assertRaises(ValueError):
+            analyze(case)
+
+    def test_matching_histograms_can_hide_a_local_two_level_gap(self):
+        case = sample()
+        points = case['checkpoints']
+        for key in ('plus1500ms', 'settled'):
+            points[key]['foreground']['imagery'] = {'13': 85277, '15': 542236}
+        points['settled']['screenDetail'] = dict(
+            plus1500ms=dict(pixels=627513, exactlyOneLevel=0, atLeastTwoLevels=85277))
+        report = analyze(case)['checkpoints']['plus1500ms']
+        self.assertEqual(report['atLeastTwoLevels'], 0)
+        self.assertEqual(report['sameScreen']['atLeastTwoLevels'], 85277)
+        self.assertEqual(report['sameScreen']['atLeastTwoLevelsPct'], round(8527700 / 627513, 6))
+        self.assertEqual(report['sameScreen']['worstCells'], {'unavailable': 'not-recorded'})
+        points['plus1500ms']['all'] = {'wrongSource': 1}
+        self.assertEqual(analyze(case)['checkpoints']['plus1500ms']['unavailable'], 'incorrect-source')
+
+    def test_worst_local_fraction_uses_each_cells_actual_area(self):
+        case = sample()
+        points = case['checkpoints']
+        points['plus1500ms']['foreground'] = dict(pixels=153, covered=153, imagery={'13': 3, '14': 3, '15': 147})
+        points['settled']['foreground'] = dict(pixels=153, covered=153, imagery={'15': 153})
+        grid = dict(width=17, height=9, atLeastOneLevel=[3, 2] + [0] * 125 + [1],
+                    atLeastTwoLevels=[2] + [0] * 126 + [1])
+        pair = dict(pixels=153, exactlyOneLevel=3, atLeastOneLevel=6, atLeastTwoLevels=3, localGrid=grid)
+        points['settled']['screenDetail'] = dict(plus1500ms=pair)
+        screen = analyze(case)['checkpoints']['plus1500ms']['sameScreen']
+        self.assertEqual(screen['atLeastOneLevelPct'], round(600 / 153, 6))
+        # Cell 0 has the most lagging pixels, but a lower percentage than either winner.
+        cells = screen['worstCells']
+        self.assertEqual(cells['atLeastOneLevel'], dict(column=1, row=0, pixels=2, behind=2, percent=100))
+        self.assertEqual(cells['atLeastTwoLevels'], dict(column=15, row=7, pixels=1, behind=1, percent=100))
+        for change in (dict(height=8), dict(atLeastOneLevel=[0] * 128),
+                       dict(atLeastTwoLevels=[1, 0, 1] + [0] * 124 + [1])):
+            pair['localGrid'] = {**grid, **change}
+            with self.assertRaisesRegex(ValueError, 'grid'):
+                analyze(case)
+        points['plus1500ms']['foreground']['covered'] = 152
+        points['settled']['screenDetail']['plus1500ms'] = dict(unavailable='incomplete-foreground')
+        incomplete = analyze(case)['checkpoints']['plus1500ms']
+        self.assertEqual(incomplete['coverage'], dict(pixels=153, covered=152))
+        self.assertNotIn('sameScreen', incomplete)
+
     def test_reject_uncomparable_witnesses(self):
         for key, value in [('view', {'tiltDegrees': 70}), ('at', float('nan'))]:
             case = sample()

@@ -6,6 +6,28 @@
 **Companion Evaluation Doc**: `docs/SDK_LIGHTWEIGHT_EVALUATION_SYSTEM.md` (`scripts/verify_web_ux_benchmark.py`, `tests/web_sdk/ux_streaming_{common,driver}.js`)  
 **Date**: 2026-12-10
 
+### Desktop verification update · 2026-12-24
+
+The tables below preserve the original targets. For ABI 55 / Worker 9 use
+the [measurement definitions in section 4.6](SDK_LIGHTWEIGHT_EVALUATION_SYSTEM.md)
+and the [same-release verification commands](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md).
+
+* Test SDK input handling from DOM delivery through the first submitted frame
+  showing the requested pose. Keep the 16.7 ms P95 limit. Report browser
+  dispatch, timestamp-to-submit and the original gates separately.
+* Keep standard, single-origin tile GETs as the offline reference. Compare
+  actual concurrency, useful bytes, the foreground pixel deficit at 1.5 s
+  and full-screen convergence. The workstation transport is optional. A
+  gateway or multi-origin diagnostic cannot count as a single-origin pass.
+* Run the frozen and extended terrain sets separately. The extended set
+  includes a [versioned supplement](../testdata/benchmarks/taian-interaction-20261224/README.md)
+  and is approved for acceptance. Preserve missing-data failures from the
+  frozen run. Keep the original performance results in the strict report.
+* Validate milestones in groups. Keep GPU measurements sequential on one
+  workstation. A local candidate can be deployed for review before M4.
+  Record the [current status](SDK_LIGHTWEIGHT_WEB_M3_STATUS.md) and obtain
+  manual acceptance on 18766 before issuing the Web product tag.
+
 ---
 
 ## 1. Executive Strategy: Web App Productization First, Formal Multi-Platform SDK Release Second
@@ -14,7 +36,7 @@ Between Nov 30 and Dec 10, 2026, `feature/lightweight-sdk` accumulated 254 commi
 
 This plan executes the 6-pillar redesign in `docs/SDK_LIGHTWEIGHT_STREAMING_REFACTOR_DESIGN.md` in **six gated milestones (`M0`–`M5`)** with two governing rules:
 
-1. **Web App Productization on `18766` Comes First (`M0`–`M4`)**: Every architectural change is validated immediately against the local Web product demo (`http://127.0.0.1:18766/demo/globe/?imagery=tianditu-img-c`), the 38+ existing product regressions (`scripts/verify_web_product.py`), the new interactive UX & streaming benchmark (`scripts/verify_web_ux_benchmark.py`), and the B2 hardware atomic-step gate (`scripts/verify_lightweight_surface.sh`) BEFORE spending engineering cycles on multi-platform packaging, cross-browser smoke, and Mini Program device sign-off (`M5`).
+1. **Web delivery on `18766` comes first (`M0`–`M4`).** Group related changes and verify each candidate with the 38 product regressions (`scripts/verify_web_product.py`), interaction and streaming replays (`scripts/verify_web_ux_benchmark.py`) and hardware B2 (`scripts/verify_lightweight_surface.sh`). Check that the [local demo](http://127.0.0.1:18766/demo/globe/?imagery=tianditu-img-c) serves the same package before live testing and owner sign-off. Multi-platform packaging, cross-browser smoke tests and Mini Program device acceptance follow in M5.
 2. **Swarm-Ready Disjoint Slices**: Every milestone is partitioned into **strictly non-overlapping file ownership slices** so parallel implementation agents can work simultaneously without merge conflicts, followed by a deterministic integration step and independent verification.
 
 ```mermaid

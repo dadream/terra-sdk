@@ -15,6 +15,9 @@ const {
   analyzeProgressiveSteps,
   analyzeForegroundRegression,
   analyzeInputLatency,
+  analyzeZoomProgress,
+  domInputGate,
+  mixedProgressGate,
   summarizeNetworkWindow,
   gate
 } = require('./ux_streaming_common')
@@ -111,9 +114,9 @@ module.exports = async ({ evaluate, call, deadline }) => {
     })()`)
   }
 
-  async function trustedWheelBurst(count, deltaY = -120, spacingMs = 22, fx = 0.5, fy = 0.5) {
+  async function trustedWheelBurst(count, deltaY = -120, spacingMs = 22, fx = 0.5, fy = 0.5, captureTail = false) {
     const p = await canvasPoint(fx, fy)
-    const startAt = await safeEval('performance.now()')
+    const startAt = await safeEval(captureTail ? 'window.__terraUxEval.beginFixedPose()' : 'performance.now()')
     for (let i = 0; i < count; ++i) {
       await call('Input.dispatchMouseEvent', {
         type: 'mouseWheel',
@@ -124,7 +127,8 @@ module.exports = async ({ evaluate, call, deadline }) => {
       })
       if (i + 1 < count) await sleep(spacingMs)
     }
-    const endAt = await safeEval('performance.now()')
+    // Reuse the wheel-end timestamp request. Only observe zoom after the burst.
+    const endAt = await safeEval(scenario === 'ux-zoom-deep' ? 'window.__terraUxEval.beginFixedPose()' : 'performance.now()')
     return { startAt, endAt, count, deltaY }
   }
 
@@ -238,7 +242,8 @@ module.exports = async ({ evaluate, call, deadline }) => {
   let scriptIdentifier = null
   try {
     const oracleSrc = fs.readFileSync(path.join(__dirname, 'pan_quality_oracle.js'), 'utf8')
-    const bootstrapSrc = buildBootstrapScript(oracleSrc, process.env.TERRA_UX_TRACE_TILES === '1')
+    const bootstrapSrc = buildBootstrapScript(oracleSrc, process.env.TERRA_UX_TRACE_TILES === '1',
+      scenario === 'ux-mixed-interrupt-tail' || scenario === 'ux-zoom-deep')
 
     await call('Page.enable', {})
     const added = await call('Page.addScriptToEvaluateOnNewDocument', { source: bootstrapSrc })
@@ -266,7 +271,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
       const witness = await safeOracle('startup-settled', { committed: true, identity: true })
       await screenshot('startup-settled')
       const trace = await fetchTelemetrySlice()
-      const net = summarizeNetworkWindow(trace.network, null)
+      const net = summarizeNetworkWindow(trace.network, null, 0, settled.at, trace.imageryTransfers)
       const gpu = peakGpuForFrames(trace.frames)
       const ttfpMs = round(trace.firstPaintAt !== null ? trace.firstPaintAt : null)
       const ttfiMs = round(trace.firstDetailAt !== null ? trace.firstDetailAt : null)
@@ -358,6 +363,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
           progressiveStepCount: prog.progressiveStepCount,
           progressiveImageryStepCount: prog.progressiveImageryStepCount,
           maxVisualFreezeMs: prog.maxVisualFreezeMs,
+          fixedPose: analyzeZoomProgress(witness.fixedProgress, input, settled, burst.endAt),
           improvementTimeline: prog.improvementTimestamps.slice(0, 20),
           terrain200: net.terrain200,
           terrain404: net.terrain404,
@@ -419,6 +425,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
             { blockingMs: leg.overviewCameraBlockingMs, passes: leg.overviewCameraPasses }, `<= ${g.overviewCameraBlockingMsMax} ms (0 passes)`),
           gate(`${pfx}.inputToSubmitP95Ms`, leg.inputToSubmitP95Ms !== null && leg.inputToSubmitP95Ms <= g.inputToSubmitP95MsMax,
             leg.inputToSubmitP95Ms, `<= ${g.inputToSubmitP95MsMax} ms`),
+          domInputGate(`${pfx}.domToSubmitP95Ms`, leg.inputTimings, g.inputToSubmitP95MsMax),
           gate(`${pfx}.maximumAtomicMs`, leg.maximumAtomicMs !== null && leg.maximumAtomicMs <= g.maximumAtomicMsMax,
             leg.maximumAtomicMs, `<= ${g.maximumAtomicMsMax} ms`),
           gate(`${pfx}.gpuPeakMiB`, leg.gpu.peakGpuTotalMiB <= g.gpuPeakMiBMax,
@@ -463,8 +470,10 @@ module.exports = async ({ evaluate, call, deadline }) => {
       // (strictly gated on !hal.validating!) so any transient L15/L16->L3 collapse is caught.
       await safeEval('window.__terraUxEval.enableAutoCutWitness(true, 18); true')
 
-      const wRelease = await safeOracle('tilt-release', { committed: true, maxWaitMs: 200 })
-      await screenshot('tilt-release')
+      const wRelease = await safeOracle('tilt-release', { committed: true, maxWaitMs: 200, tiltPoint: 'release' })
+      // CDP encodes the screenshot independently from Runtime.evaluate.
+      // Continue sampling actual ready states during PNG encoding.
+      const screenshots = [screenshot('tilt-release')]
 
       // Observe convergence during the mandatory three-second witness window.
       // Sampling only after the last screenshot puts a 3 s floor on ttTarget.
@@ -485,18 +494,23 @@ module.exports = async ({ evaluate, call, deadline }) => {
           if (remaining <= 5) break
           await sleep(Math.min(50, remaining))
         }
-        return safeOracle(tag, { committed: true, maxWaitMs: 250 })
+        return safeOracle(tag, { committed: true, maxWaitMs: 250, tiltPoint: 'plus' + offsetMs + 'ms' })
       }
-      const w500 = await waitOffset(500, 'tilt-+500ms')
-      const w1500 = await waitOffset(1500, 'tilt-+1500ms')
-      await screenshot('tilt-+1500ms')
-      const w3000 = await waitOffset(3000, 'tilt-+3000ms')
+      let w500, w1500, w3000
+      try {
+        w500 = await waitOffset(500, 'tilt-+500ms')
+        w1500 = await waitOffset(1500, 'tilt-+1500ms')
+        screenshots.push(screenshot('tilt-+1500ms'))
+        w3000 = await waitOffset(3000, 'tilt-+3000ms')
+      } finally {
+        await Promise.all(screenshots)
+      }
 
       const coldConfirmed = await waitUntil('cold tilt 78 settled', sampleTilt, 70000, 50)
       const coldSettled = settledSince
       await safeEval('window.__terraUxEval.enableAutoCutWitness(false); true')
       const coldEndMark = await setPhase('cold-tilt-witness')
-      const wSettled = await safeOracle('tilt-settled', { committed: true, identity: true })
+      const wSettled = await safeOracle('tilt-settled', { committed: true, identity: true, tiltPoint: 'settled' })
       await screenshot('tilt-settled')
       const coldDiag = await safeEval('window.__terraProductDemo.viewer.diagnostics.snapshot()')
 
@@ -545,6 +559,10 @@ module.exports = async ({ evaluate, call, deadline }) => {
         l0ImageryPct[k] = w && w.executed ? w.all.l0ImageryPct : null
       }
       const timedKeys = ['midDrag', 'release', 'plus500ms', 'plus1500ms', 'plus3000ms']
+      if (wSettled.screenDetail) for (const k of timedKeys.slice(1)) {
+        const sample = checkpointMap[k]
+        if (!sample?.executed) wSettled.screenDetail[k] = {unavailable: sample?.skippedReason || 'skipped'}
+      }
       const validL0Terrain = timedKeys.map(k => l0TerrainPct[k]).filter(Number.isFinite)
       const validL0Imagery = timedKeys.map(k => l0ImageryPct[k]).filter(Number.isFinite)
       const maxL0TerrainPct = validL0Terrain.length ? Math.max(...validL0Terrain) : null
@@ -617,6 +635,8 @@ module.exports = async ({ evaluate, call, deadline }) => {
         preTiltResidentTexturesByLevel: preTiltResidentByLevel,
         startupL3PresentBeforeTilt: (preTiltResidentByLevel['3'] || 0) > 0,
         coldTilt: {
+          releaseAt,
+          foregroundComparison: 'Screen positions stay fixed while terrain features may move.',
           achievedTiltDegrees: round(coldSettled.view.tiltDegrees, 2),
           l0TerrainPctByCheckpoint: l0TerrainPct,
           l0ImageryPctByCheckpoint: l0ImageryPct,
@@ -697,6 +717,8 @@ module.exports = async ({ evaluate, call, deadline }) => {
           warmInputP95, `<= ${g.inputToSubmitP95MsMax} ms`),
         gate('tilt.warmOrbitInputP95Ms', orbitInputP95 !== null && orbitInputP95 <= g.inputToSubmitP95MsMax,
           orbitInputP95, `<= ${g.inputToSubmitP95MsMax} ms`),
+        domInputGate('tilt.warmRetiltDomToSubmitP95Ms', warmInput, g.inputToSubmitP95MsMax),
+        domInputGate('tilt.warmOrbitDomToSubmitP95Ms', orbitInput, g.inputToSubmitP95MsMax),
         gate('tilt.maximumAtomicMs', maxAtomicMs <= g.maximumAtomicMsMax, maxAtomicMs, `<= ${g.maximumAtomicMsMax} ms`),
         gate('tilt.surfaceFailures', totalSurfaceFailures === 0, totalSurfaceFailures, '== 0')
       ]
@@ -737,7 +759,7 @@ module.exports = async ({ evaluate, call, deadline }) => {
 
       // Pullback + zoom-out to recover final settled view.
       await trustedDrag({ dx: 0, dy: 35 / 0.2, right: true, steps: 10, stepMs: 18, fx: 0.5, fy: 0.35 })
-      await trustedWheelBurst(4, 120, 22, 0.5, 0.5)
+      await trustedWheelBurst(4, 120, 22, 0.5, 0.5, true)
 
       const settleMark = await setPhase('mixed-interrupt-settle')
       const finalSettled = await waitUntil('mixed final settled', s => s.settled && s.sourceId === 'tianditu-img-c', 70000, 50)
@@ -756,6 +778,13 @@ module.exports = async ({ evaluate, call, deadline }) => {
       const inputP95 = round(input.flushToSubmitMs.p95 ?? input.eventToSubmitMs.p95 ?? afterDiag?.frameCoordinator?.inputToSubmit?.p95Ms)
 
       const progSlow = analyzeProgressiveSteps(runFrames, burstStartAt, finalSettled.at, beforeBurst.lastFrame)
+      // The gated window spans two source changes and a pullback. Report the
+      // final view separately to reveal refinement below an earlier zoom peak.
+      const lastSubmit = input.complete ? Math.max(...input.receipts.map(e => e.submitted)) : null
+      const tailStart = lastSubmit ?? settleMark.at
+      const tailAnchor = runFrames.findLast(f => f.at <= tailStart)
+      const tail = analyzeProgressiveSteps(runFrames, tailStart, finalSettled.at, tailAnchor)
+      const fixedGate = mixedProgressGate(finalWitness.fixedProgress, lastSubmit, finalSettled.at)
       const net = summarizeNetworkWindow(trace.network.filter(x => activeLabels.has(x.label)), null)
       const cancelledStages = trace.stages.filter(s => activeLabels.has(s.label) && s.type === 'cancelled').length
       const abortedRequests = net.terrainAborted + net.imageryAborted
@@ -770,6 +799,12 @@ module.exports = async ({ evaluate, call, deadline }) => {
       const gpu = peakGpuForFrames(runFrames)
 
       report.checkpoints.settled = finalWitness
+      if (process.env.TERRA_UX_TRACE_TILES === '1') {
+        report.burstChanges = [beforeBurst.lastFrame, ...burstFrames]
+          .filter((f, i, a) => f && f.sig !== a[i - 1]?.sig).slice(0, 180)
+          .map(f => [round(f.at - burstStartAt), f.cutId, f.maxImageryLevel,
+            f.meanImageryLevel, f.detailDraws, f.uniqueTextures])
+      }
       report.metrics = {
         burstDurationMs: round(settleMark.at - burstStartAt),
         settleAfterBurstMs: round(finalSettled.at - settleMark.at),
@@ -785,6 +820,19 @@ module.exports = async ({ evaluate, call, deadline }) => {
         lifetimeMaximumAtomicOperation: afterDiag?.tasks?.lifetimeMaximumAtomicOperation,
         progressiveStepsDuringSlowLoad: progSlow.progressiveStepCount,
         maxVisualFreezeMs: progSlow.maxVisualFreezeMs,
+        improvementTimeline: progSlow.improvementTimestamps.slice(0, 20),
+        postBurst: {
+          lastSubmit,
+          settledAfterSubmitMs: lastSubmit === null ? null : round(finalSettled.at - lastSubmit),
+          visibleTargetMs: fixedGate.observed === null ? null : round(finalWitness.fixedProgress.readyAt - lastSubmit),
+          fixedPoseProgressiveSteps: fixedGate.observed,
+          initialLevel: tailAnchor?.maxImageryLevel,
+          finalLevel: finalSettled.lastFrame?.maxImageryLevel,
+          progressiveSteps: tail.progressiveStepCount,
+          progressiveImagerySteps: tail.progressiveImageryStepCount,
+          maxVisualFreezeMs: tail.maxVisualFreezeMs,
+          improvementTimeline: tail.improvementTimestamps.slice(0, 20)
+        },
         cancelledStages,
         abortedRequests,
         abortedOrCancelledWork: abortedOrCancelled,
@@ -806,9 +854,11 @@ module.exports = async ({ evaluate, call, deadline }) => {
       const g = TARGET_GATES.mixedInterruptTail
       report.gates = [
         gate('mixed.inputToSubmitP95Ms', inputP95 !== null && inputP95 <= g.inputToSubmitP95MsMax, inputP95, `<= ${g.inputToSubmitP95MsMax} ms`),
+        domInputGate('mixed.domToSubmitP95Ms', input, g.inputToSubmitP95MsMax),
         gate('mixed.maximumAtomicMs', maxAtomicMs !== null && maxAtomicMs <= g.maximumAtomicMsMax, maxAtomicMs, `<= ${g.maximumAtomicMsMax} ms`),
         gate('mixed.progressiveSteps', progSlow.progressiveStepCount >= g.minProgressiveStepsDuringSlowLoad,
           progSlow.progressiveStepCount, `>= ${g.minProgressiveStepsDuringSlowLoad}`),
+        fixedGate,
         gate('mixed.surfaceFailures', surfaceFailures <= g.surfaceFailuresMax, surfaceFailures, `<= ${g.surfaceFailuresMax}`),
         gate('mixed.cleanCancellation', abortedOrCancelled >= g.minAbortedOrCancelledWork,
           { cancelledStages, abortedRequests }, `>= ${g.minAbortedOrCancelledWork}`),
@@ -825,6 +875,19 @@ module.exports = async ({ evaluate, call, deadline }) => {
     // Global WebGL safety gate enforced across EVERY scenario.
     report.oracleStats = await safeEval('window.__terraUxEval ? window.__terraUxEval.oracleStats : null')
     report.slowUploads = await safeEval('window.__terraUxEval?.slowUploads || []')
+    if (networkProfile === 'live-18766' && process.env.TERRA_UX_TERRAIN_CATALOGS) {
+      // Inspect buffered same-origin patch responses once, after the measured gestures.
+      const rows = await safeEval(String.raw`performance.getEntriesByType('resource').flatMap(r => {
+        if (!r.name.startsWith(location.origin + '/terra/v1/datasets/globe/patches/')) return []
+        const m = new URL(r.name).pathname.match(/^\/terra\/v1\/datasets\/globe\/patches\/(-?\d+)\/(-?\d+)\/(-?\d+)$/)
+        return m ? [{key: [2, ...m.slice(1).map(Number)], status: r.responseStatus ?? null}] : []
+      })`)
+      const known = new Set()
+      for (const file of JSON.parse(process.env.TERRA_UX_TERRAIN_CATALOGS)) {
+        for (const r of JSON.parse(fs.readFileSync(file, 'utf8')).records) known.add(r.key.join('/'))
+      }
+      report.fixtureOutsideCapturePatches = rows.filter(r => !known.has(r.key.join('/')))
+    }
     if (process.env.TERRA_UX_TRACE_TILES === '1') report.tiles = await safeEval('window.__terraUxEval.tileTrace.finish()')
     report.gates.push(
       gate(

@@ -51,10 +51,247 @@ function round(value, digits = 2) {
   return Math.round(value * factor) / factor
 }
 
+// Serialized into the page. The SDK may consume pointerrawupdate before
+// pointermove, or merge several events into one camera change. Tag the real
+// inputs at queue() so a later duplicate or a dead-zone move earns no receipt.
+function observeInputs(state, viewer, canvas, now) {
+  const ctrl = viewer.interactionController, runtime = viewer.runtime, scene = runtime.scene
+  let batch = 0, untracked = 0, appliedBatch = 0, pose
+  for (const type of ['pointerdown', 'pointerrawupdate', 'pointermove', 'pointerup', 'wheel']) {
+    canvas.addEventListener(type, e => {
+      if ((type === 'pointermove' || type === 'pointerrawupdate') && !e.buttons || state.events.length >= 10000) return
+      state.events.push({label: state.phase, input: e.timeStamp, at: now(), type, trusted: e.isTrusted,
+        button: e.button, deltaY: e.deltaY || 0, x: e.clientX, y: e.clientY})
+    }, {capture: true, passive: true})
+  }
+  const queue = ctrl.queue, flush = ctrl.flush
+  ctrl.queue = function (change, time = this.active?.inputTimeMs) {
+    if (!this.pending) { ++batch; untracked = 0 }
+    if (Number.isFinite(time)) {
+      const event = state.events[state.events.length - 1]
+      if (event && event.input === time && !event.batch) event.batch = batch
+      else ++untracked
+    }
+    return queue.apply(this, arguments)
+  }
+  ctrl.flush = function () {
+    const input = this.pending?.inputTimeMs, at = now(), id = batch, missing = untracked
+    const ok = flush.apply(this, arguments)
+    if (Number.isFinite(input) && state.flushes.length < 8000) {
+      state.flushes.push({label: state.phase, input, at, applied: now(), batch: id, untracked: missing})
+      if (ok) { pose = runtime.cameraInput(); appliedBatch = id }
+    }
+    return ok
+  }
+  // A new camera can reproject an older *cut*. Its navigation version is
+  // not evidence of the pose. Verify the successful on-screen draw used
+  // the accepted camera's projection and eye before crediting the batch.
+  return frame => {
+    if (!pose || !frame.draws.length || frame.projection !== scene.frame?.projection ||
+        frame.eyeOrigin !== scene.frame.eyeOrigin || frame.snapshot !== scene.snapshot) return
+    for (const key in pose) if (scene.view[key] !== pose[key]) return
+    pose = null
+    return appliedBatch
+  }
+}
+
+// Retain only binding changes on the final, fixed camera view. The
+// existing untimed identity pass tells us which of these regions really won
+// the depth test. No extra GL work or readbacks during the replay.
+function observeFixedPose(scene, levelOf, meta) {
+  const images = scene.images, generation = scene.imageryVersion
+  const prefix = 'imagery/' + generation + '/'
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
+  const levels = new Map()
+  const levelFor = key => {
+    if (!levels.has(key)) levels.set(key, levelOf(key))
+    return levels.get(key)
+  }
+  let cut, pose, history, last, times, frames, fields
+  function domain(part) {
+    if (typeof part === 'number') return 4 + part
+    if (part.wholePatch || part.subRow < 0) return 1
+    let id = 1
+    for (let k = part.k - 1; k >= 0; k--) id = 4 * id + 2 * (part.subRow >> k & 1) + (part.subCol >> k & 1)
+    return id
+  }
+  function current(plan) {
+    return plan?.spec.images === images && scene.images === images &&
+      scene.imageryVersion === generation && scene.adapter.source.id === 'tianditu-img-c'
+  }
+  function submit(frame, plan, at) {
+    if (!current(plan) || !frame.draws.length || frame.snapshot !== scene.snapshot) { cut = null; return }
+    if (cut !== plan || frame.inputBatch || !same(pose.projection, frame.projection) ||
+        !same(pose.eye, frame.eyeOrigin) || pose.depth !== frame.logDepth ||
+        !same(last.draws, frame.draws) || last.rootDepthPrefix !== frame.rootDepthPrefix || last.cull !== frame.cull) {
+      cut = plan
+      pose = {projection: frame.projection.slice(), eye: frame.eyeOrigin.slice(), depth: frame.logDepth}
+      history = new Map()
+      times = []
+      frames = fields = 0
+    }
+    last = frame
+    frames++
+    if (!history) return
+    let changed = false
+    for (const draw of frame.draws) {
+      if (!history.has(draw)) history.set(draw, [])
+      const changes = history.get(draw), previous = changes[changes.length - 1]?.keys
+      const slots = draw.subtiles || draw.bindings
+      let keys = previous?.length === slots.length * 3 ? null : []
+      for (let i = 0; i < slots.length; i++) {
+        const b = slots[i], id = domain(draw.subtiles ? b : i), j = i * 3
+        let key = b.textureKey ?? meta.get(draw)?.quadKeys[i]
+        // Match the pixel oracle's lower level throughout a fade.
+        if (draw.subtiles ? b.previousTexture && b.mix < 1 : draw.previous && (draw.quadMix?.[i] ?? draw.mix) < 1) {
+          const prior = draw.subtiles ? b.previousTextureKey : draw.previous[i].textureKey
+          if (levelFor(prior) <= levelFor(key)) key = prior
+        }
+        if (!keys && (previous[j] !== id || previous[j+1] !== key || previous[j+2] !== b.count)) keys = previous.slice()
+        if (keys) { keys[j] = id; keys[j+1] = key; keys[j+2] = b.count }
+      }
+      if (keys) {
+        // Bound retained fields even if the viewer churns until timeout.
+        fields += keys.length
+        if (fields > (1 << 20)) { history = null; return }
+        changes.push({index: times.length, keys})
+        changed = true
+      }
+    }
+    if (changed) times.push(at)
+  }
+  // A final parent may previously have been split into finer regions.
+  // Only a complete partition of its triangle indices can bound the parent.
+  function sample(keys, id, expectedIndices) {
+    let lo = Infinity, hi = 0, indices = 0, split = ''
+    for (let i = 0; i < keys.length; i += 3) {
+      const cell = keys[i], key = keys[i+1]
+      let inner = Math.max(id, cell), outer = Math.min(id, cell)
+      while (inner > outer) inner >>= 2
+      if (inner !== outer) continue
+      if (!key?.startsWith(prefix)) return null
+      const level = levelFor(key)
+      if (level < 0) return null
+      if (cell <= id) return {lo: level, hi: level, key}
+      indices += keys[i+2]
+      lo = Math.min(lo, level)
+      hi = Math.max(hi, level)
+      split += cell + ':' + level + ','
+    }
+    return indices && indices === expectedIndices ? {lo, hi, split} :
+      {lo: 0, hi: scene.adapter.source.maximum_level, incomplete: true}
+  }
+  function finish(frame, plan, visible, covered, zoom = false) {
+    const invalid = {verified: false}
+    if (!current(plan) || cut !== plan || last !== frame || !covered || !history || !times.length) return invalid
+    const rows = times.map(at => ({at, lower: 0, upper: 0, level: 0, added: 0, improvedPixels: 0}))
+    const arrivals = new Map()
+    let pixels = 0, splitPixels = 0, uncertainPixels = 0, ready = 0, ambiguousPixels = 0, earliest = 0
+    for (const {draw, part, texture, imagery, match, count} of visible) {
+      const changes = history.get(draw)
+      if (!changes || match !== 1 || !texture.startsWith(prefix)) return invalid
+      pixels += count
+      const id = domain(part)
+      const samples = changes.map(c => sample(c.keys, id, part.count))
+      if (samples.includes(null)) return invalid
+      const uncertain = samples.some(s => s.incomplete)
+      if (uncertain) uncertainPixels += count
+      if (zoom && samples.some(s => s.lo !== s.hi)) ambiguousPixels += count
+      if (samples.some(s => s.split)) splitPixels += count
+      let first = null, previous = -1, eligible = true, uncertainty = 0
+      for (let j = 0; j < changes.length; j++) {
+        const {index} = changes[j], {lo: level, hi, key, split} = samples[j], prior = samples[j-1]
+        if (zoom && prior && level > prior.hi) rows[index].improvedPixels += count
+        if (!key || level < previous || (first !== null && key !== texture)) eligible = false
+        if (first === null && key === texture && level > previous) first = index
+        previous = hi
+        const end = changes[j+1]?.index ?? rows.length
+        // Time the first submission that keeps every final visible target
+        // through the end. Polling, cleanup and background work do not count.
+        if (key !== texture || level !== imagery) ready = Math.max(ready, end)
+        if (zoom && ((key && key !== texture) || imagery < level || imagery > hi)) earliest = Math.max(earliest, end)
+        // The same split at the same pose changes zero pixels. When it
+        // changes, subtract the previous upper bound from the new lower
+        // bound. Summing these differences cannot overstate a net gain.
+        if (!uncertain && prior && prior.split !== split) uncertainty += prior.hi - prior.lo
+        for (let i = index; i < end; i++) {
+          rows[i].level += level * count
+          rows[i].lower += (level - uncertainty) * count
+          rows[i].upper += (uncertain ? hi : level - uncertainty) * count
+        }
+      }
+      const prior = arrivals.get(texture) ?? 0
+      arrivals.set(texture, eligible && first > 0 && prior >= 0 ? Math.max(prior, first) : -1)
+    }
+    if (pixels !== covered || ready === rows.length) return invalid
+    for (const i of arrivals.values()) if (i > 0) rows[i].added++
+    const steps = []
+    const gains = zoom ? [] : undefined
+    let pending = 0, best = 0, previousAt = times[0]
+    for (const row of rows) {
+      // Include single-tile progress only on a new visible pixel-weighted
+      // high. The four-target step rule below stays independent.
+      if (zoom && row.at > times[0] && row.at <= times[ready] && row.lower > best) {
+        gains.push({at: row.at, improvedPixels: row.improvedPixels, netLevelPixels: row.lower - best})
+      }
+      pending += row.added
+      if (row.added && pending >= 4 && row.lower > best && row.at > previousAt) {
+        steps.push({at: row.at, newTargets: pending, meanLevelLowerBound: row.level / pixels})
+        previousAt = row.at
+        pending = 0
+      }
+      best = Math.max(best, row.upper)
+    }
+    return {verified: true, generation, cutId: cut.spec.id, firstAt: times[0], readyAt: times[ready], frames,
+      pixels, splitPixels, uncertainPixels, finalTargets: arrivals.size,
+      ...(zoom && {ambiguousPixels, earliestReadyAt: times[earliest], gains,
+        changedFrames: times.length, retainedBindings: fields / 3}),
+      eligibleTargets: rows.reduce((sum, r) => sum + r.added, 0), steps}
+  }
+  return {submit, finish}
+}
+
+// Compare the lower 35% at fixed screen coordinates. Changing terrain can
+// move the objects there. Never return the temporary level buffers.
+function compareTiltForeground(samples, final, raw) {
+  const result = {}
+  for (const [name, sample] of Object.entries(samples)) {
+    const unavailable = final.unavailable || sample.unavailable ||
+      (sample.width !== final.width || sample.height !== final.height || sample.levels.length !== final.pixels
+        ? 'different-size' : sample.pose !== final.pose ? 'different-camera' :
+          sample.images !== final.images || sample.generation !== final.generation ? 'different-source' : null)
+    if (unavailable) { result[name] = {unavailable}; continue }
+    const pixels = sample.levels.length
+    // Reuse the complete paired framebuffer. Bin integer rows from the
+    // bottom so a non-divisible foreground height never splits a scanline.
+    const width = final.width, height = pixels / width
+    const columns = Math.min(16, width), rows = Math.min(8, height)
+    const localGrid = name === 'plus1500ms' ? {width, height,
+      atLeastOneLevel: new Array(columns * rows).fill(0),
+      atLeastTwoLevels: new Array(columns * rows).fill(0)} : null
+    let one = 0, two = 0
+    for (let i = 0; i < pixels; i++) {
+      const gap = raw[4 * i + 1] - 1 - sample.levels[i]
+      if (gap === 1) one++
+      else if (gap >= 2) two++
+      if (localGrid && gap > 0) {
+        const cell = Math.floor(Math.floor(i / width) * rows / height) * columns + Math.floor(i % width * columns / width)
+        localGrid.atLeastOneLevel[cell]++
+        if (gap >= 2) localGrid.atLeastTwoLevels[cell]++
+      }
+    }
+    result[name] = {pixels, exactlyOneLevel: one, atLeastTwoLevels: two,
+      atLeastOneLevel: one + two, atLeastOneLevelPct: 100 * (one + two) / pixels,
+      exactlyOneLevelPct: 100 * one / pixels, atLeastTwoLevelsPct: 100 * two / pixels}
+    if (localGrid) result[name].localGrid = localGrid
+  }
+  return result
+}
+
 // Builds a self-contained browser bootstrap script intended for
 // Page.addScriptToEvaluateOnNewDocument so frame #0 instrumentation attaches on
 // the exact tick window.__terraProductDemo is assigned, with zero missed frames.
-function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
+function buildBootstrapScript(panQualityOracleSource, tileTrace = false, fixedPose = false) {
   return `(() => {
   if (window.__terraUxEvalBootstrapped) return
   window.__terraUxEvalBootstrapped = true
@@ -280,7 +517,7 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
         if (!row) return
         rows[i] = null
         const at = performance.now()
-        if (row.tile) Object.assign(row.tile, {status, end: at, aborted})
+        if (row.tile) Object.assign(row.tile, {status, end: at, aborted, bytes: size})
         if (evalState.network.length < 30000) evalState.network.push({
           label, kind: 'imagery', level: row.level, status, aborted, bytes: size, startAt: startedAt,
           endAt: at, durationMs: at - startedAt, batch: startedAt, upstreamStart: start, upstreamEnd: end, origin
@@ -313,7 +550,8 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
         handle.promise.then(
           response => {
             wrapBatch(transport)
-            if (tile) Object.assign(tile, {status: response?.status, end: performance.now()})
+            if (tile) Object.assign(tile, {status: response?.status, end: performance.now(),
+              bytes: response?.data?.byteLength ?? response?.body?.byteLength ?? 0})
             if (evalState.network.length < 30000) {
               evalState.network.push({
                 label,
@@ -354,7 +592,8 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
     }
   }
 
-  function runSafeOracleSync(tag, options = {}) {
+  let tiltSamples = {}
+  function runSafeOracleSync(tag, options = {}, priorTilt = null) {
     const demo = window.__terraProductDemo
     const v = demo && demo.viewer
     if (!v || !v.runtime || !v.runtime.scene) return { executed: false, skippedReason: 'no_viewer' }
@@ -409,7 +648,8 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
       const fgImagery = {}
       const fgTerrain = {}
       let fgCovered = 0
-      let fgPixels = fgRows * width
+      const fgPixels = fgRows * width
+      const levels = options.tiltPoint && !priorTilt ? new Uint8Array(fgPixels) : null
       for (let y = 0; y < fgRows; ++y) {
         const rowOff = y * width * 4
         for (let x = 0; x < width; ++x) {
@@ -418,14 +658,22 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
           ++fgCovered
           const tl = raw[off] - 1
           const il = raw[off + 1] - 1
+          if (levels) levels[off >> 2] = il
           fgTerrain[tl] = (fgTerrain[tl] || 0) + 1
           fgImagery[il] = (fgImagery[il] || 0) + 1
         }
       }
-      let spatial = null
+      let spatial = null, fixedProgress
       if (identity && !hal.validating) {
-        const idW = window.panQualityOracle(s, sub, committed, false, true)
+        const visible = evalState.tail && tag.endsWith('-settled') ? [] : null
+        const idW = window.panQualityOracle(s, sub, committed, false, true,
+          visible ? (item, count) => visible.push({...item, count}) : undefined)
         spatial = idW.spatial
+        if (visible && committed && currentPainted === p.displayedCut && spatial?.coherent &&
+            !w.all.wrongSource && !idW.all.wrongSource && idW.all.covered === w.all.covered) {
+          fixedProgress = evalState.tail.finish(sub, currentPainted, visible, w.all.covered, tag.startsWith('zoom-'))
+        }
+        if (visible) evalState.tail = null
       }
       const durationMs = performance.now() - t0
       evalState.oracleStats.executed += 1
@@ -480,12 +728,26 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
           imagery: fgImagery
         },
         spatial,
+        fixedProgress,
         gpu: {
           totalBytes: p.gpuBytes,
           textureBytes: p.gpuTextureBytes,
           geometryBytes: p.gpuBytes - p.gpuTextureBytes - (p.gpuFeedbackBytes || 0),
           feedbackBytes: p.gpuFeedbackBytes || 0
         }
+      }
+      if (options.tiltPoint) {
+        record.sampleAt = t0
+        const spec = p.displayedCut.spec
+        const validSource = committed && w.all.wrongSource === 0 && spec.images === s.images &&
+          s.adapter.source.id === 'tianditu-img-c' &&
+          Number(spec.draws[0].bindings[0].texture.split('/')[1]) === s.imageryVersion
+        const sample = {width, height, pixels: fgPixels, levels, images: s.images, generation: s.imageryVersion,
+          pose: JSON.stringify([record.view, sub.eyeOrigin, sub.projection, sub.logDepth]),
+          unavailable: !validSource ? 'incorrect-source' :
+            fgCovered !== fgPixels || fgImagery[-1] ? 'incomplete-foreground' : null}
+        if (priorTilt) record.screenDetail = (${compareTiltForeground.toString()})(priorTilt, sample, raw)
+        else tiltSamples[options.tiltPoint] = sample
       }
       evalState.witnesses.push(record)
       return record
@@ -496,6 +758,9 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
   }
 
   evalState.requestSafeOracle = async function (tag, options = {}) {
+    // Detach the four maps before the final request, including skip/error paths.
+    const priorTilt = options.tiltPoint === 'settled' ? tiltSamples : null
+    if (priorTilt) tiltSamples = {}
     const maxWaitMs = Number.isFinite(options.maxWaitMs) ? options.maxWaitMs : 350
     const start = performance.now()
     const demo = window.__terraProductDemo
@@ -509,7 +774,7 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
       const subReady = !!(evalState.lastSubmission && currentPainted &&
         evalState.lastPaintedCut === currentPainted && evalState.lastRootCut === p.rootCut)
       if (!hal.validating && subReady) {
-        const res = runSafeOracleSync(tag, options)
+        const res = runSafeOracleSync(tag, options, priorTilt)
         res.waitedForValidatingMs = waited ? Math.round((performance.now() - start) * 100) / 100 : 0
         return res
       }
@@ -517,9 +782,20 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
         waited = true
         evalState.oracleStats.deferredForValidating += 1
       }
-      await new Promise(resolve => setTimeout(resolve, 10))
+      // Back-to-back uploads may leave less than one timer tick between
+      // validation groups. Wake on the real upload receipt and recheck
+      // both the painted cut and hal.validating before reading anything.
+      const receipt = hal.validating && evalState.lastUpload
+      if (receipt) evalState.lastUpload = null
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, receipt ? Math.max(1, maxWaitMs - (performance.now() - start)) : 10)
+        if (receipt) {
+          const wake = () => { clearTimeout(timer); resolve() }
+          receipt.then(wake, wake)
+        }
+      })
     }
-    const res = runSafeOracleSync(tag, options)
+    const res = runSafeOracleSync(tag, options, priorTilt)
     res.waitedForValidatingMs = Math.round((performance.now() - start) * 100) / 100
     return res
   }
@@ -568,6 +844,13 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
       overviewPasses: evalState.overviewPasses.length
     }
   }
+
+  ${fixedPose ? `evalState.beginFixedPose = () => {
+    const at = performance.now()
+    const s = window.__terraProductDemo.viewer.runtime.scene
+    evalState.tail = (${observeFixedPose.toString()})(s, parseImageryLevel, evalState.drawMeta)
+    return at
+  }` : ''}
 
   evalState.setPhase = function (label) {
     evalState.phase = label
@@ -672,20 +955,26 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
     ${tileTrace ? ';(' + require('./ux_tile_trace').attachTileTrace.toString() + ')(evalState, s);' : ''}
     // Observe existing GL work only. No additional reads, fences or queries.
     evalState.slowUploads = []
-    for (const name of ['uploadError', 'startFence']) {
+    for (const name of ['uploadError', 'startFence', 'uploadBatch']) {
       if (typeof hal[name] !== 'function') continue
       const original = hal[name]
       hal[name] = function (...args) {
-        const start = performance.now()
-        try { return original.apply(this, args) } finally {
+        const frame = r.tasks.platform.displayTime?.(), start = performance.now()
+        try {
+          const result = original.apply(this, args)
+          if (name === 'uploadBatch' && result?.ready) evalState.lastUpload = result.ready
+          return result
+        } finally {
           const elapsed = performance.now() - start
           if (elapsed > 1 && evalState.slowUploads.length < 32) {
             const group = hal.uploadGroup
             evalState.slowUploads.push({label: evalState.phase, name, start, elapsed,
-              drawAge: start - hal.lastDrawAt, draw: hal.drawVersion, lastUploadDraw: group?.drawVersion,
+              drawAge: start - hal.lastDrawAt, frameAge: start - frame,
+              draw: hal.drawVersion, lastUploadDraw: group?.drawVersion,
               active: !!r.tasks.workPriority, preview: !!r.tasks.isPreviewActive?.(),
               interrupted: !!group?.interrupted, interactive: !!group?.policy.interactive,
-              buffers: !!group?.hasBuffers, entries: group?.count})
+              buffers: !!group?.hasBuffers, entries: group?.count,
+              batch: name === 'uploadBatch' ? args[0].map(item => item.kind) : undefined})
           }
         }
       }
@@ -771,28 +1060,14 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
       }
     }
 
-    // Observe input controller flushes for accurate input-to-submit attribution.
-    const ctrl = viewer.interactionController
-    if (ctrl && typeof ctrl.flush === 'function') {
-      const origFlush = ctrl.flush.bind(ctrl)
-      ctrl.flush = function () {
-        const inputTime = ctrl.pending && ctrl.pending.inputTimeMs
-        const at = performance.now()
-        try { return origFlush() }
-        finally {
-          if (Number.isFinite(inputTime) && evalState.flushes.length < 8000) {
-            evalState.flushes.push({ label: evalState.phase, input: inputTime, at, applied: performance.now() })
-          }
-        }
-      }
-    }
+    const receipt = (${observeInputs.toString()})(evalState, viewer, document.querySelector('canvas'), () => performance.now())
 
     // Observe every drawBatch & scene.render without any GL calls.
     const origDrawBatch = hal.drawBatch.bind(hal)
     hal.drawBatch = function (frame, offscreen) {
       const ok = origDrawBatch(frame, offscreen)
       if (ok && !offscreen) {
-        evalState.lastSubmission = { ...frame, draws: frame.draws.slice() }
+        evalState.lastSubmission = { ...frame, draws: frame.draws.slice(), inputBatch: receipt(frame) }
       }
       return ok
     }
@@ -805,6 +1080,9 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
       evalState.lastPaintedCut = p.lastPaintedCut || p.displayedCut
       evalState.lastRootCut = p.rootCut
       const summary = summarizeDrawsSafe(s, evalState.lastSubmission)
+      ${fixedPose ? `if (evalState.tail && !evalState.phase.endsWith('-witness')) {
+        evalState.tail.submit(evalState.lastSubmission, evalState.lastPaintedCut, now)
+      }` : ''}
       const view = viewer.camera.getView()
       const gpuTotal = p.gpuBytes || 0
       const gpuTex = p.gpuTextureBytes || 0
@@ -814,6 +1092,7 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
       const frameRow = {
         at: now,
         label: evalState.phase,
+        inputBatch: evalState.lastSubmission.inputBatch,
         view,
         desired: n.version,
         presented: summary.viewVersion,
@@ -868,26 +1147,6 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false) {
       return ok
     }
 
-    const canvas = document.querySelector('canvas')
-    if (canvas) {
-      for (const type of ['pointerdown', 'pointermove', 'pointerup', 'wheel']) {
-        canvas.addEventListener(type, e => {
-          if ((type !== 'pointermove' || e.buttons) && evalState.events.length < 10000) {
-            evalState.events.push({
-              label: evalState.phase,
-              input: e.timeStamp,
-              at: performance.now(),
-              type,
-              trusted: e.isTrusted,
-              button: e.button,
-              deltaY: e.deltaY || 0,
-              x: e.clientX,
-              y: e.clientY
-            })
-          }
-        }, { capture: true, passive: true })
-      }
-    }
   }
 
   let demoRef = window.__terraProductDemo
@@ -1092,11 +1351,12 @@ function analyzeForegroundRegression(preTiltWitness, postTiltWitnesses, postTilt
   }
 }
 
-// Compute trusted input-to-submit latency by matching DOM wheel/pointermove
-// events to the first subsequent submitted frame reflecting motion (or flush).
+// Keep the original two distributions for comparisons. eventToSubmitMs
+// starts at the DOM listener and credits any subsequent frame. The original
+// end-to-end gate uses flushToSubmitMs, starting at the browser timestamp.
 function analyzeInputLatency(events, flushes, frames, labelFilter) {
-  const evs = events.filter(e => (!labelFilter || e.label === labelFilter) &&
-    (e.type === 'wheel' || e.type === 'pointermove'))
+  const observed = events.filter(e => !labelFilter || e.label === labelFilter)
+  const evs = observed.filter(e => e.type === 'wheel' || e.type === 'pointermove')
   const fs = frames.filter(f => !labelFilter || f.label === labelFilter)
   const fl = flushes.filter(f => !labelFilter || f.label === labelFilter)
   const lags = [], dispatch = [], queued = [], submission = []
@@ -1115,15 +1375,88 @@ function analyzeInputLatency(events, flushes, frames, labelFilter) {
       submission.push(frame.at - f.at)
     }
   }
+  // Only a submitted pose can acknowledge its inputs. If several flushes
+  // preceded one submission, the latest pose includes all their motion.
+  const accepted = observed.filter(e => e.batch)
+  const receipts = []
+  for (const e of accepted) {
+    const f = fl.find(f => f.batch === e.batch)
+    if (!e.trusted || !(e.input >= 0 && e.input <= e.at && e.at <= f?.at)) continue
+    const frame = fs.find(row => row.inputBatch >= e.batch && row.at >= f.applied)
+    if (frame) receipts.push({type: e.type, batch: e.batch, submittedBatch: frame.inputBatch,
+      input: e.input, dom: e.at, applied: f.applied, submitted: frame.at})
+  }
+  const complete = receipts.length > 0 && receipts.length === accepted.length &&
+    fl.every(f => !f.untracked && accepted.some(e => e.batch === f.batch && e.input === f.input)) &&
+    observed.every(e => e.type !== 'wheel' || !e.deltaY || e.batch)
   return {
     eventCount: evs.length,
     allTrusted: evs.length > 0 && evs.every(e => e.trusted),
+    acceptedInputs: accepted.length,
+    complete,
+    receipts,
+    effectiveDispatchMs: summarizeDistribution(receipts.map(e => e.dom - e.input)),
+    domToSubmitMs: summarizeDistribution(receipts.map(e => e.submitted - e.dom)),
+    timestampToSubmitMs: summarizeDistribution(receipts.map(e => e.submitted - e.input)),
     dispatchMs: summarizeDistribution(dispatch),
     queueMs: summarizeDistribution(queued),
     applyAndSubmitMs: summarizeDistribution(submission),
     eventToSubmitMs: summarizeDistribution(lags),
     flushToSubmitMs: summarizeDistribution(flushLags)
   }
+}
+
+function domInputGate(id, input, max) {
+  const p95 = round(input.domToSubmitMs.p95)
+  return gate(id, input.complete && p95 !== null && p95 <= max, p95,
+    `<= ${max} ms`, input.complete ? '' : `Incomplete input receipts (${input.receipts.length}/${input.acceptedInputs})`)
+}
+
+function mixedProgressGate(progress, lastSubmit, settledAt) {
+  const required = TARGET_GATES.mixedInterruptTail.minProgressiveStepsDuringSlowLoad
+  const verified = progress?.verified && Number.isFinite(lastSubmit) && lastSubmit <= progress.firstAt &&
+    progress.firstAt <= progress.readyAt && progress.readyAt <= settledAt
+  const fast = verified && progress.readyAt - lastSubmit <= TARGET_GATES.zoomDeep.slowLegThresholdMs
+  const count = verified ? progress.steps.filter(s => s.at > lastSubmit && s.at <= progress.readyAt).length : null
+  return gate('mixed.fixedPoseProgressiveSteps', fast || (verified && count >= required), count,
+    fast ? 'N/A (fast)' : `>= ${required}`, verified ? '' : 'Missing fixed-pose evidence')
+}
+
+// Separate pre-cut time and the settled polling tail from the fixed-view
+// interval. These diagnostics never feed the historical freeze gate.
+function analyzeZoomProgress(progress, input, settled, releaseAt) {
+  const invalid = reason => ({verified: false, reason})
+  if (!progress?.verified || !Array.isArray(progress.gains)) return invalid('missing-pixel-identity')
+  const {firstAt, earliestReadyAt, readyAt, gains} = progress
+  const lastSubmit = input.complete ? Math.max(...input.receipts.map(r => r.submitted)) : null
+  if (!Number.isFinite(lastSubmit)) return invalid('missing-input')
+  const finalDraw = settled.lastFrame?.at
+  if (!settled.settled || settled.cutId !== progress.cutId || !(releaseAt <= firstAt && lastSubmit <= firstAt &&
+      firstAt <= earliestReadyAt && earliestReadyAt <= readyAt && readyAt <= finalDraw &&
+      finalDraw <= settled.at)) return invalid('inconsistent-pose-window')
+  let previous = firstAt, from = firstAt, to = firstAt
+  for (const {at} of [...gains, {at: readyAt}]) {
+    if (at - previous > to - from) { from = previous; to = at }
+    previous = at
+  }
+  const timing = {lastSubmitAfterReleaseMs: round(lastSubmit - releaseAt),
+    firstFixedFrameMs: round(firstAt - lastSubmit)}
+  // A merged parent may hide earlier, differently detailed siblings. Keep
+  // provable bounds, never report an exact interval from that history.
+  if (progress.uncertainPixels || progress.ambiguousPixels || earliestReadyAt !== readyAt) {
+    return {...invalid('ambiguous-pixel-history'), ...timing,
+      visibleTargetWindowMs: [round(earliestReadyAt - lastSubmit), round(readyAt - lastSubmit)],
+      targetToSettledPollMinMs: round(settled.at - readyAt),
+      provenGains: gains.length, maxProvenGainGapMs: round(to - from)}
+  }
+  return {verified: true, ...timing,
+    firstGainMs: gains.length ? round(gains[0].at - lastSubmit) : null,
+    visibleTargetMs: round(readyAt - lastSubmit),
+    gainCount: gains.length,
+    maxVisibleGainGapMs: round(to - from),
+    longestGapAfterSubmitMs: [round(from - lastSubmit), round(to - lastSubmit)],
+    targetToLastDrawMs: round(finalDraw - readyAt),
+    targetToSettledPollMs: round(settled.at - readyAt)}
 }
 
 // Relative to the last input, split waiting for the final successful request
@@ -1273,10 +1606,16 @@ module.exports = {
   summarizeDistribution,
   weightedPercentileFromHistogram,
   round,
+  observeInputs,
+  observeFixedPose,
+  compareTiltForeground,
   buildBootstrapScript,
   analyzeProgressiveSteps,
   analyzeForegroundRegression,
   analyzeInputLatency,
+  analyzeZoomProgress,
+  domInputGate,
+  mixedProgressGate,
   summarizeNetworkWindow,
   gate
 }

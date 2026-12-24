@@ -12,8 +12,8 @@ ux-tilt-horizon, ux-mixed-interrupt-tail) in either:
      post-run viewer destroy, container exit, profile deletion, and zero
      upstream socket verification.
 
-Strictly additive: leaves scripts/verify_web_product.py and all 38 existing
-product regression cases completely untouched.
+For original pre-supplement measurements use --terrain-fixture frozen.
+Live runs only use these catalogs to identify uncaptured patch requests.
 """
 import argparse
 import contextlib
@@ -43,6 +43,12 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = (ROOT / 'viewer_verify_output').resolve()
+TERRAIN_CATALOGS = (
+    ROOT / 'testdata/miniprogram/navigation_terrain/terrain-records.json',
+    ROOT / 'testdata/benchmarks/beijing-navigation/records.json',
+    ROOT / 'testdata/benchmarks/web-product/records.json',
+    ROOT / 'testdata/benchmarks/taian-interaction/records.json',
+)
 DEFAULT_HARDWARE_BROWSER = Path(
     '/home/holo/wksp/terra-sdk-anti/terra-sdk-miniprogram/'
     'viewer_verify_output/vertical_scale_20261016/hardware_chrome155/chromium.sh'
@@ -55,6 +61,8 @@ ALL_SCENARIOS = (
 )
 
 sys.path.insert(0, str(ROOT / 'scripts'))
+from verify_web_product import interaction_records, records as base_records
+from web_terrain_supplement import SUPPLEMENT_CATALOG, SUPPLEMENT_KEYS, fixture_descriptor
 from workstation_web_state import (upstream_state, uses_workstation_container,
                                    new_browser_profile, close_workstation_browser)  # noqa: E402
 
@@ -190,55 +198,11 @@ def labeled_tile_jpeg(source: str, z: int, x_mod: int, y_mod: int) -> bytes:
     return buf.getvalue()
 
 
-def load_merged_terrain_records():
-    """Merge all verified offline terrain packs (global + Beijing + Taian).
-
-    Returns (manifest, records_map) with zero conflicts verified.
-    """
-    records = {}
-    absent = b'{"error":{"code":"patch_not_found"}}'
-
-    def add(key, status, body):
-        k = tuple(key)
-        val = (status, body)
-        if k in records:
-            assert records[k] == val, f'Conflicting terrain fixture record {k}'
-        records[k] = val
-
-    base = ROOT / 'testdata/miniprogram/navigation_terrain'
-    cat = json.loads((base / 'terrain-records.json').read_text())
-    payload = (base / 'terrain-records.bin').read_bytes()
-    assert sha256_hex(payload) == cat['sha256']
-    for row in cat['records']:
-        if row['status'] == 404:
-            add(row['key'], 404, absent)
-        else:
-            body = payload[row['offset']:row['offset'] + row['bytes']]
-            assert sha256_hex(body) == row['sha256']
-            add(row['key'], 200, body)
-
-    packs = [
-        ROOT / 'testdata/benchmarks/beijing-navigation/records.json',
-        ROOT / 'testdata/benchmarks/web-product/records.json',
-        ROOT / 'testdata/benchmarks/taian-interaction/records.json',
-    ]
-    manifest = None
-    for pack in packs:
-        doc = json.loads(pack.read_text())
-        if manifest is None:
-            manifest = doc['manifest']
-        blob = (pack.parent / 'records.bin').read_bytes() if (pack.parent / 'records.bin').exists() else None
-        if blob is not None and 'sha256' in doc:
-            assert sha256_hex(blob) == doc['sha256']
-        for row in doc['records']:
-            if row['status'] == 404:
-                add(row['key'], 404, absent)
-            else:
-                body = (blob[row['offset']:row['offset'] + row['bytes']] if blob is not None
-                        else (pack.parent / row['file']).read_bytes())
-                assert sha256_hex(body) == row['sha256']
-                add(row['key'], 200, body)
-    return manifest, records
+def load_merged_terrain_records(*, extended=False):
+    """Use the same validated terrain bytes as the interaction suite."""
+    manifest, known = base_records()
+    _, merged, _ = interaction_records(manifest, known, extended=extended)
+    return manifest, merged
 
 
 def resolve_default_site() -> Path:
@@ -314,6 +278,7 @@ def run_case(out_dir, case_key, scenario, landing_url, target_url, browser, head
                 'TERRA_UX_SCENARIO': scenario,
                 'TERRA_UX_TARGET_URL': target_url,
                 'TERRA_UX_NETWORK_PROFILE': network_profile,
+                'TERRA_UX_TERRAIN_CATALOGS': json.dumps(list(map(str, (*TERRAIN_CATALOGS, SUPPLEMENT_CATALOG)))),
                 'TERRA_UX_SCREENSHOTS': '1' if screenshots else '0',
             }
             proc = subprocess.Popen(cmd, cwd=ROOT, stdout=stream, stderr=stream, env=env)
@@ -363,6 +328,8 @@ def main():
                         help='Execution mode to benchmark (default: worker)')
     parser.add_argument('--network-profile', choices=('realistic', 'fast', 'custom'), default='realistic',
                         help='Offline latency profile (default: realistic)')
+    parser.add_argument('--terrain-fixture', choices=('frozen', 'extended'),
+                        help='Offline terrain records (default extended, frozen for the original capture)')
     parser.add_argument('--terrain-rtt-ms', type=float, default=25.0,
                         help='Base terrain RTT ms for --network-profile custom')
     parser.add_argument('--imagery-p50-ms', type=float, default=50.0,
@@ -375,6 +342,8 @@ def main():
                         help='Explicit opt-in: bounded live validation against http://127.0.0.1:18766')
     parser.add_argument('--local-gateway', action='store_true',
                         help='Run the workstation proxy against the same frozen offline upstream')
+    parser.add_argument('--imagery-origins', type=int, choices=range(1, 9),
+                        help='Offline diagnostic only: distribute TMS GETs over this many loopback ports')
     parser.add_argument('--no-screenshots', action='store_true',
                         help='Disable diagnostic PNG screenshot capture')
     parser.add_argument('--no-prefix-closed', action='store_true',
@@ -386,6 +355,10 @@ def main():
     args = parser.parse_args()
     if args.local_gateway and args.live_18766:
         parser.error('--local-gateway is for offline replays only')
+    if args.terrain_fixture and args.live_18766:
+        parser.error('--terrain-fixture is for offline replays only')
+    if args.imagery_origins and (args.live_18766 or args.local_gateway):
+        parser.error('--imagery-origins cannot use a gateway or live service')
 
     if not args.browser:
         parser.error('Set --browser or WEB_SDK_BROWSER_BIN to Chromium executable')
@@ -497,7 +470,9 @@ def main():
             'imageryMaxMs': args.imagery_max_ms,
         }
 
-    manifest, known_records = load_merged_terrain_records()
+    extended = args.terrain_fixture != 'frozen'
+    manifest, known_records = load_merged_terrain_records(extended=extended)
+    descriptor = fixture_descriptor(extended)
     payload = io.BytesIO()
     count_200 = 0
     for key, (status, body) in sorted(known_records.items()):
@@ -506,6 +481,8 @@ def main():
             payload.write((' '.join(map(str, (*key, len(body)))) + '\n').encode())
             payload.write(body)
     fixture_id = sha256_hex(payload.getvalue())
+    if fixture_id != descriptor['terrain200Id'] or len(known_records) != descriptor['records']:
+        raise ValueError('Terrain replay does not match the pinned capture')
 
     globe_base = out_dir / 'globe-terrain'
     shutil.copyfile(ROOT / 'testdata/miniprogram/golden/globe_terrain.xml', globe_base.with_suffix('.xml'))
@@ -515,6 +492,7 @@ def main():
 
     stats_lock = threading.Lock()
     active_proxy_stats = {}
+    image_ports, overrides = [], {}
 
     def reset_proxy_stats():
         with stats_lock:
@@ -530,8 +508,12 @@ def main():
                 'imageryAborted': 0,
                 'imageryLatenciesMs': [],
                 'fixtureKnownMatches': 0,
+                'supplementMatches': [],
                 'fixtureOutsideCapture404': 0,
+                'fixtureOutsideCapturePatches': [],
             })
+            if image_ports:
+                active_proxy_stats.update(imageryGET=dict.fromkeys(image_ports, 0), rejectedGET=0)
 
     def snapshot_proxy_stats():
         with stats_lock:
@@ -539,6 +521,7 @@ def main():
             return {
                 'terrain200': active_proxy_stats['terrain200'],
                 'terrain404': active_proxy_stats['terrain404'],
+                'terrainOther': active_proxy_stats['terrainOther'],
                 'terrain404Ratio': round(active_proxy_stats['terrain404'] / t_total, 4) if t_total else 0.0,
                 'terrainAborted': active_proxy_stats['terrainAborted'],
                 'terrainLatencyMs': latency_summary(active_proxy_stats['terrainLatenciesMs']),
@@ -547,7 +530,11 @@ def main():
                 'imageryAborted': active_proxy_stats['imageryAborted'],
                 'imageryLatencyMs': latency_summary(active_proxy_stats['imageryLatenciesMs']),
                 'fixtureKnownMatches': active_proxy_stats['fixtureKnownMatches'],
+                'supplementMatches': active_proxy_stats['supplementMatches'].copy(),
                 'fixtureOutsideCapture404': active_proxy_stats['fixtureOutsideCapture404'],
+                'fixtureOutsideCapturePatches': active_proxy_stats['fixtureOutsideCapturePatches'].copy(),
+                **({'imageryGET': active_proxy_stats['imageryGET'].copy(),
+                    'rejectedGET': active_proxy_stats['rejectedGET']} if image_ports else {}),
             }
 
     reset_proxy_stats()
@@ -562,6 +549,7 @@ def main():
 
     class ProxyHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
+        timeout = 10 if args.imagery_origins else None
 
         def log_message(self, *args):
             pass
@@ -572,6 +560,9 @@ def main():
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', cache_control)
             self.send_header('Connection', 'close')
+            if image_ports and self.server is not server and self.headers.get('Origin') == page_origin:
+                self.send_header('Access-Control-Allow-Origin', page_origin)
+                self.send_header('Timing-Allow-Origin', page_origin)
             if checksum:
                 self.send_header('X-Terra-Checksum', checksum)
             if no_descendants:
@@ -584,6 +575,18 @@ def main():
 
         def do_GET(self):
             route = urlsplit(self.path).path
+            m_img = re.fullmatch(r'/terra/v1/imagery/(blue-marble|tianditu/img-c)/(\d+)/(\d+)/(\d+)\.(?:jpg|png)', route)
+            if image_ports and (self.server is not server or m_img):
+                port = str(self.server.server_port)
+                valid = (m_img and self.headers.get('Origin') == page_origin and
+                         port == image_ports[(int(m_img[3]) + int(m_img[4])) % len(image_ports)])
+                with stats_lock:
+                    if valid:
+                        active_proxy_stats['imageryGET'][port] += 1
+                    else:
+                        active_proxy_stats['rejectedGET'] += 1
+                if not valid:
+                    return self.send_payload(403, 'text/plain', b'Unexpected imagery route or origin')
             if route == '/favicon.ico':
                 self.send_payload(204, 'text/plain', b'')
                 return
@@ -606,6 +609,9 @@ def main():
                 code, mime, body, checksum, no_descendants = query_terrain_backend(route)
                 elapsed_ms = (time.monotonic() - t0) * 1000.0
                 known = known_records.get(key)
+                matched = known is not None and known[0] == code and (
+                    (code == 200 and body == known[1]) or
+                    (code == 404 and kind == 2 and json.loads(body).get('error', {}).get('code') == 'patch_not_found'))
                 with stats_lock:
                     if code == 200:
                         active_proxy_stats['terrain200'] += 1
@@ -614,14 +620,17 @@ def main():
                     else:
                         active_proxy_stats['terrainOther'] += 1
                     active_proxy_stats['terrainLatenciesMs'].append(elapsed_ms)
-                    if known is not None and known[0] == code:
+                    if matched:
                         active_proxy_stats['fixtureKnownMatches'] += 1
+                        if extended and key in SUPPLEMENT_KEYS:
+                            active_proxy_stats['supplementMatches'].append(dict(key=list(key), status=code))
                     elif known is None and code == 404:
                         active_proxy_stats['fixtureOutsideCapture404'] += 1
+                    if known is None and m_terrain[1] == 'patches':
+                        active_proxy_stats['fixtureOutsideCapturePatches'].append({'key': list(key), 'status': code})
                 self.send_payload(code, mime, body, checksum=checksum, no_descendants=no_descendants, cache_control='public, max-age=3600')
                 return
 
-            m_img = re.fullmatch(r'/terra/v1/imagery/(blue-marble|tianditu/img-c)/(\d+)/(\d+)/(\d+)\.(?:jpg|png)', route)
             if m_img:
                 t0 = time.monotonic()
                 src = m_img[1]
@@ -653,12 +662,12 @@ def main():
                 file_path = file_path / 'index.html'
             if file_path.is_file():
                 mime = mimetypes.guess_type(str(file_path))[0] or 'application/octet-stream'
-                self.send_payload(200, mime, file_path.read_bytes(), cache_control='no-store')
+                self.send_payload(200, mime, overrides.get(file_path) or file_path.read_bytes(), cache_control='no-store')
                 return
             self.send_payload(404, 'text/plain', b'Not found')
 
     class FixtureServer(http.server.ThreadingHTTPServer):
-        daemon_threads = True
+        daemon_threads = not args.imagery_origins
         allow_reuse_address = True
         request_queue_size = 128
 
@@ -669,6 +678,7 @@ def main():
         'networkConfig': net_cfg,
         'localGateway': args.local_gateway,
         'fixtureId': fixture_id,
+        'terrainFixture': descriptor,
         'fixtureTerrain200Records': count_200,
         'prefixClosed': not args.no_prefix_closed,
         'site': str(site),
@@ -715,7 +725,12 @@ def main():
             stdout=log_fp,
             stderr=log_fp,
         )
-        stack.callback(stop_proc, terrain_proc)
+        def stop_terrain():
+            stop_proc(terrain_proc)
+            report['nativeExit'] = terrain_proc.returncode
+            if terrain_proc.returncode != 0:
+                report['harnessPassed'] = report['gatesPassed'] = False
+        stack.callback(stop_terrain)
         for _ in range(100):
             if terrain_proc.poll() is not None:
                 raise RuntimeError('terra_terrain_service exited prematurely')
@@ -732,12 +747,46 @@ def main():
                 if 'availability' in backend_manifest:
                     manifest['availability'] = backend_manifest['availability']
 
-        server = stack.enter_context(FixtureServer(('127.0.0.1', 0), ProxyHandler))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+        servers = [stack.enter_context(FixtureServer(('127.0.0.1', 0), ProxyHandler))
+                   for _ in range(1 + (args.imagery_origins or 0))]
+        server = servers[0]
+        if args.imagery_origins:
+            page_origin = f'http://127.0.0.1:{server.server_port}'
+            image_ports.extend(str(s.server_port) for s in servers[1:])
+            reset_proxy_stats()
+            origins = ['http://127.0.0.1:' + p for p in image_ports]
+            report.update(mode='offline-multi-origin-diagnostic', releaseAcceptance=False,
+                          imageryOrigins=origins, maximumTextureRequests=48, maximumTileBytes=128 * 1024)
+            # Change only in-memory demo responses. The mixed scenario also
+            # resolves profiles through the host when switching sources.
+            host = """const base = window.TerraWebSdk, ports = %s
+  const sdk = window.TerraWebSdk = {...base, imagery: {...base.imagery,
+    resolveImageryProfile(id) {
+      const p = base.imagery.resolveImageryProfile(id, '', id, location.origin)
+      const layer = id === 'tianditu-img-c' ? 'tianditu/img-c' : 'blue-marble'
+      const url = 'http://127.0.0.1:{s}/terra/v1/imagery/' + layer + '/{z}/{x}/{y}.jpg'
+      return base.viewer.createTmsImagerySource({id, url, subdomains: ports, attribution: p.attribution,
+        texture: {...p.texture, matrix_level_offset: 0, url_template: url.replace('{s}', ports[0])}})
+    }
+  }}""" % json.dumps(image_ports)
+            for name, before, after in [
+                ('globe/index.html', "connect-src 'self';", "connect-src 'self' " + ' '.join(origins) + ';'),
+                ('app.js', 'const sdk = window.TerraWebSdk', host),
+                ('app.js', 'TerraViewer.create(options)',
+                 'TerraViewer.create({...options, maximumTextureRequests: 48, maximumTileBytes: 131072})')]:
+                path = site / 'demo' / name
+                data = overrides.get(path) or path.read_bytes()
+                if data.count(before.encode()) != 1:
+                    raise RuntimeError('Unexpected offline demo template: ' + name)
+                overrides[path] = data.replace(before.encode(), after.encode())
 
         gateway = None
+        threads = []
         try:
+            for listener in servers:
+                thread = threading.Thread(target=listener.serve_forever, args=(.05 if image_ports else .5,), daemon=True)
+                thread.start()
+                threads.append(thread)
             port = server.server_port
             if args.local_gateway:
                 gw_log = out_dir / 'gateway.log'
@@ -771,6 +820,9 @@ def main():
                         not args.no_screenshots, is_container
                     )
                     rec['proxyStats'] = snapshot_proxy_stats()
+                    if image_ports and (rec['proxyStats']['rejectedGET'] or not all(rec['proxyStats']['imageryGET'].values())):
+                        rec['harnessPassed'] = rec['gatesPassed'] = False
+                        rec['error'] = rec.get('error') or 'Missing or rejected diagnostic imagery origin'
                     report['cases'][case_key] = rec
                     print(
                         f"  -> harnessPassed={rec.get('harnessPassed')} gatesPassed={rec.get('gatesPassed')} "
@@ -787,10 +839,13 @@ def main():
                 report['gatewayExit'] = gateway.returncode
                 if gateway.returncode != 0:
                     report['harnessPassed'] = report['gatesPassed'] = False
-            server.shutdown()
-            thread.join(timeout=10)
-            server.server_close()
-            report['fixtureServerClosed'] = not thread.is_alive()
+            for listener, thread in zip(servers, threads):
+                listener.shutdown()
+                thread.join(timeout=10)
+                listener.server_close()
+            report['fixtureServerClosed'] = len(threads) == len(servers) and not any(t.is_alive() for t in threads)
+            if not report['fixtureServerClosed']:
+                report['harnessPassed'] = report['gatesPassed'] = False
             try:
                 report['workstationServiceState'] = upstream_state()
             except Exception as err:

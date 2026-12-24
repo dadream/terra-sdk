@@ -4,12 +4,23 @@
 // target. The three channels identify terrain depth, the lowest sampled
 // imagery level during a fade, and source identity. This is an untimed
 // visual witness: it uses actual draw order, culling, and root depth reset.
-window.panQualityOracle = function (scene, submission, committed = false, withMap = false, identity = false) {
+window.panQualityOracle = function (scene, submission, committed = false, withMap = false, identity = false, onVisible) {
   const pool=scene.pipeline, hal=pool.renderHAL, gl=hal.gl
   const expectedImages=committed?pool.displayedCut.spec.images:scene.images
   const expectedGeneration=committed?Number(pool.displayedCut.spec.draws[0].bindings[0].texture.split('/')[1]):scene.imageryVersion
   const w=gl.drawingBufferWidth,h=gl.drawingBufferHeight
   const rows=new Map(),tags=new Map(),metadata=[null]
+  // An optional visible-domain observer needs a distinct tag per submitted
+  // slice. The normal identity and overlap totals still group by texture.
+  function textureTag(texture, terrain, sample, draw, part) {
+    if(onVisible)return metadata.push({texture,terrain,imagery:sample.level,match:sample.current?1:2,draw,part})-1
+    const key=texture+'/'+terrain+'/'+sample.level+'/'+sample.current
+    if(!tags.has(key)){
+      tags.set(key,metadata.length)
+      metadata.push({texture,terrain,imagery:sample.level,match:sample.current?1:2})
+    }
+    return tags.get(key)
+  }
   for(const plan of new Set([pool.rootCut,pool.displayedCut,pool.lastPaintedCut])) {
     if(!plan) continue
     plan.resolved.forEach((draw,index)=>rows.set(draw,{plan,spec:plan.spec.draws[index]}))
@@ -92,15 +103,7 @@ window.panQualityOracle = function (scene, submission, committed = false, withMa
             const prev=sampleSub(s.previousTextureKey,s.previousTexture)
             next.level=Math.min(next.level,prev.level);next.current&&=prev.current
           }
-          let lvVal=next.level+1
-          if(identity){
-            const key=s.textureKey+'/'+level+'/'+next.level+'/'+next.current
-            if(!tags.has(key)){
-              tags.set(key,metadata.length)
-              metadata.push({texture:s.textureKey,terrain:level,imagery:next.level,match:next.current?1:2})
-            }
-            lvVal=tags.get(key)
-          }
+          const lvVal=identity?textureTag(s.textureKey,level,next,draw,s):next.level+1
           const mVal=next.current?1:2
           gl.uniform4fv(loc.levels,[lvVal,lvVal,lvVal,lvVal]);gl.uniform4fv(loc.sourceMatch,[mVal,mVal,mVal,mVal])
           const elem=s.indices?hal.resources.get(s.indices).native:hal.ensureSubtileIndexBuffer(s.k,dim).native
@@ -128,14 +131,7 @@ window.panQualityOracle = function (scene, submission, committed = false, withMa
           const prev=sample(spec.previous[q],draw.previous[q])
           next.level=Math.min(next.level,prev.level);next.current&&=prev.current
         }
-        if(identity){
-          const texture=spec.bindings[q].texture,key=texture+'/'+level+'/'+next.level+'/'+next.current
-          if(!tags.has(key)){
-            tags.set(key,metadata.length)
-            metadata.push({texture,terrain:level,imagery:next.level,match:next.current?1:2})
-          }
-          levels.push(tags.get(key))
-        }else levels.push(next.level+1)
+        levels.push(identity?textureTag(spec.bindings[q].texture,level,next,draw,q):next.level+1)
         match.push(next.current?1:2)
       }
       gl.uniform4fv(loc.levels,levels);gl.uniform4fv(loc.sourceMatch,match)
@@ -148,7 +144,7 @@ window.panQualityOracle = function (scene, submission, committed = false, withMa
     gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,raw)
     // The central half of the viewport stays inside the initial detailed
     // footprint for this small/medium translation, even with a 45-degree tilt.
-    const {all,center,sampled}=window.panQualityCounts(raw,w,h,identity?metadata:null)
+    const {all,center,sampled}=window.panQualityCounts(raw,w,h,identity?metadata:null,onVisible)
     if(!all.covered)throw Error('No pixels from the submitted surface')
     let spatial
     if(identity){
@@ -188,7 +184,7 @@ window.panQualityOracle = function (scene, submission, committed = false, withMa
 // Retain the full resolution, draw order and exact central-half bounds.
 // Use integer counters so each pixel does not allocate a result object and
 // two key/value pairs on the browser thread during an interactive replay.
-window.panQualityCounts = function (raw, w, h, metadata) {
+window.panQualityCounts = function (raw, w, h, metadata, onVisible) {
   const sampled = new Map()
   const left = Math.ceil(w * .25), right = Math.ceil(w * .75)
   const bottom = Math.ceil(h * .25), top = Math.ceil(h * .75)
@@ -227,6 +223,7 @@ window.panQualityCounts = function (raw, w, h, metadata) {
   for (const id of seen) {
     const key = metadata[id].texture
     sampled.set(key, (sampled.get(key) || 0) + tagged[id])
+    if(onVisible)onVisible(metadata[id],tagged[id])
   }
   for (const counts of [all,center]) for (const key of ['terrain','imagery']) {
     const buffer = counts[key], histogram = {}

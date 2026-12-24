@@ -111,7 +111,7 @@ To evaluate both today's monolithic cut-swap SDK (ABI 54) and tomorrow's decoupl
 
 ## 4. Scenarios, Metric Definitions & Target Hard Gates
 
-All thresholds below are codified in `TARGET_GATES` (`tests/web_sdk/ux_streaming_common.js:1053–1098`) and verified identically in offline and live modes (58 total hard gates across the 4-scenario Worker suite).
+第 4.1–4.5 节及第 5 节保留 ABI 54 / Worker 8 的原始口径与基线（Worker 四场景共 58 项门禁）。当前发布验收另见第 4.6 节。
 
 ### 4.1 `ux-startup-cold` (Cold Global Startup, `~19,500 km`, 1920×1080)
 - **Choreography**: Fresh Chromium profile, navigate `/downloads/` → `/demo/globe/?imagery=tianditu-img-c&profile=desktop`, measure from `t = 0` until settled ready; run safe `!hal.validating` pixel witness.
@@ -163,6 +163,18 @@ All thresholds below are codified in `TARGET_GATES` (`tests/web_sdk/ux_streaming
 - `webgl.zeroOracleWhileValidating == 0`
 - `cleanup.zeroResources == {cpu: 0, gpu: 0, requests: 0, core: true}`
 - Browser container exited (`close_workstation_browser`), disposable `/dev/shm` profile removed (`profileRemoved == true`), local `terra_terrain_service` and HTTP server closed cleanly, and `workstation_web_state.upstream_state()` confirms `serviceActive == True` and `upstreamSockets == []`.
+
+### 4.6 当前 Web 发布验收口径（ABI 55 / Worker 9）
+
+Direct 和 Worker 分别按 [门槛定义](../tests/web_sdk/ux_streaming_common.js) 与 [回放计分](../tests/web_sdk/ux_streaming_driver.js) 验收。缩放和拉平的总显存峰值上限为 240 MiB，拉平的几何显存峰值上限为 30 MiB。
+
+- **SDK 输入响应**按 DOM 监听器接收至绘制提交的 P95 ≤ 16.7 ms 验收。Direct 与 Worker 各包含两段滚轮、再次拉平、旋转和混合操作。每个生效的可信输入须匹配首个成功提交对应相机姿态的非空屏幕帧。合并输入逐个计时，缺失匹配即失败。汇总见 `sdkDom`。
+- **端到端对照**保留输入时间戳至提交的 P95、浏览器派发耗时和全部旧门禁结果。原始 `gatesPassed` 和严格合并报告继续包含端到端超限，便于复查历史差异。早于 DOM 的延迟不计入 SDK 处理时间，仍影响实际体验。
+- **混合操作**全段仍要求 `mixed.progressiveSteps ≥ 2`。换回天地图后，在最终姿态、图源代次和地形切面不变的区间，用末帧 GPU 像素标识回查各帧纹理绑定。累计至少 4 个可见目标首次单调达到最终层级，且可证实全屏像素加权平均层级超过此前最高值，才记一步。回退后恢复不重复计分。
+- **可见目标耗时**从最后输入对应的提交算至所有可见区域持续达到最终目标的首帧，后台收尾时间单列。若 `postBurst.visibleTargetMs > 600`，另要求 `mixed.fixedPoseProgressiveSteps ≥ 2`。缺少有效像素标识或姿态证据时该项失败，不能按快速完成豁免。
+- **离线传输**默认使用单源标准 TMS GET。`--local-gateway` 启用工作站可选代理，结果分开报告。`--imagery-origins 8` 以 8 个本机端口模拟多源 GET，仅用于并发诊断（`releaseAcceptance=false`），不能替代单源回放或 18766 在线验收。
+- **地形样本**从 2026-12-24 起，产品交互和 UX 默认按 `--terrain-fixture extended` 验收。[泰安补充集](../testdata/benchmarks/taian-interaction-20261224/README.md) 追加两块原始地形与两条真实无数据响应。用 `--terrain-fixture frozen` 在同包复跑旧集，分别保留结果。原生仓库只包含成功响应，合并时还要检查包含 404 在内的父集指纹、补充集清单和每条响应。回放中未收录的 404 仍单独报告，不能作为完整覆盖的证据。参见[双轨复测及严格汇总命令](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md)。
+- **加载体验**分开核对首细节、前景和全屏。记录实际并发、有效传输区间、终态与过渡中已绑定的字节、重复和未绑定的字节。绑定不能证明每个像素可见，切换图源和中断时未经完整接收的字节也不能按整张瓦片估计。保留两档原始满收敛门槛和超限记录，不将链路估计从实测结果中扣除。松手后约 1,500 ms 按同一屏幕坐标逐像素比较前景与最终层级，记录真实采样时刻。只有直方图时只能报告下界，跳过读回必须标为缺测。
 
 ---
 

@@ -1,9 +1,15 @@
 # Terra SDK Release Guide
 
-The package version is 0.1.0. Desktop Web builds from this source use Wasm ABI 53
-and numeric Worker protocol 6. The native C ABI is 49. Each archive records the
+The package version is 0.1.0. Desktop Web builds from this source use Wasm ABI 55
+and numeric Worker protocol 9. The native C ABI is 49. Each archive records the
 versions of the components it ships. Desktop Web acceptance is specified in
 [the initial Web release target](SDK_LIGHTWEIGHT_V1_RELEASE_TARGET.md).
+
+For the current desktop candidate, follow the [Web acceptance procedure](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md).
+Use the release ID and hashes to match the demo, standalone download and test
+results. The version string is shared by several engineering builds. The
+[milestone record](SDK_LIGHTWEIGHT_WEB_M3_STATUS.md) distinguishes engineering
+verification, local deployment and owner sign-off.
 
 ## Release surfaces
 

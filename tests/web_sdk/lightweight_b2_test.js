@@ -99,6 +99,16 @@ void (async()=>{
             // calls, without logging request contents or individual tiles.
             const core=viewer.runtime.core.core
             trace.cold=[]
+            trace.coldUploads=[]
+            for(const method of ['startFence','complete','uploadError']){
+              const original=hal[method]
+              hal[method]=function(...args){
+                if(this.drawVersion||trace.coldUploads.length>=48)delete this[method]
+                else trace.coldUploads.push({method,at:performance.now(),display:document.timeline.currentTime,
+                  waiting:this.completions.size,group:this.uploadGroup?.count,buffers:this.uploadGroup?.hasBuffers})
+                return original.apply(this,args)
+              }
+            }
             for(const method of ['step','setCamera','submitRecords','readRequests','stats','cameraSnapshot','beginCut','captureCut']){
               const fn=core[method]
               let n=0

@@ -38,7 +38,14 @@ function attachTileTrace(state, scene) {
       const start = now()
       const result = original.apply(this, args)
       const complete = ok => { row.ms = Math.round(now() - start); row.ok = ok }
-      ;(result.promise || result).then(value => complete(value != null), () => complete(false))
+      ;(result.promise || result).then(value => {
+        complete(value != null)
+        if (value?.errors) {
+          row.grid = value.subGrid || 2
+          row.slots = value.errors.length / 4
+          row.drawn = pipeline.displayedCut?.resolved?.filter(d => d.visible).length
+        }
+      }, () => complete(false))
       return result
     }
   }
@@ -107,6 +114,7 @@ function attachTileTrace(state, scene) {
             overlap: count(plan.keys, k => final.has(k)), busy: plan.busy}))
         }
         row.sources = {}
+        const bytes = row.completedBytes = {final: 0, intermediate: 0, unbound: 0, duplicate: 0}
         const hist = keys => {
           const counts = {}
           for (const key of keys) {
@@ -121,17 +129,24 @@ function attachTileTrace(state, scene) {
           if (r.status !== 200) continue
           ++row.completed
           const k = r.key
-          if (seen.has(k)) ++row.duplicates
+          const duplicate = seen.has(k)
+          if (duplicate) ++row.duplicates
           seen.add(k)
           if (r.afterEviction) ++row.afterEviction
           const source = r.batch ? 'batch' : r.wave === 0 ? 'preview' : r.wave !== 1 ? 'other' : r.measured ? 'measured' : 'estimate'
           const group = row.sources[source] ||= {firstMs: r.at, lastMs: r.at, final: 0, intermediate: 0, unbound: 0}
           group.lastMs = r.at
           const kind = final?.has(k) ? 'final' : p.lastBound.get(k) >= r.end ? 'intermediate' : 'unbound'
+          bytes[duplicate ? 'duplicate' : kind] += r.bytes || 0
           ++group[kind]
           const finish = kind + 'EndMs'
           group[finish] = Math.max(group[finish] || 0, Math.round(r.end - p.start))
         }
+        // Scoped to this one-source selection. An interrupted phase has no
+        // final target, and partial transfer bytes are not observable here.
+        const total = bytes.final + bytes.intermediate + bytes.unbound + bytes.duplicate
+        if (total && final && !p.label.startsWith('mixed-'))
+          row.unusedByteFraction = (bytes.unbound + bytes.duplicate) / total
         return row
       })
     }

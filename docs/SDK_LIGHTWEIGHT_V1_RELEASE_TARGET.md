@@ -4,7 +4,9 @@
 
 “初版”指本次桌面 Web 交付范围。发行版本取自根 CMake 工程，当前为 `0.1.0`。下载文件、Web 清单和产品站须使用相同版本号；验收记录同时标明发行包 ID，以区分同一版本的多次候选构建。
 
-第三节规定 Web 功能放行条件，历史缺口以 `703dc82` 为基线。2026-11-28，桌面 Web `0.1.0` 完成本机交付，Web Wasm ABI 为 52，Worker 协议为 3。当前证据见第 3.3 节，性能与后续平台状态见第五节。[实施与验收记录](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#桌面-web-初版交付2026-11-28)
+当前桌面 Web 候选使用 **Wasm ABI 55 / Worker 协议 9**。浏览器包、Worker 和 Wasm 必须来自同一份清单。核对运行时、下载包和验收回执时使用发行包 ID 和文件哈希。当前进度见 [Web 产品化记录](SDK_LIGHTWEIGHT_WEB_M3_STATUS.md)，复测步骤见[性能基线方案](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md)。
+
+第三节保留功能放行条件、`703dc82` 的历史缺口以及 [2026-11-28 首次本机交付的回执](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#桌面-web-初版交付2026-11-28)（Web Wasm ABI 52 / Worker 协议 3）。第四节是当时的实施顺序。后续流式体验与 18766 人工签收采用[产品化计划](SDK_LIGHTWEIGHT_PRODUCTIZATION_PLAN.md)的里程碑编号。
 
 设计与工程基线见[轻量级架构设计](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN.md)、[架构复审](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN_GPT_REVIEW.md)和[SDK 发布与验证规范](SDK_RELEASE.md)。
 
@@ -32,7 +34,7 @@
 3. **资源归属与生命周期。** `FramePipeline` 统一负责请求、解码、CPU/Wasm 和 GPU 资源准入。`surfaceStage` 的整套资源就绪后原子替换 `displayedCut`，容量紧张时用 `rootCut` 过渡。保留引用计数 Pin 和 `contextEpoch` 隔离。WebGL 上下文恢复后重建所需资源，`destroy()` 完成后自有句柄、在途任务和受管字节归零。[FramePipeline](../sdk/js/runtime/frame_pipeline.js) · [切面交接](../sdk/js/runtime/frame_surfaces.js)
 4. **WebGL 双路径。** 保持 WebGL 1.0 和 2.0 的单 Pass、零 `discard` 四象限着色器，热绘制循环保持零 `gl.getError()` 调用。[着色器](../adapters/webgl/lightweight_surface.js) · [象限几何](../sdk/js/terrain/quadrant_mesh.js) · [渲染 HAL](../adapters/webgl/render_hal.js)
 5. **CBDAM 拓扑与安全语义。** 保留零 Skirt、零 Geomorphing、`O(changes)` 增量成员维护和有界游标读取。记录批处理区分 `OK` / `NO_DATA` / `FAILED` / `RETRY`。仅经有界校验的 `DETAIL/patch_not_found` 可记为 `NO_DATA`，普通 HTTP 404/5xx 和根记录失败沿错误或重试路径处理。近地安全上界取自与数据集 ID、内容版本、范围匹配的可信残差声明，缺少声明时报告等待并限制下降。[LOD](../sdk/src/frame/lod.cpp) · [地形模型](../sdk/src/frame/terrain_model.cpp) · [记录分类](../sdk/js/terrain/terrain_record.js) · [数值 ABI](../adapters/wasm/lightweight/terra.cpp#L244) · [近地保护](../sdk/js/terrain/ground_envelope.js)
-6. **退役范围限于旧 Web 运行时及其调用方。** 默认 Web 构建、站点与服务统一加载 ABI 52，迁移旧 Web 调用、诊断字段及对照测试后，清理 `WorldDisplayPlan`、`ResourceLedger`、`PartitionTask` 等旧 Web 路径。Native 的公共 `TERRA_C_API_VERSION` 当前也为 49，由 Native 契约和回归独立维护。[Native 公共头](../sdk/include/terra/c_api/terra.h#L11)
+6. **退役范围限于旧 Web 运行时及其调用方。** 默认 Web 构建、产品站与服务统一加载同一份 Web 发行包。迁移旧 Web 调用、诊断字段及对照测试后，清理 `WorldDisplayPlan`、`ResourceLedger`、`PartitionTask` 等旧 Web 路径。Native 的公共 `TERRA_C_API_VERSION` 为 49，由 Native 契约和回归独立维护。[Native 公共头](../sdk/include/terra/c_api/terra.h#L11)
 
 ## 三、Web 功能发布门禁
 

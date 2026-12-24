@@ -4,6 +4,103 @@
 
 保留 `02500e7` 作为功能对照。北京缩放的影像修复通过功能回归后，以修复提交和实际部署包的 SHA-256 建立下一轮的起点。先用同一套输入分别测地形和影像，两条路径都达到各自目标后，再优化产品默认配置下的联合表现。范围为桌面浏览器 Globe。
 
+## 当前桌面 Web 联合验收
+
+按同一份发布清单核对 Wasm ABI 55、Worker 协议 9、发布 ID、Web 三件套和下载包 SHA-256。可运行的 [Web 示例](../examples/browser/README.md) 也在下载包中。修改示例后须重新生成并核对清单。下文的早期实测和 T、I、J 分项实验保留各自的视口、输入、预算与轮数。
+
+记录图源、地形库、实际画布尺寸、浏览器和 GPU。地形的 `terrainDataMaxLevel` 取数据实际最高级，未知时省略。它与影像的 `maximum_level`、`matrix_level_offset` 分开配置。比较同一视图时保留以上设置，分别报告 Direct 和 Worker。
+
+### 输入与清晰度
+
+| 观测量 | 起止点和判定 |
+| --- | --- |
+| 端到端对照 `inputToSubmitP95Ms` | UX 驱动优先使用 `flushToSubmitMs`，从浏览器输入时间戳计至相机变更应用后的首次绘制提交，包含浏览器派发。保留 60 Hz 下 ≤16.7 ms 的原始判定和全部失败样本。SDK 响应按下行的 DOM 到提交单独签收。 |
+| 同一批可信输入的分段耗时 | `effectiveDispatchMs` 从输入时间戳到 DOM 监听器。`domToSubmitMs` 从监听器到使用对应相机的提交，须完整匹配输入批次且 P95 ≤16.7 ms。`timestampToSubmitMs` 给出同一批输入的全程耗时。分段 P95 不能相加推算全程 P95。 |
+| 其他延迟记录 | 历史 `eventToSubmitMs` 从 DOM 到后续首帧，未逐个匹配相机。`sdkInputToSubmitP95Ms` 来自 SDK 帧协调器。记录驱动回退所用的字段和缺失的输入回执。显示器实际呈现另测。 |
+| 拉平与打断 | 分开记录地平线首细节、前景像素和全屏满收敛。用 [前景统计](../scripts/report_web_tilt_detail.py) 对比松手后 500、1500、3000 ms 与稳定画面，优先读取 `sameScreen` 的逐像素差值和实际采样时刻。旧报告的直方图只有下界，零值仍可能有局部模糊。GL 验证期间跳过的读回标记缺测。混合打断分别核对全程 `progressiveSteps` 和末次输入后固定视角的 `fixedPoseProgressiveSteps`。 |
+
+字段定义见 [输入分析](../tests/web_sdk/ux_streaming_common.js) 和 [回放驱动](../tests/web_sdk/ux_streaming_driver.js)。同时报告终态所需下载字节、取消和重复请求、最后回包到绘制的耗时，以及 CPU、GPU、几何、纹理与 Wasm 的峰值。流式体验、B2 和历史分项各自使用对应的门槛。
+
+### 离线复测
+
+从仓库根目录运行。以下路径对应已构建的工作站站点和验证包，使用其他候选时同时指定匹配的站点及 SDK 目录。硬件浏览器用例串行运行，每次保留新的输出目录。循环中逐轮检查各自的报告和退出码。
+
+```bash
+mountpoint -q viewer_verify_output && ls -A viewer_verify_output >/dev/null || exit 1
+export WEB_SDK_BROWSER_BIN="$PWD/viewer_verify_output/host_vulkan_chrome.sh"
+SITE="${TERRA_PRODUCT_SITE_OUTPUT:-$PWD/viewer_verify_output/build_workspace/site}"
+SDK="$PWD/viewer_verify_output/lightweight_batch/verified-release"
+BIN="$PWD/workspace_old/build/cmake"
+OUT=$(mktemp -d "$PWD/viewer_verify_output/web-accept-XXXXXXXX")
+
+(
+  unset LIGHTWEIGHT_TERRAIN_INPUTS LIGHTWEIGHT_FRAME_PIPELINE LIGHTWEIGHT_CORE_WORKER
+  unset LIGHTWEIGHT_NAVIGATION LIGHTWEIGHT_PUBLIC_VIEWER LIGHTWEIGHT_FULL_REPLAY LIGHTWEIGHT_FROZEN_NAVIGATION
+  LIGHTWEIGHT_SURFACE_HEADED=1 LIGHTWEIGHT_OUTPUT_DIR="$OUT/pixels" bash scripts/verify_lightweight_surface.sh
+)
+python3 -B scripts/verify_web_product.py --site "$SITE" --native-bin "$BIN" --browser "$WEB_SDK_BROWSER_BIN" --suite modes
+for fixture in frozen extended; do
+  python3 -B scripts/verify_web_product.py --site "$SITE" --native-bin "$BIN" \
+    --browser "$WEB_SDK_BROWSER_BIN" --suite all --terrain-fixture "$fixture"
+  for profile in fast realistic; do
+    TERRA_UX_TRACE_TILES=1 python3 -B scripts/verify_web_ux_benchmark.py --site "$SITE" --native-bin "$BIN" \
+      --browser "$WEB_SDK_BROWSER_BIN" --network-profile "$profile" --execution both \
+      --terrain-fixture "$fixture" --output-dir "$OUT/$fixture/$profile"
+  done
+done
+```
+
+像素校准用当前源码构建独立渲染用例，核对 WebGL1/2 共 78 项。产品套件从下载包启动独立示例，`all` 跑 38 项，另用 `modes` 核对 12 个图源、执行后端和 WebGL 组合。产品脚本打印各自的证据目录。`fast` 和 `realistic` 都运行四个场景、两种执行后端，逐项检查 `harnessPassed`、`gatesPassed`、脚本退出码与清理记录。
+
+原集 `frozen` 有 9,457 条记录。[补充集](../testdata/benchmarks/taian-interaction-20261224/README.md) 与原集合并得到 9,461 条的 `extended`，作为桌面 Web 验收依据。用 `terrainFixture` 核对地形数据版本，用 `fixtureKnownMatches` 与 200、404 的响应总数核对回放覆盖。`supplementMatches` 列出每个用例实际匹配到的补充记录。列表为空表示该用例没有触发这些键。扩展集出现未采集键、响应不匹配或代理错误时，当前证据不完整。
+
+对照组也须用同包跑完 38 个产品用例和两档各 8 个 UX 场景。产品回放使用 `frozen` 时，如果已核实的缺键触发 503 且用例已清理，脚本会继续其余用例，保留失败状态并以非零码退出。汇总只将这类缺键计作已完成对照，原始通过数照实记录。未关联到补充集的缺键、运行异常、清理失败或版本不一致均阻断完整对照。
+
+默认离线回放走单源 GET。工作站可选的同源代理用 `--local-gateway` 单独对照。多域 GET 可在独立输出目录加 `--imagery-origins 8`，只在本机临时响应中配置 8 个端口、48 个影像并发和每片 128 KiB 的硬上限。此配置属于诊断，报告标记 `releaseAcceptance=false`，与代理及在线模式互斥。产品接入标准 TMS 或 WMTS 时按服务能力选择单域 HTTP/2 或多子域，按所有图源保证的响应上界设置 `maximumTileBytes`。逐组保留原有画质和满收敛判定。
+
+混合打断保留回放驱动的缓存命中率 ≥20% 和淘汰数 ≤100 两项原始判定。汇总的 `m3Lru` 另按[产品化计划 M3](SDK_LIGHTWEIGHT_PRODUCTIZATION_PLAN.md#3-master-kpi-progression-scorecard-baseline--m5)逐端检查命中率 ≥30%、淘汰数 ≤60。命中率按操作期间的命中数除以命中数与淘汰数之和计算。分母为零、缺少计数或比率不一致时标记缺测。`--require-current` 要求扩展集两档离线回放都达到 M3 目标。
+
+B2 用冻结的[北京斜视飞行](../testdata/benchmarks/beijing-oblique-flight-v1.json)和同一验证包连续测三轮。每轮均须 Direct、Worker 通过，核对两端抵达后 1.5 s、后台原子步 2.5 ms 和渲染主线程追踪。保留每轮的 `site/`、时钟和追踪文件。汇总核对 4,882 条合并地形的索引与载荷哈希、原地形指纹、场景、驱动和三件套，并通过浏览器导航标识与时钟确认三次独立回放。是否漏报中间轮次仍需核对运行日志。采集、仅地形和额外分配采样单独归档。
+
+```bash
+(
+  unset LIGHTWEIGHT_B2_ACQUIRE LIGHTWEIGHT_B2_TERRAIN_ONLY LIGHTWEIGHT_B2_OBSERVE_MS
+  unset LIGHTWEIGHT_B2_RELEASE_SOURCE LIGHTWEIGHT_B2_TILE_AUDIT LIGHTWEIGHT_B2_COLD_TRACE
+  unset TERRA_PROFILE_RENDERER_ALLOCATIONS TERRA_TRACE_RENDERER_GC LIGHTWEIGHT_FRAME_PIPELINE
+  for i in 1 2 3; do
+    LIGHTWEIGHT_FROZEN_NAVIGATION="$PWD/viewer_verify_output/baseline/20261126-b1-navigation-oblique" \
+    LIGHTWEIGHT_B2_RECORDS="$PWD/viewer_verify_output/candidate-b2.pcZIZo/suite/records.json" \
+    LIGHTWEIGHT_TEST_RELEASE="$SDK" LIGHTWEIGHT_TEST_TIMEOUT=200 LIGHTWEIGHT_B2_HEADED=1 LIGHTWEIGHT_B2_RENDERER_TRACE=1 \
+    LIGHTWEIGHT_OUTPUT_DIR="$OUT/trace$i" bash scripts/verify_lightweight_surface.sh
+  done
+)
+```
+
+### 工作站 18766 签收
+
+同一验证包部署到本机后台服务后顺序执行以下两项。`--deployed` 固定读取 `viewer_verify_output/lightweight_batch/verified-release/manifest.json`，核对站点、下载归档和六个在线用例。`--live-18766` 使用真实服务回放，单列网络波动、错误与清理结果。结束时所有测试创建的浏览器和配置目录须释放，服务保持运行，`upstreamSockets` 为空。
+
+```bash
+python3 -B scripts/verify_web_product.py --browser "$WEB_SDK_BROWSER_BIN" --deployed
+TERRA_UX_TRACE_TILES=1 python3 -B scripts/verify_web_ux_benchmark.py --browser "$WEB_SDK_BROWSER_BIN" \
+  --live-18766 --execution both --output-dir "$OUT/live"
+```
+
+将各次脚本打印的报告目录分别记为 `PRODUCT`、`FROZEN_PRODUCT`、`MODES`、`DEPLOYED`。在同一验收工作目录执行严格汇总。
+
+```bash
+python3 -B scripts/report_web_candidate.py --require-current --release "$SDK" \
+  --product "$PRODUCT" --modes "$MODES" --deployed "$DEPLOYED" --live "$OUT/live" \
+  --fast "$OUT/extended/fast" --realistic "$OUT/extended/realistic" \
+  --b2 "$OUT/trace1" --b2 "$OUT/trace2" --b2 "$OUT/trace3" \
+  --frozen-product "$FROZEN_PRODUCT" --frozen-fast "$OUT/frozen/fast" \
+  --frozen-realistic "$OUT/frozen/realistic" > "$OUT/candidate.json"
+```
+
+`frozenReference` 单列原集，`checks` 保留扩展集与在线原始门禁。严格汇总仍对原始端到端超限返回非零码。SDK 处理时间、浏览器派发、传输区间、实际画面进度需分别判断。核对 B2 原始日志、像素校准、编译基线及人工签收后才能决定是否打标。
+
+最后由验收人在 [18766 球面演示](http://127.0.0.1:18766/demo/globe/?imagery=tianditu-img-c) 实际操作北京、泰安深缩放与反向缩远、平移、拉平至 78°、整圈旋转、拉回、换源及快速打断。记录包 ID、视角、图源、等待时间、局部模糊或画面回退及能否立即打断。自动报告和人工结论分别归档，缺少人工结论时保留待签收状态。
+
 ## 已知起点
 
 | 证据 | 实测 | 用于判断 |
