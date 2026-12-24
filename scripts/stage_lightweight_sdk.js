@@ -109,7 +109,7 @@ async function stage(wasmPath, destination) {
     fs.renameSync(pointer, path.join(destination, 'current'))
     return versionDir
   } finally {
-    if (fs.existsSync(tmp)) fs.rmdirSync(tmp, {recursive: true})
+    fs.rmSync(tmp, {recursive: true, force: true})
     try { fs.unlinkSync(pointer) } catch (error) { if (error.code !== 'ENOENT') throw error }
   }
 }
