@@ -66,7 +66,7 @@ module.exports=async({evaluate,call,deadline})=>{
   await until('first globe',s=>s.draws>0,30000)
   await evaluate(`(()=>{
    const v=${viewer},r=v.runtime,s=r.scene,p=s.pipeline,n=s.navigation
-   const a=window.__interruptAudit={active:false,events:[],frames:[],guards:[],proofs:[],stages:[],poolTiles:[],flushes:[],errors:[]}
+   const a=window.__interruptAudit={active:false,events:[],frames:[],guards:[],proofs:[],stages:[],poolTiles:[],transfers:[],flushes:[],errors:[]}
    const push=(k,row)=>{if(a.active&&a[k].length<4000)a[k].push(row)}
    const render=s.render.bind(s);s.render=function(time){
     const ok=render(time)
@@ -109,15 +109,29 @@ module.exports=async({evaluate,call,deadline})=>{
    const stage=p.stageCut.bind(p);p.stageCut=(spec,options)=>{const ticket=stage(spec,options)
      push('stages',{type:'start',at:performance.now(),id:spec.id,version:spec.viewVersion,tiles:spec.tiles?.size})
      ticket.promise.then(()=>push('stages',{type:'presented',at:performance.now(),id:spec.id,version:spec.viewVersion}),
-       error=>push('stages',{type:'cancelled',at:performance.now(),id:spec.id,version:spec.viewVersion,code:error.code}))
+       error=>push('stages',{type:error.name==='AbortError'?'cancelled':'failed',at:performance.now(),id:spec.id,version:spec.viewVersion,code:error.code||error.name}))
      return ticket}
+   // GETs now fund encoded inputs before the short decode/upload window.
+   // Observe the actual transport promise of this view. An invocation of
+   // abort(), a 404 or an unrelated stage cancellation is not a receipt.
+   const start=p.start.bind(p)
+   p.start=entry=>{
+     const at=performance.now(),version=n.version,result=start(entry)
+     if(a.active&&entry.imagery&&entry.task){
+       const row={at,version,key:entry.key}
+       push('transfers',row)
+       entry.task.promise.then(()=>{row.end=performance.now()},error=>{
+         row.end=performance.now();row.error=error?.name
+       })
+     }
+     return result
+   }
    if(typeof p.admitPoolTexture==='function'){
      const admit=p.admitPoolTexture.bind(p)
      p.admitPoolTexture=(desc,prio)=>{const h=admit(desc,prio),ver=n.version
        push('poolTiles',{type:'start',at:performance.now(),key:desc.key,version:ver})
        h.promise.then(()=>push('poolTiles',{type:'admitted',at:performance.now(),key:desc.key,version:ver}),
-         error=>{push('poolTiles',{type:'cancelled',at:performance.now(),key:desc.key,version:ver,code:error?.code||error?.name})
-           push('stages',{type:'cancelled',at:performance.now(),id:'pool-'+ver,version:ver,code:error?.code||error?.name})})
+         error=>push('poolTiles',{type:error?.name==='AbortError'?'cancelled':'failed',at:performance.now(),key:desc.key,version:ver,code:error?.code||error?.name}))
        return h}
    }
    for(const type of ['pointerdown','pointermove','pointerup','wheel'])document.querySelector('canvas').addEventListener(type,e=>{
@@ -175,9 +189,14 @@ module.exports=async({evaluate,call,deadline})=>{
   assert(report.final.scene.terrain.targetMet)
   assert(report.final.scene.imagery.targetMet||report.final.scene.limitationReasons.every(x=>x==='source-level'))
   report.trace=await evaluate('window.__interruptAudit')
-  assert(report.trace.stages.some(s=>partial.stage&&s.id===partial.stage.id&&s.type==='cancelled')||
-    report.trace.poolTiles.some(t=>t.version===partial.desired&&t.type==='cancelled'),
-    'Superseded funded imagery work was not cancelled')
+  const wheelEvent=report.trace.events.find(e=>e.type==='wheel'&&e.at>=incoming.before.at&&e.at<=incoming.after.at)
+  assert(wheelEvent?.trusted&&wheelEvent.delta<0,'Expected a trusted inward wheel during the interruption')
+  const firstFlush=report.trace.flushes.find(f=>f.at>=wheelEvent.at&&f.input>=incoming.before.at&&f.at<=incoming.after.at)
+  assert(firstFlush,'No reverse wheel flush inside the interruption')
+  const superseded=t=>t.version===partial.desired&&t.at<=firstFlush.at&&t.end>=firstFlush.at&&
+    t.end<=incoming.after.at&&t.error==='AbortError'
+  report.interruptAt=firstFlush.at
+  assert(report.trace.transfers.some(superseded),'No in-flight imagery transfer was cancelled by the reverse wheel')
   assert(report.final.scene.imagery.coherence?.coherent,'Latest settled image cut is not coherent')
   assert(report.trace.events.length&&report.trace.events.every(e=>e.trusted))
   assert(report.trace.frames.length&&report.trace.frames.every(f=>f.draws>0&&!f.root&&f.source===f.rootSource))

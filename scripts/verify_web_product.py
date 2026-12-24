@@ -24,9 +24,12 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw, ImageChops, ImageStat
 from workstation_web_state import browser_profile, upstream_state
+from web_terrain_supplement import (SUPPLEMENT_KEYS, fixture_descriptor, known_frozen_gap,
+                                    supplement_terrain, verify_terrain_parent)
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = (ROOT / 'viewer_verify_output').resolve()
+WEB_ASSETS = ('terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.wasm')
 
 
 def digest(data):
@@ -40,6 +43,37 @@ def verify_runtime_contract(abi, worker_protocol):
         ['node', '-p', expression, str(adapters / 'terra_abi.js'), str(adapters / 'core_contract.js')],
         text=True, timeout=15).split()))
     assert (abi, worker_protocol) == expected, ((abi, worker_protocol), expected)
+
+
+def verify_web_download(payload, release, assets, *, consumer=None, verified=None):
+    archive_hash = digest(payload)
+    assert archive_hash == release['webSha256'], 'Web archive checksum mismatch'
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(payload), mode='r:gz') as archive:
+        for item in archive:
+            assert item.isfile() and item.name not in files, item.name
+            files[item.name] = archive.extractfile(item).read()
+    package = json.loads(files['manifest.json'])
+    runtime = release['runtime']
+    assert package['schema'] == 'terra.web-release.v1'
+    assert (package['abi'], package['protocol'], package['version']) == (
+        runtime['abi'], runtime['workerProtocol'], release['version'])
+    verify_runtime_contract(package['abi'], package['protocol'])
+    hashes = {name: digest(body) for name, body in files.items()}
+    assert package['files'] == {k: v for k, v in hashes.items() if k != 'manifest.json'}, 'Invalid archive file list or hashes'
+    assert all(hashes[name] == assets[name] for name in WEB_ASSETS), 'Download and served runtime differ'
+    assert hashes['terra_sdk.wasm'] == runtime['wasmSha256']
+    if verified is not None:
+        expected = {k[4:]: v for k, v in verified['files'].items() if k.startswith('web/')}
+        assert hashes == expected, 'Download and verified Web release differ'
+    if consumer is not None:
+        for name, body in files.items():
+            dest = (consumer/name).resolve()
+            assert dest.is_relative_to(consumer)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(body)
+            assert digest(dest.read_bytes()) == hashes[name], name
+    return archive_hash, hashes['manifest.json']
 
 
 def records():
@@ -81,7 +115,7 @@ def records():
     return manifest, result
 
 
-def interaction_records(manifest, known):
+def interaction_records(manifest, known, *, extended=False):
     """Replay exact actual responses, including captured NoData. Never turn
     an uncaptured request into NoData: that would hide a new camera path."""
     folder = ROOT/'testdata/benchmarks/taian-interaction'
@@ -114,6 +148,10 @@ def interaction_records(manifest, known):
         if key in result:
             assert result[key] == value, ('Conflicting captured terrain',key)
         result[key] = value
+    if extended:
+        result = supplement_terrain(actual, result)
+    else:
+        verify_terrain_parent(result)
     return actual, result, digest(document)
 
 
@@ -140,7 +178,7 @@ def marker_tile(z, x, y, wheel_source=None, level_marker=False):
     return out.getvalue()
 
 
-def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False, headed=False):
+def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False, headed=False, scripts=None):
     case=out/name
     case.mkdir(parents=True,exist_ok=True)
     imagery_case = name.startswith(('wheel-', 'flight-'))
@@ -175,8 +213,15 @@ def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False, he
     record=json.loads((case/'case.json').read_text()) if (case/'case.json').exists() else {}
     report['cases'][name]=record
     record.update(runnerExit=rc, profileRemoved=not profile.exists())
+    if scripts is not None:
+        record['scriptRequests'] = scripts.copy()
     assert rc==0 and record.get('status')=='passed' and record['profileRemoved'], (name,record.get('error'),record.get('cleanupError'),case)
     try:
+        if scripts is not None:
+            prefix = 'http://' + urlsplit(url).netloc + '/assets/'
+            assert scripts and re.fullmatch(re.escape(prefix) + r'terra_browser_bundle\.js\?rev=[0-9a-f]{12}', scripts[0]), scripts
+            worker = scripts[0].replace('terra_browser_bundle.js', 'terra_worker.js')
+            assert scripts[1:] == ([worker] if name.endswith('-worker') else []), scripts
         check_pixels(case,name)
     except AssertionError as error:
         record.update(status='failed', error=str(error))
@@ -205,12 +250,11 @@ def deployed(browser):
         runtime = release['runtime']
         assert (runtime['id'], runtime['abi'], runtime['workerProtocol']) == (
             manifest['id'], manifest['abi'], manifest['protocol'])
-        verify_runtime_contract(runtime['abi'], runtime['workerProtocol'])
-        for name in ('terra_browser_bundle.js','terra_worker.js','terra_sdk.wasm'):
+        for name in WEB_ASSETS:
             report['assets'][name] = digest(download('/assets/'+name))
             assert report['assets'][name]==manifest['files']['web/'+name]
-        report['downloadSha256'] = digest(download(release['web']))
-        assert report['downloadSha256']==release['webSha256']
+        report['downloadSha256'], report['downloadManifestSha256'] = verify_web_download(
+            download(release['web']), release, report['assets'], verified=manifest)
         for mode in ('globe','planar'):
             exercise(out,'deployed-'+mode,f'http://127.0.0.1:{port}/demo/{mode}/',browser,bootstrap,report)
         for name in ('wheel-blue-marble','wheel-tianditu','flight-blue-marble','flight-tianditu'):
@@ -236,9 +280,11 @@ def main():
         (shutil.which(name) for name in ('chromium','chromium-browser','google-chrome','google-chrome-stable')
          if shutil.which(name)), None))
     parser.add_argument('--deployed', action='store_true', help='Verify the workstation Web service on port 18766')
+    parser.add_argument('--terrain-fixture', choices=('frozen', 'extended'),
+                        help='Interaction terrain records (default extended, frozen for the original capture)')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--case', action='append', help='Run selected offline cases (repeat to select more)')
-    selection.add_argument('--suite', choices=('basic','continuity','interrupt','visual','pressure','all'),
+    selection.add_argument('--suite', choices=('basic','continuity','interrupt','visual','pressure','modes','all'),
                            help='Run a product interaction group; default all')
     parser.add_argument('--headed', action='store_true', help='Use a headed browser for offline workstation timing')
     args = parser.parse_args()
@@ -250,38 +296,25 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,interrupted)
     if args.deployed:
-        if args.case or args.suite or args.headed:
-            parser.error('--case, --suite and --headed apply only to the offline product fixture')
+        if args.case or args.suite or args.headed or args.terrain_fixture:
+            parser.error('Case, suite, headed and terrain fixture options are offline only')
         return deployed(args.browser)
     out = Path(tempfile.mkdtemp(prefix='web-product-', dir=OUTPUT))
     print(out, flush=True)
     site = args.site.resolve()
     release = json.loads((site/'assets/release.json').read_text())
     archive = site/release['web'].lstrip('/')
-    assert digest(archive.read_bytes()) == release['webSha256']
     consumer = out/'consumer'
     consumer.mkdir()
-    with tarfile.open(archive) as tar:
-        for item in tar.getmembers():
-            dest = (consumer/item.name).resolve()
-            assert dest.is_relative_to(consumer) and item.isfile()
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(tar.extractfile(item).read())
-    package = json.loads((consumer/'manifest.json').read_text())
-    runtime = release['runtime']
-    assert (package['abi'], package['protocol'], package['version']) == (
-        runtime['abi'], runtime['workerProtocol'], release['version'])
-    verify_runtime_contract(package['abi'], package['protocol'])
-    for name, expected in package['files'].items():
-        assert digest((consumer/name).read_bytes()) == expected
-        if name in ('terra_sdk.wasm','terra_browser_bundle.js','terra_worker.js'):
-            assert digest((site/'assets'/name).read_bytes()) == expected
+    assets = {name: digest((site/'assets'/name).read_bytes()) for name in WEB_ASSETS}
+    _, download_manifest = verify_web_download(archive.read_bytes(), release, assets, consumer=consumer)
     subprocess.run(['python3','-B',ROOT/'tests/benchmarks/lightweight/mercator_fixture.py',out/'reprojected'],check=True)
     globe, terrain = records()
     has_sequence = (any(name.startswith('interaction-') for name in args.case) if args.case
-                    else args.suite != 'basic')
+                    else args.suite not in ('basic','modes'))
+    extended = args.terrain_fixture != 'frozen'
     sequence_manifest, sequence_records, sequence_id = (
-        interaction_records(globe,terrain) if has_sequence else (None,{},None))
+        interaction_records(globe,terrain,extended=extended) if has_sequence else (None,{},None))
     sequence_case = False
     interrupt_case = False
     cold_ground_case = False
@@ -306,6 +339,7 @@ def main():
     bootstrap.write_text('void 0')
     fault = {'status': 0, 'served': 0}
     counts = {200:0,404:0}
+    supplement_matches = []
     failures = []
     cancelled_unknown = []
     wheel_calibration = False
@@ -313,6 +347,7 @@ def main():
     planar = ROOT/'testdata/datasets/ps_1k/reference'
     planar_responses = {}
     planar_imagery_levels = {}
+    mode_scripts = [] if args.suite == 'modes' else None
 
     def backend(dataset,route):
         with contextlib.closing(http.client.HTTPConnection('127.0.0.1',ports[dataset],timeout=5)) as conn:
@@ -345,6 +380,11 @@ def main():
             return False
 
         def response(self, route):
+            if mode_scripts is not None:
+                if route == '/favicon.ico':
+                    return 204, None, b'', None  # Match the workstation server.
+                if route in ('/assets/terra_browser_bundle.js', '/assets/terra_worker.js'):
+                    mode_scripts.append('http://' + self.headers['Host'] + self.path)
             if route.startswith('/terra/v1/datasets/ps-1k/'):
                 response=backend('ps-1k',route)
                 planar_responses[response[0]]=planar_responses.get(response[0],0)+1
@@ -366,6 +406,8 @@ def main():
                         failures.append(('uncaptured interaction terrain',key))
                         return 503,'text/plain',b'Uncaptured interaction terrain',None
                     status,body = value
+                    if extended and key in SUPPLEMENT_KEYS:
+                        supplement_matches.append(dict(key=list(key), status=status))
                     if cold_ground_case and delay_enabled:
                         # Delay exact observed terrain payloads, not the
                         # certificate result or the SDK's camera guard.
@@ -438,9 +480,11 @@ def main():
             try: self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError): pass
 
-    report={'fixtureId':fixture_id,'release':release['runtime'],'cases':{},'passed':False}
+    report={'fixtureId':fixture_id,'release':release['runtime'],'cases':{},'passed':False,
+            'downloadManifestSha256':download_manifest}
     if has_sequence:
         report['interactionFixtureSha256'] = sequence_id
+        report['terrainFixture'] = fixture_descriptor(extended)
     cases={'consumer':'consumer/example.html','globe-worker':'demo/globe/','planar':'demo/planar/','globe-direct':'demo/globe/?execution=direct',
            'globe-webgl1':'demo/globe/?webgl=1'}
     cases.update({'wheel-blue-marble':'demo/globe/','wheel-tianditu':'demo/globe/'})
@@ -475,7 +519,13 @@ def main():
         if name.endswith('-pressure'): return 'pressure'
         if name.startswith(('pan-','interaction-taian-')): return 'continuity'
         return 'basic'
-    if args.suite and args.suite != 'all':
+    if args.suite == 'modes':
+        # Start on the same-origin download page so the driver can attach
+        # console and exception listeners before the demo starts loading.
+        cases = {f'mode-{source}-webgl{gl}-{execution}': 'downloads/'
+                 for source in ('blue-marble', 'tianditu-img-c', 'ps-1k')
+                 for gl in (1, 2) for execution in ('worker', 'direct')}
+    elif args.suite and args.suite != 'all':
         cases={name:route for name,route in cases.items() if suite_for(name)==args.suite}
     report['suite'] = args.suite or ('selected' if args.case else 'all')
     if args.case:
@@ -541,17 +591,29 @@ def main():
                 coherence_case = name.startswith(('interaction-coherent-', 'interaction-orbit-resident-', 'interaction-orbit-tilt-'))
                 delay_enabled = False
                 failure_start,cancelled_start=len(failures),len(cancelled_unknown)
+                match_start = len(supplement_matches)
+                if mode_scripts is not None:
+                    mode_scripts.clear()
                 try:
                     exercise(out, name, f'http://127.0.0.1:{server.server_port}/{route}', args.browser, bootstrap, report,
-                             calibrated=wheel_calibration, headed=args.headed)
+                             calibrated=wheel_calibration, headed=args.headed, scripts=mode_scripts)
+                except AssertionError:
+                    # Collect the remaining independent cases of the historical
+                    # track. Keep the 503, failed case and nonzero suite exit.
+                    if (extended or not sequence_case or report['suite'] != 'all' or args.case or
+                            not known_frozen_gap(report['cases'].get(name, {}), failures[failure_start:])):
+                        raise
+                    print(name, 'failed (known frozen terrain gap)', flush=True)
                 finally:
                     if name in report['cases']:
                         report['cases'][name]['fixtureMismatches']=failures[failure_start:]
+                        report['cases'][name]['supplementMatches']=supplement_matches[match_start:]
                         report['cases'][name]['cancelledUncapturedBeforeResponse']=cancelled_unknown[cancelled_start:]
-            assert not failures
+            if failures:
+                raise AssertionError(f'{len(failures)} fixture mismatches, see repositoryMismatches')
             if any(name!='planar' and not name.startswith('operations-planar-') for name in cases):
                 assert counts[404]>0 and counts[200]>0
-            if any(name=='planar' or name.startswith('operations-planar-') for name in cases):
+            if any(name=='planar' or name.startswith(('operations-planar-', 'mode-ps-1k-')) for name in cases):
                 assert planar_responses.get(200,0)>0 and planar_imagery_levels
             if any(name.startswith('operations-planar-') for name in cases):
                 assert planar_imagery_levels.get(2,0)>0
@@ -607,7 +669,16 @@ def check_pixels(case,name):
         partial=data['partial']
         assert partial['imageryWork'] and partial['stage']['pending']>0 and partial['physical']>=6
         assert partial['stage']['coherence']['coherent'] and not partial['terrainRequests']['active']
-        assert any(s['type']=='cancelled' and s['id']==partial['stage']['id'] for s in data['trace']['stages'])
+        at=data['interruptAt']
+        incoming=next(x for x in data['actions'] if x['name']=='zoom-in-12-during-imagery')
+        end=incoming['after']['at']
+        start=incoming['before']['at']
+        wheel=next(e for e in data['trace']['events'] if e['type']=='wheel' and start<=e['at']<=end)
+        assert wheel['trusted'] and wheel['delta']<0
+        assert at==next(f['at'] for f in data['trace']['flushes'] if wheel['at']<=f['at']<=end and f['input']>=start)
+        assert partial['stage']['version']==partial['desired']
+        assert any(t['version']==partial['desired'] and t.get('error')=='AbortError' and t['at']<=at<=t['end']<=end
+                   for t in data['trace']['transfers'])
         assert data['final']['scene']['coverage']['current']
         return
     if name.startswith('interaction-'):
@@ -630,7 +701,7 @@ def check_pixels(case,name):
         assert blue > im.width*im.height*.6, 'Independent viewer did not draw the blue geographic fixture'
         return
     assert ImageChops.difference(read('initial'),read('moved')).getbbox(), 'Camera input left the map unchanged'
-    if name=='planar' or name.startswith('deployed-'): return
+    if name=='planar' or name.startswith(('deployed-', 'mode-ps-1k-')): return
     def marked(im):
         return sum(r>1.5*g and r>1.5*b for r,g,b in im.getdata())/(im.width*im.height)
     assert marked(read('destination'))>.6, 'Geographic destination marker missing'

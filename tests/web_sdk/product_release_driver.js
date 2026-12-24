@@ -6,12 +6,32 @@ const path = require('path')
 const diagnosticsCopy = require('./diagnostics_copy_contract')
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-module.exports = async function ({evaluate, call, deadline}) {
+module.exports = async function ({evaluate, call, deadline, socket}) {
   const output = process.env.TERRA_PRODUCT_CASE_DIR
   const name = path.basename(output)
   const report = {name, steps: [], status: 'failed'}
   const viewer = 'window.__terraProductDemo.viewer'
   const point = '[116.5623,40.7486]'
+  const mode = /^mode-(blue-marble|tianditu-img-c|ps-1k)-webgl([12])-(worker|direct)$/.exec(name)
+  let loaded = false
+  function browserEvent(event) {
+    const {method, params} = JSON.parse(String(event.data))
+    if (method === 'Page.loadEventFired') loaded = true
+    if (method === 'Runtime.exceptionThrown') {
+      const d = params.exceptionDetails
+      report.errors.push({method, message: d.exception?.description || d.text})
+    } else if (method === 'Runtime.consoleAPICalled' && ['error', 'assert'].includes(params.type)) {
+      report.errors.push({method, message: params.args.map(a => a.description ?? a.value).join(' ')})
+    } else if (method === 'Log.entryAdded' && params.entry.level === 'error') {
+      const {source, text, url} = params.entry
+      // The offline server verifies the patch_not_found body for these
+      // terminal terrain misses. Keep all other HTTP failures visible.
+      if (source === 'network' && /\b404\b/.test(text) &&
+          /^http:\/\/127\.0\.0\.1:\d+\/terra\/v1\/datasets\/globe\/(detail|patches)\/-?\d+\/-?\d+\/-?\d+$/.test(url))
+        ++report.terrainBoundary404
+      else report.errors.push({method, source, message: text, url})
+    }
+  }
   const probe = `(() => {
     if (!window.__terraProductDemo) return {error: document.querySelector('#error-banner:not([hidden])')?.textContent}
     const v = ${viewer}, s = v.getStatus(), scene = s.scene
@@ -47,6 +67,26 @@ module.exports = async function ({evaluate, call, deadline}) {
   const present = s => s.scene && s.scene.coverage.available && s.submitted > 0
   try {
     report.browser = await evaluate('navigator.userAgent')
+    if (mode) {
+      const [, source, gl, execution] = mode
+      const scene = source === 'ps-1k' ? 'planar' : 'globe'
+      const url = new URL('/demo/' + scene + '/', await evaluate('location.origin'))
+      url.searchParams.set('profile', 'desktop')
+      if (scene === 'globe') url.searchParams.set('imagery', source)
+      if (execution === 'direct') url.searchParams.set('execution', 'direct')
+      if (gl === '1') url.searchParams.set('webgl', '1')
+      report.target = {scene, source, execution, webgl: Number(gl), url: url.href}
+      report.errors = []
+      report.terrainBoundary404 = 0
+      socket.addEventListener('message', browserEvent)
+      await Promise.all(['Runtime.enable', 'Log.enable', 'Page.enable'].map(method => call(method)))
+      loaded = false
+      const navigation = await call('Page.navigate', {url: url.href})
+      assert(!navigation.errorText, navigation.errorText)
+      const end = Math.min(deadline, Date.now() + 30000)
+      while (!loaded && Date.now() < end) await wait(50)
+      assert(loaded, 'Demo did not load')
+    }
     if (name === 'consumer') {
       await evaluate('mapReady.then(() => true)')
       let drawn = false
@@ -65,10 +105,22 @@ module.exports = async function ({evaluate, call, deadline}) {
     } else {
       const a = await until('first map', present)
       report.webgl = await evaluate("document.querySelector('canvas').getContext('webgl2') ? 2 : 1")
-      assert.strictEqual(report.webgl, name === 'globe-webgl1' ? 1 : 2)
+      assert.strictEqual(report.webgl, mode ? report.target.webgl : name === 'globe-webgl1' ? 1 : 2)
       const targets = await call('Target.getTargets')
       report.workers = targets.targetInfos.filter(t => t.type === 'worker').map(t => t.url)
-      assert.strictEqual(report.workers.length, name === 'globe-direct' ? 0 : 1)
+      const direct = mode ? report.target.execution === 'direct' : name === 'globe-direct'
+      assert.strictEqual(report.workers.length, direct ? 0 : 1)
+      if (mode) {
+        // Chromium can leave TargetInfo.url empty for a running worker. The
+        // fixture verifies the requested script and revision independently.
+        report.displayed = await evaluate(`(() => {
+          const v = ${viewer}, s = v.getStatus()
+          return {scene: s.mode, source: s.imageryId, profile: s.profile, url: location.href,
+            execution: v.runtime.core.worker instanceof Worker ? 'worker' : 'direct'}
+        })()`)
+        assert.deepStrictEqual(report.displayed, {scene: report.target.scene, source: report.target.source,
+          profile: 'desktop', url: report.target.url, execution: report.target.execution})
+      }
       report.graphics = await evaluate(`(() => {
         const canvas = document.querySelector('canvas'), gl=canvas.getContext('webgl2')||canvas.getContext('webgl')
         const info = gl.getExtension('WEBGL_debug_renderer_info')
@@ -126,7 +178,7 @@ module.exports = async function ({evaluate, call, deadline}) {
         return {frames:s.frames,gaps:s.gaps}
       })()`)
       assert(report.motionCoverage.frames > 1 && report.motionCoverage.gaps === 0, 'Map coverage lost during input')
-      if (!name.startsWith('deployed-') && name !== 'planar') {
+      if (!name.startsWith('deployed-') && name !== 'planar' && report.target?.scene !== 'planar') {
         await evaluate("document.getElementById('flight-destination').value='beijing'")
         if (name === 'globe-worker') await evaluate("fetch('/__fault/500',{method:'POST'}).then(r=>r.ok)")
         await click('flight-start')
@@ -227,6 +279,13 @@ module.exports = async function ({evaluate, call, deadline}) {
         report.cleanupDiagnostics = await evaluate('window.__terraCleanupSnapshot?.() ?? null')
       } catch (snapshotError) {
         report.cleanupDiagnosticsError = String(snapshotError)
+      }
+    }
+    if (mode) {
+      socket.removeEventListener('message', browserEvent)
+      if (report.errors?.length) {
+        report.status = 'failed'
+        report.error ||= 'Browser errors: ' + JSON.stringify(report.errors[0])
       }
     }
     fs.writeFileSync(path.join(output,'case.json'),JSON.stringify(report,null,2))

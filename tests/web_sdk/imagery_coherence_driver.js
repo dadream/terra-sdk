@@ -20,7 +20,12 @@ module.exports=async({evaluate,call,deadline})=>{
  const terminal=s=>s.scene.coverage.current&&!s.working&&!s.fade&&s.scene.settled&&s.phase==='settled'
  async function until(label,predicate,ms=42000){
   const end=Math.min(Date.now()+ms,deadline-12000);let s
-  do{s=await sample();if(s?.error)throw Error(s.error);if(s&&predicate(s))return s;await sleep(40)}while(Date.now()<end)
+  do{s=await sample();if(s?.error){
+    report.failure={label,state:s,details:await evaluate(`(()=>{const n=${viewer}.runtime.scene.navigation,p=n.pipeline
+      return {version:n.version,metrics:n.metrics,latest:n.latest,cause:n.error?.cause?.code||n.error?.cause?.name,
+        terrainInFlight:p.terrainPhysicalInFlight,inputs:p.inputBytes(),capacity:p.inputCapacity()}})()`)}
+    throw Error(s.error)
+  }if(s&&predicate(s))return s;await sleep(40)}while(Date.now()<end)
   throw Error(label+' timeout: '+JSON.stringify(s))
  }
  const setView=(tilt=0)=>evaluate(`${viewer}.camera.setView({...(${viewer}.camera.getView()),target:${JSON.stringify(target)},rangeMeters:${range},tiltDegrees:${tilt},headingDegrees:0});true`)
