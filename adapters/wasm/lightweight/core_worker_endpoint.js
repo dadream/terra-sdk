@@ -49,7 +49,7 @@ class TerrainCoreWorkerEndpoint {
     if (!l){if (!ex) throw Error('Missing regular worker layout registration');return ex}
     const b=standardLayoutBytes(this.facade.dimension,p,l)
     if (ex||!b||this.regularLayoutBytes+b>regularLayoutBudget) throw Error('Invalid regular worker layout registration')
-    this.regularLayoutBytes+=b;this.regularLayouts[p]=l;return l
+    this.regularLayoutBytes+=b;this.regularLayouts[p]=Object.freeze(l);return l
   }
   discardResult(e) {
     if (e.value&&e.value.capture){const id=e.value.capture.id,l=this.captures.get(id);if (l){l.release();this.captures.delete(id)}}

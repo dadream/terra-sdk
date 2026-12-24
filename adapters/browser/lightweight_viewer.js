@@ -90,7 +90,9 @@ async function createRuntime(options) {
       if (desktop && coreConfig.radius > 0 && coreConfig.dimension === 64 && coreConfig.maximumMemoryBytes >= 32 * 1048576)
         coreConfig.initialMemoryBytes = 32 * 1048576
       const raw = await instantiate(r.data, coreConfig, {webAssembly: view.WebAssembly})
-      try { return new TerrainCoreFacade({tasks, core: raw, maximumLodStepMs: Math.min(1, tasks.maximumSliceMs / 2)}) } catch (error) { raw.destroy(); throw error }
+      // LOD checks its deadline between edits. Reserve headroom for the
+      // last height reconstruction and for packing the result on Direct.
+      try { return new TerrainCoreFacade({tasks, core: raw, maximumLodStepMs: Math.min(desktop ? .6 : 1, tasks.maximumSliceMs / 2)}) } catch (error) { raw.destroy(); throw error }
     }
   })
 }

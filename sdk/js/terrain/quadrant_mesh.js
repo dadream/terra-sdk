@@ -97,7 +97,7 @@ function* quadrantLayoutSteps(uv, st, fi = 0, ic = st.length) {
   return yield* buildQuadrantLayoutSteps(yield* planQuadrantLayoutSteps(uv, st, fi, ic))
 }
 
-function nativeEvenLayout(uv, p, d = 64) {
+function* nativeEvenLayoutSteps(uv, p, d = 64) {
   if (!Number.isInteger(p) || p < 0 || p > 3 || !Number.isInteger(d) || d < 2 || (d & (d - 1))) throw Error('pattern')
   const n = ((d + 1) * (d + 2)) >> 1
   if (!(uv instanceof Float32Array) || uv.length !== n * 2) throw Error('UV')
@@ -111,6 +111,7 @@ function nativeEvenLayout(uv, p, d = 64) {
       cells[v * 2] = p === 0 ? lx : p === 1 ? 1 - lx : p === 2 ? ly : 1 - ly
       cells[v * 2 + 1] = p === 0 ? ly : p === 1 ? 1 - ly : p === 2 ? 1 - lx : lx
     }
+    if ((y & 3) === 3) yield
   }
   const indices = new Uint16Array(d * d * 3)
   for (let ly = 0, c = 0; ly < 2; ++ly) for (let lx = 0; lx < 2 - ly; ++lx)
@@ -120,6 +121,7 @@ function nativeEvenLayout(uv, p, d = 64) {
         indices[c++] = rA + cx + 1; indices[c++] = rB + cx; indices[c++] = rA + cx
         if (cx + cy <= d - 2) { indices[c++] = rA + cx + 1; indices[c++] = rB + cx + 1; indices[c++] = rB + cx }
       }
+      if ((cy & 3) === 3) yield
     }
   return {sources, weights, uv: uv.slice(), cells, indices, triangles: d * d, splitTriangles: 0, native: true, pattern: p, dimension: d}
 }
@@ -143,5 +145,7 @@ function* remapPositionSteps(lay, pos, maxV = 256) {
   return out
 }
 
-function remapPositions(lay, pos) { const w = remapPositionSteps(lay, pos); let s; do s = w.next(); while (!s.done); return s.value }
-module.exports = {planningQuote, planQuadrantLayoutSteps, buildQuadrantLayoutSteps, quadrantLayoutSteps, nativeEvenLayout, remapPositionSteps, remapPositions}
+function finish(w) { let s; do s = w.next(); while (!s.done); return s.value }
+function remapPositions(lay, pos) { return finish(remapPositionSteps(lay, pos)) }
+function nativeEvenLayout(uv, p, d) { return finish(nativeEvenLayoutSteps(uv, p, d)) }
+module.exports = {planningQuote, planQuadrantLayoutSteps, buildQuadrantLayoutSteps, quadrantLayoutSteps, nativeEvenLayout, nativeEvenLayoutSteps, remapPositionSteps, remapPositions}

@@ -35,7 +35,7 @@ int8_t pack_normal(double component) {
   if (!std::isfinite(component)) return 0;
   const double integral = std::floor(component);
   // The previous byte layout rounds halves toward positive infinity.
-  return static_cast<int8_t>(integral + (component - integral >= 0.5 ? 1.0 : 0.0));
+  return static_cast<int8_t>(static_cast<int>(integral) + static_cast<int>(component - integral >= 0.5));
 }
 
 vector3 difference(const float* positions, uint32_t end, uint32_t begin) {
@@ -95,6 +95,12 @@ bool pack_vertices(const terra_geometry& geometry, uint32_t samples, uint32_t fi
       const uint32_t index = 3U * vertex + corner, source = geometry.sources[index];
       if (source >= samples) return false;
       const double weight = geometry.weights[index];
+      // Most grid vertices map to a single sample. Check all three indices
+      // but avoid two redundant position and normal accumulations.
+      if (weight == 0.0) {
+        const auto* position = geometry.positions + 3U * source;
+        if (std::isfinite(position[0]) && std::isfinite(position[1]) && std::isfinite(position[2])) continue;
+      }
       for (uint32_t axis = 0U; axis < 3U; ++axis) {
         position[axis] += geometry.positions[3U * source + axis] * weight;
         normal[axis] += geometry.normals[3U * source + axis] * weight;

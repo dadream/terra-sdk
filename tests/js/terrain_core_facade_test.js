@@ -4,7 +4,8 @@ const assert = require('assert'), fs = require('fs'), path = require('path')
 const {instantiate} = require('../../adapters/wasm/lightweight/terra_abi')
 const {TerrainCoreFacade} = require('../../adapters/wasm/lightweight/core_facade')
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
-const {quadrantLayoutSteps, remapPositions} = require('../../sdk/js/terrain/quadrant_mesh')
+const {quadrantLayoutSteps, remapPositions, nativeEvenLayout} = require('../../sdk/js/terrain/quadrant_mesh')
+const {shadedVertices} = require('../../sdk/js/terrain/surface_normals')
 const {oddSubtileLayoutSteps, oddSubtileRanges} = require('../../sdk/js/terrain/odd_subtile_layout')
 const {metricBytes} = require('../../sdk/js/terrain/imagery_error')
 
@@ -142,10 +143,10 @@ async function main() {
     // A sequential raw-ABI oracle obtains the same immutable input separately.
     // Production grants exclusive mutation ownership to the facade.
     const current = await result(facade.exchange(base)), oracle = core.beginCut(current.state.revision)
+    const positions = new Float32Array(geometryQuote.sourceVertices * 3)
     let expected
     try {
       assert(core.captureCut(oracle.handle, 32).complete)
-      const positions = new Float32Array(geometryQuote.sourceVertices * 3)
       for (let first = 0; first < geometryQuote.sourceVertices; first += 256) {
         const part = core.sampleSurface(oracle.handle, draw.slot, first, Math.min(256, geometryQuote.sourceVertices - first))
         positions.set(part.positions, first * 3)
@@ -155,8 +156,19 @@ async function main() {
     // A shaded job must refresh the heap between layout chunks, even when
     // another job grows memory while the original workspace is live.
     const shading = {origin: draw.origin, globe: true}
-    const shaded = () => facade.prepareGeometry(captured, draw.slot, layout, shading)
+    const immutable = Object.freeze({...layout})
+    const shaded = () => facade.prepareGeometry(captured, draw.slot, immutable, shading)
     const reference = await result(shaded())
+    // Compare the complete packed payload including signed normal bytes.
+    // Use the same captured positions for direct samples, clipped triangles
+    // and split edges with fractional barycentric weights.
+    const odd = await result(tasks.runBackground(oddSubtileLayoutSteps(arrays.get(4), arrays.get(0xffffffff))))
+    for (const mesh of [layout, nativeEvenLayout(arrays.get(0), 0), odd.buffers]) {
+      const packed = mesh === layout ? reference : await result(facade.prepareGeometry(captured, draw.slot, mesh, shading))
+      const original = await result(tasks.runBackground(shadedVertices(mesh, positions, core.dimension, draw.origin, true)))
+      assert.deepStrictEqual(packed.data, original)
+      if (packed !== reference) packed.release?.()
+    }
     assert.strictEqual(reference.data.byteLength, facade.geometryQuote(layout, shading).bytes)
     assert.strictEqual(reference.metric.byteLength, metricBytes)
     const xyz = new Float32Array(reference.data.buffer)

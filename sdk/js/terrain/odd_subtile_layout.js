@@ -80,6 +80,7 @@ function* oddSubtileLayoutSteps(uv, st) {
     }
     if(pcs>1)++sTris
   }
+  yield
   let tot=0;for(const bk of bks)tot+=bk.length
   const indices=new Uint16Array(tot);let off=0
   const range=(k,x,y)=>{
@@ -93,6 +94,7 @@ function* oddSubtileLayoutSteps(uv, st) {
     return{k,subCol:x,subRow:y,offset,byteOffset:offset*2,count:off-offset,children}
   }
   const quad=range(0,0,0).children
+  yield
   ranges.set(indices,{quad,whole:{k:1,subCol:-1,subRow:-1,offset:0,byteOffset:0,count:off,wholePatch:true}})
   return {
     buffers: {

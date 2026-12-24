@@ -7,8 +7,11 @@ const NORMALS = 1, PACK = 2, METRIC = 3
 const geometryHeaderBytes = 80
 const copyBatchBytes = 65536
 const sampleBatch = 256, vertexBatch = 512, triangleBatch = 256
+const layouts = new WeakMap()
 
 function reserve(layout, sourceVertices) {
+  const cached = layouts.get(layout)
+  if (cached?.sourceVertices === sourceVertices) return cached
   const {sources, weights, uv, cells, indices} = layout
   const vertices = uv.length / 2
   if (!(sources instanceof Uint16Array) || !(weights instanceof Float64Array) ||
@@ -16,16 +19,31 @@ function reserve(layout, sourceVertices) {
       !(indices instanceof Uint16Array) || indices.length % 3)
     throw Error('Invalid shaded terrain layout')
   const inputs = [sources, weights, uv, cells, indices]
-  // Replace byte counts with aligned offsets, then with absolute pointers.
-  const pointers = [sourceVertices * 12, sources.byteLength, weights.byteLength, uv.byteLength, cells.byteLength, indices.byteLength,
+  // Cache only source views and relative offsets. The allocation and all
+  // absolute Wasm addresses stay private to the individual geometry job.
+  const offsets = [sourceVertices * 12, sources.byteLength, weights.byteLength, uv.byteLength, cells.byteLength, indices.byteLength,
     sourceVertices * 3, vertices * 16, metricBytes]
   let bytes = geometryHeaderBytes
-  for (let i = 0; i < pointers.length; ++i) {
-    const size = pointers[i]
-    pointers[i] = bytes
+  for (let i = 0; i < offsets.length; ++i) {
+    const size = offsets[i]
+    offsets[i] = bytes
     bytes += Math.ceil(size / 8) * 8
   }
-  return {inputs, pointers, bytes, vertices, recycled: null}
+  let credit = 0, group
+  const batches = []
+  for (let i = 0; i < inputs.length; ++i) {
+    const input = inputs[i]
+    for (let first = 0; first < input.byteLength;) {
+      if (!credit) { batches.push(group = []); credit = copyBatchBytes }
+      const count = Math.min(credit, input.byteLength - first)
+      group.push({offset:offsets[i + 1] + first, data:new Uint8Array(input.buffer, input.byteOffset + first, count)})
+      first += count
+      credit -= count
+    }
+  }
+  const plan = {batches, offsets, bytes, vertices, sourceVertices}
+  if (Object.isFrozen(layout)) layouts.set(layout, plan)
+  return plan
 }
 
 function step(core, header, pass, first, count) {
@@ -36,34 +54,24 @@ function step(core, header, pass, first, count) {
 function* shadedSurface(core, handle, slot, layout, shading, waiting) {
   if (!shading.origin || shading.origin.length !== 3) throw Error('Invalid terrain normal origin')
   const dimension = core.dimension, sourceVertices = (dimension + 1) * (dimension + 2) / 2
-  const work = reserve(layout, sourceVertices), {inputs, pointers, bytes, vertices} = work
+  const {batches, offsets, bytes, vertices} = reserve(layout, sourceVertices)
+  const work = {vertices, recycled:null}
   const before = core.memory.buffer.byteLength
   const header = core.exports.terra_alloc(bytes)
   if (!header) throw capacity('Wasm arena cannot hold the terrain preparation workspace')
   try {
     waiting?.add(work)
-    for (let i = 0; i < pointers.length; ++i) pointers[i] += header
+    const pointers = offsets.map(offset => offset + header)
     pointers.push(dimension, vertices, layout.indices.length, shading.globe ? 1 : 0, 0)
     core.refresh()
     core.u32(header, pointers)
     core.f64(header + 56, shading.origin)
     if (core.memory.buffer.byteLength !== before) yield
-    // A scheduler step can copy adjacent layout inputs within one byte limit.
-    let copyCredit = copyBatchBytes
-    for (let i = 0; i < inputs.length; ++i) {
-      const input = inputs[i]
-      const source = input instanceof Uint8Array ? input : new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
-      for (let first = 0; first < source.length;) {
-        const count = Math.min(copyCredit, source.length - first)
-        const row = count === source.length ? source : source.subarray(first, first + count)
-        core.refresh()
-        core.heapBytes.set(row, pointers[i + 1] + first)
-        first += count
-        copyCredit -= count
-        if (!copyCredit) { copyCredit = copyBatchBytes; yield }
-      }
+    for (const group of batches) {
+      core.refresh()
+      for (const row of group) core.heapBytes.set(row.data, header + row.offset)
+      yield
     }
-    if (copyCredit !== copyBatchBytes) yield
     for (let first = 0; first < sourceVertices; first += sampleBatch) {
       const count = Math.min(sampleBatch, sourceVertices - first), workspace = core.workspace()
       core.ok('terra_sample_surface', handle, slot, first, count, workspace)
