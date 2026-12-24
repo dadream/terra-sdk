@@ -20,7 +20,7 @@ and the [same-release verification commands](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BAS
   and full-screen convergence. The workstation transport is optional. A
   gateway or multi-origin diagnostic cannot count as a single-origin pass.
 * Run the frozen and extended terrain sets separately. The extended set
-  includes a [versioned supplement](../testdata/benchmarks/taian-interaction-20261224/README.md)
+  includes a [versioned supplement](../testdata/benchmarks/taian-interaction-20261224-r2/README.md)
   and is approved for acceptance. Preserve missing-data failures from the
   frozen run. Keep the original performance results in the strict report.
 * Validate milestones in groups. Keep GPU measurements sequential on one

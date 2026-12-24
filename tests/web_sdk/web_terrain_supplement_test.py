@@ -38,19 +38,32 @@ class TerrainSupplementTest(unittest.TestCase):
             (2, -134217728, 108003328, -48758784): 200,
             (2, -134217728, 112197632, -42991616): 200,
             (2, -134217728, 109051904, -53870592): 404,
-            (2, -134217728, 109051904, -54132736): 404})
+            (2, -134217728, 109051904, -54132736): 404,
+            (2, -134217728, 96468992, -8388608): 200})
         self.assertEqual(added[2, -134217728, 109051904, -53870592][1], b'{"error":{"code":"patch_not_found"}}')
-        for flag, records, n in [(False, self.frozen, 9457), (True, extended, 9461)]:
+        for flag, records, n in [(False, self.frozen, 9457), (True, extended, 9462)]:
             self.assertEqual(n, len(records))
             self.assertEqual(terrain.fixture_descriptor(flag), dict(
                 name='extended' if flag else 'frozen', records=n, parentSha256=self.catalog_hash,
-                supplementId='taian-interaction-20261224' if flag else None,
+                supplementId='taian-interaction-20261224-r2' if flag else None,
                 supplementSha256=hashlib.sha256(self.document).hexdigest() if flag else None,
                 terrain200Id=repository_id(records)))
         with self.assertRaises(TypeError):
             terrain.fixture_descriptor('frozen')
         with self.assertRaisesRegex(ValueError, 'overwrite'):
             terrain.supplement_terrain(self.manifest, extended)
+
+    def test_previous_supplement_is_preserved(self):
+        current = json.loads(self.document)
+        parent = current['parent']
+        previous = terrain.SUPPLEMENT_CATALOG.parents[1] / parent['previousId'] / 'records.json'
+        document = previous.read_bytes()
+        payload = previous.with_suffix('.bin').read_bytes()
+        self.assertEqual(parent['previousCatalogSha256'], hashlib.sha256(document).hexdigest())
+        self.assertEqual(json.loads(document)['sha256'], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(current['records'][:-1], json.loads(document)['records'])
+        self.assertEqual(self.payload[:current['records'][-1]['offset']], payload)
+        self.assertEqual(self.payload[len(payload):], bytes.fromhex('06000000804000800000'))
 
     def test_frozen_continuation_requires_a_clean_known_failure(self):
         case = dict(status='failed', runnerExit=1, profileRemoved=True,

@@ -1,0 +1,123 @@
+{
+  "schema": "terra.web-terrain-supplement.v1",
+  "id": "taian-interaction-20261224-r2",
+  "source": {
+    "observedAt": "2026-12-24T04:40:35.477002+00:00",
+    "method": "GET",
+    "url": "http://127.0.0.1:18766/terra/v1/datasets/globe/patches/{i}/{j}/{k}",
+    "manifestSha256": "fadf23bf0aee7053ab809a53e447905476a44909bbbab4a7ec00622fd83bf570",
+    "observationsSha256": "f598eb583a9833a4c0dcee3f2cfcdbd015df0d9281e3b5bbcd35ff7423d9aed1",
+    "manifestGeometryMatches": true
+  },
+  "geometry": {
+    "dataset_id": "globe",
+    "format_version": 1,
+    "patch_dim": 64,
+    "height_scale": 0.015625,
+    "srs": "EPSG:4326",
+    "transform": {
+      "kind": "cylindrical",
+      "bounds": [
+        [
+          -180,
+          -90
+        ],
+        [
+          180,
+          90
+        ]
+      ],
+      "radius": 6378000,
+      "root_count": 8
+    },
+    "levels": {
+      "minimum": 0,
+      "maximum": 30
+    },
+    "codec": {
+      "name": "cbdam-quantized-height",
+      "version": 1,
+      "record_framing": "uint32le-length-prefixed-fragments",
+      "checksum": "fnv1a64"
+    },
+    "endpoints": {
+      "root": "/terra/v1/datasets/globe/roots/{i}/{j}/{k}",
+      "detail": "/terra/v1/datasets/globe/patches/{i}/{j}/{k}"
+    }
+  },
+  "parent": {
+    "taianCatalogSha256": "3b25f601ee42b692f275b2ada39786c09583d063010284282722566a8c4bcbb9",
+    "mergedRecordsSha256": "6d1cc6ffad141637c7dae0baee97ba2d4f1e6fc5c45d84cc1d02c83e0fa86687",
+    "previousCatalogSha256": "2ce930901c4bec52fd2d24110b1d6d48a7e0ff14b05d58d041ad20264a335911",
+    "previousId": "taian-interaction-20261224"
+  },
+  "sha256": "edea46b2534aa722d173430bbd499279b481d40a92b97bff191130852857cd09",
+  "records": [
+    {
+      "key": [
+        2,
+        -134217728,
+        108003328,
+        -48758784
+      ],
+      "status": 200,
+      "offset": 0,
+      "bytes": 2004,
+      "sha256": "1a276f3fb9325789375f33be78b90ff97e37cb551e74b709f9b29a91487bebf4"
+    },
+    {
+      "key": [
+        2,
+        -134217728,
+        112197632,
+        -42991616
+      ],
+      "status": 200,
+      "offset": 2004,
+      "bytes": 1519,
+      "sha256": "3c43efa1baa0cdf21b9a858e20d146839c6708020393f8ae1e60ab24ee4ee56f"
+    },
+    {
+      "key": [
+        2,
+        -134217728,
+        109051904,
+        -53870592
+      ],
+      "status": 404,
+      "offset": 3523,
+      "bytes": 36,
+      "sha256": "7684a938abb3bd5973526dfd940740c8110cf0a246f67d839b22c8cb55815059",
+      "observedSha256": "cad5899a7a044a39e5cf7db9086534531626f0135026bf520d281c8792a2d27b"
+    },
+    {
+      "key": [
+        2,
+        -134217728,
+        109051904,
+        -54132736
+      ],
+      "status": 404,
+      "offset": 3559,
+      "bytes": 36,
+      "sha256": "7684a938abb3bd5973526dfd940740c8110cf0a246f67d839b22c8cb55815059",
+      "observedSha256": "cad5899a7a044a39e5cf7db9086534531626f0135026bf520d281c8792a2d27b",
+      "observedAt": "2026-12-24T06:25:07.664282+00:00",
+      "observationsSha256": "26785f124ad59ad815ebf27eec64f23970a06954cbfcbb6b8fed9dbed51d8e5a"
+    },
+    {
+      "key": [
+        2,
+        -134217728,
+        96468992,
+        -8388608
+      ],
+      "status": 200,
+      "offset": 3595,
+      "bytes": 10,
+      "sha256": "f8b259c769f2e94a3321f2825cd85eaed229de2181904cddd333b54cc1cf9770",
+      "observedAt": "2026-12-24T09:14:01.827482+00:00",
+      "observationsSha256": "744959b94ba0ffafb4ebf7ca4ff4107a140153dfc8280d427a3d32517bd8dcd9"
+    }
+  ]
+}

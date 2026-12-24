@@ -52,7 +52,7 @@ done
 
 像素校准用当前源码构建独立渲染用例，核对 WebGL1/2 共 78 项。产品套件从下载包启动独立示例，`all` 跑 38 项，另用 `modes` 核对 12 个图源、执行后端和 WebGL 组合。产品脚本打印各自的证据目录。`fast` 和 `realistic` 都运行四个场景、两种执行后端，逐项检查 `harnessPassed`、`gatesPassed`、脚本退出码与清理记录。
 
-原集 `frozen` 有 9,457 条记录。[补充集](../testdata/benchmarks/taian-interaction-20261224/README.md) 与原集合并得到 9,461 条的 `extended`，作为桌面 Web 验收依据。用 `terrainFixture` 核对地形数据版本，用 `fixtureKnownMatches` 与 200、404 的响应总数核对回放覆盖。`supplementMatches` 列出每个用例实际匹配到的补充记录。列表为空表示该用例没有触发这些键。扩展集出现未采集键、响应不匹配或代理错误时，当前证据不完整。
+原集 `frozen` 有 9,457 条记录。加入[首版补充集](../testdata/benchmarks/taian-interaction-20261224/README.md)得到 9,461 条。当前桌面 Web 验收使用原集与[第二版补充集](../testdata/benchmarks/taian-interaction-20261224-r2/README.md)合并后的 `extended`，共 9,462 条。用 `terrainFixture` 核对地形数据版本，用 `fixtureKnownMatches` 与 200、404 的响应总数核对回放覆盖。`supplementMatches` 列出每个用例实际匹配到的补充记录。列表为空表示该用例没有触发这些键。扩展集出现未采集键、响应不匹配或代理错误时，当前证据不完整。
 
 对照组也须用同包跑完 38 个产品用例和两档各 8 个 UX 场景。产品回放使用 `frozen` 时，如果已核实的缺键触发 503 且用例已清理，脚本会继续其余用例，保留失败状态并以非零码退出。汇总只将这类缺键计作已完成对照，原始通过数照实记录。未关联到补充集的缺键、运行异常、清理失败或版本不一致均阻断完整对照。
 
