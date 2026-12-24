@@ -350,11 +350,13 @@ class TerrainNavigation {
       // Publish immediately before waiting on a slow terrain request.
       if (this.display&&pool&&!this._ct&&lastCpMs<0&&!waitingForData&&now()-started<100) return
       const moving = this._ct && this.pipeline.interactionActive
-      // After the first cut already covers a stationary camera, let the
-      // selector spend up to two presentation times advancing the terrain
-      // before staging another intermediate mesh. The final cut never waits.
       const covered=this.displayVersion===ver&&view.rememberView
-      const interval=moving?120:covered?Math.max(250,Math.min(500,cpDuration*2)):250
+      // While the current camera is covered, consume ready inputs and
+      // runnable LOD work before sending another mesh to the GPU. Shorten
+      // the interval again when waiting on the network. The first and
+      // final captures are independent of this coalescing window.
+      const local=pool&&!waitingForData&&(pool.arrived.length||cur.state.workPending)
+      const interval=moving?120:!covered?250:local?500:Math.max(250,Math.min(500,cpDuration*2))
       if (lastCpMs>=0&&now()-lastCpMs<interval) return
       // Once a local preview is covered, the captured geometry is immutable.
       // Submit newly arrived heights while the GPU prepares that surface.

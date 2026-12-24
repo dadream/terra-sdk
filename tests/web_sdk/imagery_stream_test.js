@@ -166,6 +166,54 @@ async function carryAcrossCuts() {
   stream.close()
 }
 
+async function receivedPreview() {
+  const source = {}, work = new TerrainWork(), entries = new Map(), ready = [], handles = []
+  const owner = {entries, transport:{canBatch:() => true}}
+  const p = {sources:new Map([[source, owner]]), imageryConcurrentRequests:2, requestImageBatch(_, specs, emit) {
+    const h = {specs, emit}
+    h.promise = new Promise((resolve, reject) => {
+      h.resolve = () => resolve({release() {}})
+      h.cancel = () => reject(Error('cancelled'))
+    })
+    handles.push(h)
+    return h
+  }}
+  const stream = new ImageryStreamQueue(p, source, work)
+  const tiles = Array.from({length:15}, (_, i) => ({key:String(i)}))
+  const resolve = t => ({key:'input/' + t.key})
+  const send = (i, status = 200, available = true) => {
+    if (available && status === 200) entries.set(handles[0].specs[i].key, {state:'ready'})
+    handles[0].emit(i, status)
+  }
+  stream.prefetch(tiles, resolve, t => ready.push(t.key), assert.fail)
+  send(0)
+  send(1, 404)
+  send(2, 200, false)
+  assert.deepEqual(ready, ['0'], 'Only available successful records may trigger a preview')
+  stream.prefetch(tiles.slice(4), resolve, t => ready.push('new/' + t.key), assert.fail)
+  for (let i = 3; i < 13; i++) send(i)
+  assert.equal(ready.length, 8, 'The same bounded preview allowance spans both estimates')
+  assert.deepEqual(ready.slice(1), tiles.slice(4, 11).map(t => 'new/' + t.key))
+  const q = tiles.slice(13), errors = []
+  stream.attach(q, resolve, (t, code) => errors.push([t.key, code]), () => {})
+  assert.equal(handles.length, 1)
+  send(13, 200, false)
+  send(14, 404)
+  assert.deepEqual(q, [tiles[13]], 'A measured tile can still fall back to GET')
+  assert.deepEqual(errors, [['14', 404]])
+  assert(stream.waiting)
+  handles[0].resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert(!stream.waiting)
+  entries.clear()
+  stream.prefetch(tiles, resolve, assert.fail, assert.fail)
+  handles[1].cancel()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(work.handles.size + stream.pending.size + stream.handles.size, 0)
+  assert(!stream.waiting)
+  stream.close()
+}
+
 function forecast() {
   const view = {width:1700, height:937, verticalFov:Math.PI / 6, yaw:0, tilt:0, latitude:36,
     longitude:179.9999, range:7400}
@@ -175,6 +223,9 @@ function forecast() {
   assert(retainsZoom(view, {...view, tilt:-.2, yaw:.1}, 6378137, true))
   assert(!retainsZoom(view, {...view, tilt:-1}, 6378137, true))
   assert(!retainsZoom(view, {...view, tilt:-.2, range:7300}, 6378137, true))
+  assert(retainsZoom(view, {...view, range:3000}, 6378137, false, true))
+  for (const next of [{range:8000}, {range:1600}, {range:3000, latitude:36.005}, {range:3000, tilt:-.02}])
+    assert(!retainsZoom(view, {...view, ...next}, 6378137, false, true))
   for (const change of [{latitude:view.latitude + .02}, {range:7500}, {yaw:.1}, {tilt:-1}, {width:300}, {targetHeight:120}])
     assert(!retainsZoom(view, {...view, ...change}, 6378137))
   const grid = {maximum_level:17, level_zero_rows:1, level_zero_columns:2}
@@ -224,6 +275,35 @@ function forecast() {
   const pitchAhead = (v, changes) => planPreview(v, 6378137, grid, 1.25, null, first, new Set(), true,
     {...v, tilt:v.tilt + .10, ...changes})
   assert.deepEqual(pitchAhead(pivot), rotating({...pivot, tilt:pivot.tilt - pivot.verticalFov}))
+  const fast = {...pivot, tilt:-.62}
+  assert.deepEqual(planPreview(fast, 6378137, grid, 1.25, null, first, new Set(), true, {...fast, tilt:-.46}),
+    rotating({...fast, tilt:-1.4 + Math.min(.08, fast.verticalFov / 8)}), 'Keep the last predicted row inside a fast pivot')
+  const nearLimit = {...pivot, tilt:-1.39}
+  assert.deepEqual(pitchAhead(nearLimit), rotating(nearLimit), 'Never predict backwards near the pitch limit')
+  // The Taian sweep crosses the next row at the pitch limit. The first
+  // socket window should cover the band still on screen when released.
+  const taian = {...view, width:1919, height:936, longitude:117.0989722222, latitude:36.20588889, range:6000}
+  const prior = {camera:taian, level:15, error:1.029296875}
+  const ridge = {sample:() => ({minimum:112, maximum:142, span:1200})}
+  const pitch = d => ({...taian, tilt:-d*Math.PI/180})
+  const request = planPreview(pitch(39), 6378137, grid, 1.25, ridge,
+    {uniformViews:[prior], finestResident:() => ({effectiveLevel:13}), hasResident:() => false},
+    new Set(), true, pitch(30))
+  const released = zoomFootprint(pitch(78), prior, 6378137, grid, 1.25, ridge)
+  const begin = before => planPreview(pitch(24), 6378137, grid, 1.25, ridge,
+    {uniformViews:[prior], finestResident:() => ({effectiveLevel:13}), hasResident:() => false},
+    new Set(), true, before)
+  const initial = begin(pitch(15))
+  assert.equal(initial.tiles.length, 8)
+  assert(initial.tiles.every(t => t.level === 15 && t.count > 1))
+  assert(!begin(pitch(21)) && !begin(pitch(0)) && !begin({...pitch(15), yaw:.01}) &&
+    !begin({...pitch(15), range:6400}), 'Only an established rapid pitch-only turn may start a window early')
+  const firstParents = request.tiles.slice(0, 6)
+  assert.equal(firstParents.length, 6)
+  assert(firstParents.every(t => released.some(c => c.level === t.level+1 &&
+    (c.row >> 1) === t.row && (c.column >> 1) === t.column)), 'First requests must overlap the released near band')
+  assert.deepEqual(planPreview(fast, 6378137, grid, 1.25, null, first, new Set(), true, {...fast, tilt:-.60}),
+    rotating({...fast, tilt:fast.tilt - 9 * (-.6 - fast.tilt)}), 'Limit the prediction for a small adjustment')
   assert.deepEqual(pitchAhead(pivot, {latitude:pivot.latitude - .001}), rotating({...pivot, tilt:pivot.tilt - pivot.verticalFov / 2}))
   const steep = {...pivot, tilt:-1.3}
   assert.deepEqual(pitchAhead(steep, {yaw:steep.yaw-.05}), rotating({...steep, tilt:-1.4, yaw:steep.yaw+.05}),
@@ -342,6 +422,7 @@ async function getPreview(previousProxy = false) {
   turn.close()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(turn.handles.size + turn.work.handles.size, 0)
+
 }
 
 async function centerPreview() {
@@ -445,6 +526,33 @@ async function centerPreview() {
   TerrainScene.prototype._stopZoom.call(scene)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(turn.handles.size + turn.work.handles.size, 0)
+  // Use one center window for a deep rolling zoom, then expand the same
+  // stream at the exact stopping pose. No automatic refill while moving.
+  requests.length = admitted.length = 0
+  pool.hasResident = () => false
+  pool.uniformViews = [{camera:{...view, range:45000, tilt:0}, error:.9, level:12}]
+  scene.view = {...view, range:19427, tilt:0}
+  TerrainScene.prototype.previewZoom.call(scene, false, {...scene.view, range:27845})
+  const center = scene._zoom.stream
+  assert.equal(requests.length, 8)
+  assert(requests.every(h => h.key.startsWith('13/')))
+  requests[0].finish()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requests.length, 8)
+  const pose = scene.view
+  scene.view = {...pose, range:7438}
+  TerrainScene.prototype.previewZoom.call(scene, false, pose)
+  assert.equal(requests.length, 8)
+  TerrainScene.prototype.previewZoom.call(scene)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(scene._zoom.stream, center)
+  assert.equal(center.left, 31)
+  assert(requests.slice(1, 8).every(h => h.cancelled))
+  assert.equal(requests.length, 16)
+  assert(requests.slice(8).every(h => h.key.startsWith('15/')))
+  TerrainScene.prototype._stopZoom.call(scene)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(center.handles.size + center.work.handles.size, 0)
 }
 
 async function main() {
@@ -453,6 +561,7 @@ async function main() {
   forecast()
   await framing()
   await carryAcrossCuts()
+  await receivedPreview()
   await getPreview()
   await getPreview(true)
   await centerPreview()

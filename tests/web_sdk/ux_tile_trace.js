@@ -35,11 +35,14 @@ function attachTileTrace(state, scene) {
     owner[method] = function (...args) {
       const row = {at:time(), busy:scene.interactionActive}
       if (phase[name].length < 40) phase[name].push(row)
+      const failures = name === 'measurements' && {...pipeline.surfaceMetrics}
       const start = now()
       const result = original.apply(this, args)
       const complete = ok => { row.ms = Math.round(now() - start); row.ok = ok }
       ;(result.promise || result).then(value => {
         complete(value != null)
+        if (!row.ok && failures) row.denied = Object.keys(pipeline.surfaceMetrics).filter(k =>
+          k.startsWith('imageryFeedback') && pipeline.surfaceMetrics[k] > (failures[k] || 0))
         if (value?.errors) {
           row.grid = value.subGrid || 2
           row.slots = value.errors.length / 4

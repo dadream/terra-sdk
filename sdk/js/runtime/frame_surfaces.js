@@ -11,7 +11,6 @@ const sRows=new WeakMap()
 const df=typeof TERRA_DESKTOP_WEB==='undefined'||TERRA_DESKTOP_WEB
 
 const covers=(s,f,rt,st)=>!s.viewRestricted||s.viewVersion===f.viewVersion||(f.reusesProjection&&f.reusesProjection(s,st))
-const surfaceBinding=(texture,rect)=>_fr({texture,rect:_fr(rect)})
 const surfaceBuffer=v=>{const p=_fr(v);sRows.set(p,null);return p}
 const surfaceImage=v=>{const r=v.imageRequest;_fr(r.limits);_fr(r);sRows.set(v,null);return _fr(v)}
 const snapV=v=>_ia(v)&&Object.isFrozen(v)?v:_fr(Array.from(v))
@@ -210,7 +209,7 @@ const surfaceMethods={
       const snap=b=>{
         const pb=spec.dynamicBindings&&b&&(p.poolTextureByHandle.has(b.handle||b.texture)||typeof spec.fallbackBinding==='function')
         if(!b||(!seen.has(b.texture)&&!pb)||!b.rect||b.rect.length!==4)throw Error('Undeclared texture')
-        return _fr({...b,rect:snapV(b.rect)})
+        return _fr({...b,texture:pb&&b.handle||b.texture,rect:snapV(b.rect)})
       }
       const snapBs=v=>_fr([snap(v[0]),snap(v[1]),snap(v[2]),snap(v[3])])
       for(const d of spec.draws){
@@ -427,17 +426,6 @@ const surfaceMethods={
     if(!inp&&this.entries.size>=this.maximumEntries&&!this.lruHead)return null
     return e.descriptor.workspaceBytes+e.descriptor.imageWorkBytes+(nr?2*req.maxBytes:0)
   },
-  *hasResidentCutResources(spec){
-    let n=0
-    for(const r of spec.resources){
-      const e=this.gpuEntries.get(skey(spec.source,r.key))
-      if(!resEnt(e,this.surfaceEpoch))return false
-      const d=e.descriptor
-      if(d.kind!==r.kind||d.bytes!==r.bytes||(r.imageRequest&&(d.imageRequest?.source!==r.imageRequest.source||d.imageRequest.url!==r.imageRequest.url)))return false
-      if(++n%16===0)yield
-    }
-    return true
-  },
   geometryMetric(src,n){const e=this.gpuEntries.get(skey(src,n));return e&&e.metric},
   _spd(e,err,pay){
     const t=this,pl=e.preparingPlan;e.preparingPlan=null
@@ -590,7 +578,7 @@ const surfaceMethods={
       const resB=(b,d,q)=>{
         if(dyn){
           const ph=b.handle||(p.poolTextureByHandle.has(b.texture)?b.texture:null)
-          if(liveP(ph))return _fr({...b,texture:ph})
+          if(liveP(ph))return b.texture===ph?b:_fr({...b,texture:ph})
           if(typeof plan.spec.fallbackBinding==='function'){
             const fb=plan.spec.fallbackBinding(d,q)
             if(fb&&liveP(fb.handle))return _fr({...fb,texture:fb.handle})
@@ -786,4 +774,4 @@ const surfaceMethods={
   }
 }
 
-module.exports={surfaceMethods,surfaceBinding,surfaceBuffer,surfaceImage}
+module.exports={surfaceMethods,surfaceBuffer,surfaceImage}

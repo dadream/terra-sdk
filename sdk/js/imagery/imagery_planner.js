@@ -136,7 +136,7 @@ function computeSettledTarget(demands, o = {}) {
     if (_if(it.pixels) && it.pixels > 0) g.pixels += it.pixels
     hi = _mx(hi, _dl(g.rootError, tp, mz))
   }
-  if (!gs.size) return {groups: [], assignments: new Map(), targetTiles: [], targetKeys: new Set(),
+  if (!gs.size) return {groups: [], assignments: new Map(), tiles: new Map(), targetTiles: [], targetKeys: new Set(),
     coherence: {coherent: false, uniformLevel: null, minimumLevel: null, maximumLevel: null, overlaps: 0, measured: !!m},
     imageryError: null, tileLimited: false, anchorLimited: false, sourceLimited: false, imageryMissing: false, estimatedBytes: 0}
   const rs = rt ? new Set(rt.map(tileKey)) : null, rc = rs ? rs.size : rc0
@@ -150,20 +150,46 @@ function computeSettledTarget(demands, o = {}) {
   // Ranking needs current residency. Keep the same target objects as the
   // coverage assignments and sort only the missing requests below.
   const targetTiles = [...plan.tiles.values()]
-  return {groups: list, assignments: plan.assignments, targetTiles, targetKeys: new Set(targetTiles.map(t => t.key)),
+  return {groups: list, assignments: plan.assignments, tiles: plan.tiles, targetTiles, targetKeys: new Set(plan.tiles.keys()),
     coherence: auditCoherence(targetTiles, {measured: m}), imageryError: _if(ie) ? ie : null,
     tileLimited: tl, anchorLimited: al, sourceLimited: sl, imageryMissing: im, estimatedBytes: plan.estimatedBytes}
+}
+
+// Build the binding index only once the cut can be shown. Siblings share
+// the rest of the path to the root, and the planner has indexed every leaf.
+function indexSettledTarget({tiles, assignments}, pool, level) {
+  const anc = new Set(), parent = {}
+  for (const tile of tiles.values()) {
+    for (let z = tile.level - 1; z >= 0; --z) {
+      const key = tileKey(parentCell(tile, z, parent))
+      if (anc.has(key)) break
+      anc.add(key)
+    }
+  }
+  const lookup = cell => {
+    const exact = assignments.get(tileKey(cell))
+    if (exact) return exact
+    for (let z = _mn(cell.level, level); z >= 0; --z) {
+      const tile = tiles.get(tileKey(parentCell(cell, z, parent)))
+      if (tile) return tile
+    }
+    return pool.finestResident(cell, level) || parentCell(cell, 0)
+  }
+  return {doms: tiles, anc, lookup}
 }
 
 function warmRequests(tiles, pool, unavailable, seen, limit = Infinity) {
   const out = []
   for (const t of tiles) {
+    // Count the protected footprint, including existing and in-flight
+    // coverage. A stationary pivot must not expand it by another full
+    // window every time a new terrain cut reaches the screen.
+    if (seen.size >= limit) break
     const k = tileKey(t)
-    if (seen.has(k) || unavailable?.has(k) || pool?.hasInFlight?.(k) ||
-        pool?.hasResident(t.level, t.row, t.column, !!t.atlas)) continue
+    if (seen.has(k) || unavailable?.has(k)) continue
     seen.add(k)
+    if (pool?.hasInFlight?.(k) || pool?.hasResident(t.level, t.row, t.column, !!t.atlas)) continue
     out.push(mk(t, k, {priority: -10, wave: 2, error: 0, centerWeight: 0}))
-    if (out.length === limit) break
   }
   return out
 }
@@ -220,7 +246,11 @@ function planForegroundWarming(v, src, radius, level, pool, unavailable) {
   const rows = src.level_zero_rows * 2 ** level, cols = src.level_zero_columns * 2 ** level
   const cos = Math.cos(v.yaw || 0), sin = Math.sin(v.yaw || 0), angle = v.range / radius * 180 / Math.PI
   const tiles = []
-  for (const x of [-.2, .2]) {
+  // Half-way from the pivot to the eye the projected width is about
+  // half that of the top-down view. A wide viewport can straddle three
+  // columns even when its width is less than two whole tiles.
+  const half = v.width && v.height && v.verticalFov ? Math.tan(v.verticalFov / 2) * v.width / (2 * v.height) : .2
+  for (const x of [-half, 0, half]) {
     const row = _fl((90 - v.latitude + angle * (.55 * cos + x * sin)) * rows / 180)
     const col = _fl((v.longitude + 180 + angle * (x * cos - .55 * sin) / _mx(.01, Math.cos(v.latitude * Math.PI / 180))) * cols / 360)
     if (row >= 0 && row < rows) tiles.push({level, row, column: ((col % cols) + cols) % cols})
@@ -257,15 +287,16 @@ function planRegionalWarming(spec, view, adapter, pool, unavailable) {
 
 // The estimated center is still visible after a short pan. Measure from the
 // original footprint, so successive small movements cannot drift forever.
-function retainsZoom(before, view, radius, turning = false) {
+function retainsZoom(before, view, radius, turning = false, inward = false) {
   const angle = turning ? before.verticalFov : 0
-  if (before.model !== view.model || before.range !== view.range ||
+  if (before.model !== view.model || (before.range !== view.range &&
+      !(inward && before.range > view.range && before.range <= 4 * view.range)) ||
       Math.abs(view.tilt - before.tilt) > angle || Math.abs(view.yaw - before.yaw) > angle ||
       before.width !== view.width || before.height !== view.height ||
       before.verticalFov !== view.verticalFov || before.targetHeight !== view.targetHeight) return false
   const x = ((view.longitude - before.longitude + 540) % 360 - 180) * Math.cos(before.latitude * Math.PI / 180)
   return Math.hypot(x, view.latitude - before.latitude) * Math.PI / 180 * radius <=
-    .5 * before.range * Math.tan(before.verticalFov / 2) * _mn(1, before.width / before.height)
+    .5 * view.range * Math.tan(before.verticalFov / 2) * _mn(1, before.width / before.height)
 }
 
 // Use the last measured footprint only to start relevant requests early.
@@ -360,15 +391,27 @@ function withForegroundParents(tiles, pool, unavailable) {
 function planPreview(view, radius, grid, target, ground, pool, unavailable, turning, previous, pending) {
   // During a steady pivot the view keeps moving while the first requests
   // are on the wire. A pitch-only sweep shares the pivot and heading,
-  // so its approaching near edge can be covered up to a viewport ahead.
+  // so the near edge can be covered ahead of a fast pitch change.
   // Shorten the prediction as soon as the heading changes. Release always
   // uses the actual view and then measured depth.
-  if (turning && previous && view.tilt < -.6 && view.tilt > -1.4 && previous.tilt > view.tilt) {
+  const early = view.tilt >= -.6
+  if (turning && previous && view.tilt > -1.4 && previous.tilt > view.tilt) {
     const delta = previous.tilt - view.tilt
     const yaw = (view.yaw - previous.yaw + 3 * Math.PI) % (2 * Math.PI) - Math.PI
     const pivot = Math.abs(yaw) < 1e-6 && view.longitude === previous.longitude &&
       view.latitude === previous.latitude && view.targetHeight === previous.targetHeight && view.range === previous.range
-    const lead = _mn(1.4 + view.tilt, pivot ? view.verticalFov : view.verticalFov / 2, delta * (pivot ? 9 : 6))
+    // During a fast, fixed-axis sweep a one-screen prediction still
+    // starts requests for terrain the bottom edge has already passed.
+    const fov = view.verticalFov
+    // A fast, fixed-axis pivot can cross another screen before the
+    // first response. Start only shared parents while still near nadir.
+    if (early && (!pivot || delta < fov / 4 || -view.tilt < 2 * fov / 3 || previous.tilt > -fov / 4)) return
+    const limit = pivot ? _mn(1.5 * fov, _mx(fov, 5 * delta)) : fov / 2
+    // Near the pitch limit a whole input step can move the bottom row
+    // outside the eventual viewport. Aim at the midpoint of that last
+    // step, never behind the current pose. Release uses the exact tilt.
+    const margin = pivot ? _mn(delta / 2, fov / 8) : 0
+    const lead = _mn(_mx(0, 1.4 + view.tilt - margin), limit, delta * (pivot ? 9 : 6))
     view = {...view, tilt:view.tilt - lead, yaw:view.yaw + lead * _mx(-1, _mn(1, yaw / delta))}
   }
   const estimate = zoomFootprint(view, pool.uniformViews?.[0], radius, grid, target, ground, turning)
@@ -397,8 +440,8 @@ function planPreview(view, radius, grid, target, ground, pool, unavailable, turn
     // Spend a moving pivot's first windows on shared coverage. If the
     // parents are resident, predict only a single window of leaves.
     const shared = withForegroundParents(tiles, pool, unavailable).filter(t => t.count)
-    if (shared.length) return preview(shared, 16)
-    if (pool.uniformViews[0].camera.range >= 1.8 * view.range)
+    if (shared.length) return preview(shared, early ? 8 : 16)
+    if (!early && pool.uniformViews[0].camera.range >= 1.8 * view.range)
       return preview(tiles, 8)
     return
   }
@@ -488,4 +531,4 @@ class ImageryPlanner {
   audit(i, o) { return auditCoherence(i, o || {}) }
 }
 
-module.exports = {ImageryPlanner, computeSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, outwardCoverageLevel, planPreview, gestureRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}
+module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, outwardCoverageLevel, planPreview, gestureRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}

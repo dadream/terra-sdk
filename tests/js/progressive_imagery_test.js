@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict')
 const {ImageryResidencyPool} = require('../../sdk/js/imagery/imagery_residency_pool')
 const {TileBindingResolver} = require('../../sdk/js/imagery/tile_binding_resolver')
-const {computeSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, withForegroundParents, gestureRequests, auditCoherence} = require('../../sdk/js/imagery/imagery_planner')
+const {computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, withForegroundParents, gestureRequests, auditCoherence} = require('../../sdk/js/imagery/imagery_planner')
 const {rgbaBytes} = require('../../sdk/js/imagery/texture_bytes')
 const {TerrainScene} = require('../../sdk/js/terrain/terrain_scene')
 const {TerrainWork} = require('../../sdk/js/terrain/terrain_navigation')
@@ -190,6 +190,12 @@ verifyReprojectedDelta()
     rootTiles: [{level: 0, row: 0, column: 0}]
   })
   const waves = planProgressiveWaves(settled, pool, {rootTiles: [{level: 0, row: 0, column: 0}]})
+  const {doms, anc, lookup} = indexSettledTarget(settled, pool, 17)
+  assert.equal(doms, settled.tiles)
+  assert.equal(anc.size, 15, 'The L12 and L15 paths share their L11 ancestor and its parents')
+  assert.equal(lookup(demands[0].cell), doms.get('15/0/0'))
+  assert.equal(lookup({level:16, row:1, column:17}), doms.get('12/0/1'))
+  assert.equal(lookup({level:16, row:0, column:32000}), rootSlot)
   assert(waves.wave0.length >= 1, 'Deep gap must enqueue a Wave-0 coarse ancestor')
   assert(waves.wave1.length >= 1, 'Missing target tile must enqueue in Wave-1')
   assert(!waves.allTargetTilesResident)
@@ -477,6 +483,84 @@ async function coarseJump() {
   }
 }
 
+// A displayed cut can be replaced while waiting for the depth fence.
+// Only its feedback becomes obsolete. The next cut still needs all 12
+// leaves. Reopening the transport here discards most of a zoom download.
+async function readbackHandoff(change) {
+  const work = new TerrainWork(), requests = [], received = [], measured = []
+  const pool = new ImageryResidencyPool({sourceToken:source, imageryVersion:1, epoch:1,
+    maximumTextureBytes:64*tileBytes, tileSize:256, mipmaps:false})
+  const root = {level:0, row:0, column:0}
+  pool.admitTile({...root, pinnedByRoot:true, handle:{}})
+  for (let column = 0; column < 3; ++column) pool.admitTile({level:2, row:0, column, handle:{}})
+  let captures = 0, feedback = 0
+  const cut = revision => ({spec:{dynamicBindings:true, revision, viewVersion:2, images:source, achievedError:.001,
+    draws:[{visible:true}], groundCapture:{revision, retain() {++captures; return this}, release() {--captures}}}})
+  const hal = {epoch:1, async measureImagery(s, capture) {
+    measured.push(capture.revision)
+    if (capture.revision === 2) {
+      await Promise.resolve()
+      if (change !== 'none') s.pipeline.displayedCut = cut(3)
+      if (change === 'published') s._id = {ver:2, rev:3, aErr:.001}
+      if (change === 'camera') s.navigation.version++
+      if (change === 'context') hal.epoch++
+      if (change === 'cancel') work.cancel()
+      throw Object.assign(Error('stale readback'), {name:'AbortError'})
+    }
+    ++feedback
+    return {release() {--feedback}}
+  }}
+  const scene = {
+    _nw:new Set(), _prb:0, previewVersion:2, images:source, preferVisible:true, targetPixelError:1.25,
+    maximumTiles:64, mipmaps:false, selectionProjection:{}, view:{tilt:0}, manifest:{radius:6378137}, _pFor:() => pool,
+    navigation:{version:2, phase:'refining', view:{threshold:.001}}, interactionActive:false,
+    adapter:{global:true, source:{tile_size:256, maximum_level:17}, rootTiles:() => [root]},
+    pipeline:{displayedCut:cut(1), gpuBytes:0, gpuTextureBytes:0, gpuFeedbackBytes:0,
+      maximumSurfaceGpuBytes:pool.maximumTextureBytes, poolTextureCapacity:() => ({availableBytes:60*tileBytes}),
+      imageryConcurrentRequests:8, renderHAL:hal, sources:new Map([[source, {entries:new Map(),transport:{canBatch:() => true}}]]),
+      requestImageBatch(src, specs, emit) {
+        const h = {emit, specs, cancelled:false}
+        h.promise = new Promise((_, reject) => {
+          h.cancel = () => {h.cancelled = true; reject(Error('cancelled'))}
+        })
+        requests.push(h)
+        return h
+      }},
+    tasks:{runBackground:iterator => ({promise:Promise.resolve(iterator.next().value), cancel(){}})},
+    _texFor:t => ({imageRequest:t}),
+    *_demands() { return {demands:Array.from({length:12}, (_,column) => ({cell:{level:4,row:0,column},rootError:16}))} },
+    async _admit(p, tile) { received.push(tile.key); return {admitted:true, alreadyResident:true} }
+  }
+  const job = TerrainScene.prototype._stream.call(scene, 1, 2, .001, work)
+  const rejected = assert.rejects(job, {name:'AbortError'})
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].specs.length, 12)
+    scene.pipeline.displayedCut = cut(2)
+    scene._id = {ver:2, rev:2, aErr:.001}
+    TerrainScene.prototype._wakeNav.call(scene)
+    await new Promise(resolve => setImmediate(resolve))
+    if (change === 'published' || change === 'displayed') {
+      assert.deepEqual(measured, [1,2,3])
+      assert.equal(requests.length, 1)
+      assert(!requests[0].cancelled)
+      requests[0].emit(0, 200)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(received, [requests[0].specs[0].key])
+    } else {
+      assert.deepEqual(measured, [1,2])
+      assert(requests[0].cancelled)
+    }
+  } finally {
+    work.cancel()
+    TerrainScene.prototype._wakeNav.call(scene)
+    await rejected
+    pool.destroy()
+    assert.deepEqual([work.handles.size, captures, feedback], [0,0,0])
+  }
+}
+
 async function keepDisplayedSource() {
   let released = false, timeout
   const clock = {setTimer(fn, delay) {assert.equal(delay,150); timeout = fn; return 1},
@@ -517,6 +601,16 @@ async function keepDisplayedSource() {
     const view = {range:12000,longitude:117,latitude:36,tilt:-.5}
     scene.view = plan.spec.camera = view
     scene.preferVisible = true
+    plan.spec.coherentCap = 13
+    scene.imageryProjection = {camera:{...view, tilt:-1.25}}
+    scene._resB(plan, {time:1})
+    assert.equal(target, undefined, 'Changing pitch must unlock the previous measured bindings')
+    assert.equal(limit, 17, 'Allow resident near detail while the replacement geometry is pending')
+    scene.imageryProjection = {camera:view}
+    scene._resB(plan, {time:2})
+    assert.equal(target, settled.lookup, 'The original pose must still use its settled terrain target')
+    scene.imageryProjection = null
+    delete plan.spec.coherentCap
     settled.settled = {targetTiles:tiles}
     const requests = []
     const saved = scene._admit
@@ -577,10 +671,16 @@ async function warmAfterFinalFrame() {
   const spec = {draws:[{baseRing:true, anchor:[13,0,0]}], imageryCoherence:{maximumLevel:15}}
   const pendingSlot = pool.beginTile({level:13, row:0, column:0})
   const warm = planRegionalWarming(spec, view, adapter, pool, new Set(['10/0/0']))
-  assert.equal(warm.length, 20)
+  assert.equal(warm.length + 1, 20, 'Already requested coverage occupies one of the 20 regional slots')
   assert.equal(new Set(warm.map(t => t.key)).size, warm.length)
   assert(warm.every(t => t.priority === -10 && t.row >= 0 && !['13/0/0','10/0/0'].includes(t.key)))
   assert(warm.some(t => t.key === '13/0/16383'), 'Neighbor wraps across the date line')
+  const ready = new Set(warm.map(t => t.key))
+  const resident = {hasInFlight:k => k === '13/0/0', hasResident:(z,y,x) => ready.has(z+'/'+y+'/'+x)}
+  const afterPivot = () => planRegionalWarming(spec, {...view, yaw:Math.PI, tilt:-1.36}, adapter, resident, new Set(['10/0/0']))
+  assert.deepStrictEqual(afterPivot(), [], 'A second pivot must not widen a complete region or start another upload')
+  ready.delete(warm[3].key)
+  assert.deepStrictEqual(afterPivot().map(t => t.key), [warm[3].key], 'Replenish an evicted tile without reloading the region')
   pool.cancelTile(pendingSlot)
   const pending = []
   const timers = new Map()
@@ -679,6 +779,13 @@ async function avoidGuardCollision() {
     _mt:new Set(), imageryJobs:new Set(), async _admit(p, tile) { calls.push(tile.key) }
   })
   const tiles = planForegroundWarming(scene.view, scene.adapter.source, scene.manifest.radius, 12, pool, scene._mt)
+  const wide = {...scene.view, longitude:117.0989722222, latitude:36.20588889, range:6000,
+    width:1919, height:936, verticalFov:Math.PI/6}
+  const coverage = planForegroundWarming(wide, scene.adapter.source, scene.manifest.radius, 13, pool, scene._mt)
+  assert.deepEqual(coverage.map(t => t.key), ['13/2449/13520','13/2449/13521','13/2449/13522'],
+    'The wide near edge reaches the third column over Taian')
+  assert.equal(planForegroundWarming({...wide,yaw:Math.PI}, scene.adapter.source, scene.manifest.radius,
+    13, pool, new Set(coverage.map(t => t.key))).length, 3)
   const work = new TerrainWork()
   scene._warmTiles(pool, tiles, new Set(['12/2048/4096']), work)
   await Promise.all(scene.imageryJobs)
@@ -712,6 +819,7 @@ async function geometryShortfall() {
 }
 
 Promise.all([coarseJump(), keepDisplayedSource(), checkpoint(false), checkpoint(true), checkpoint(true, true), checkpoint(true, false, true),
+  ...['published', 'displayed', 'camera', 'context', 'cancel', 'none'].map(readbackHandoff),
   checkpoint(false, false, false, 28), checkpoint(true, true, false, 1),
   cancelledCapacityWait(), sharedAdmissionCancelled(), avoidGuardCollision(), geometryShortfall(), warmAfterFinalFrame()]).then(() =>
   console.log('Progressive imagery, held checkpoints, gesture release, coherent settle and tight-budget LRU passed')

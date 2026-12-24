@@ -120,20 +120,16 @@ module.exports=async({evaluate,call,deadline})=>{
    const a=window.__visualAudit={kind:${JSON.stringify(kind)},label:'initial',frames:[],guards:[],events:[],flushes:[],proofs:[],decisions:[],pixels:[],keys:new Set(),geometry:new Map(),delay:false,active:true}
    const push=(k,v)=>{if(a.active&&a[k].length<6000)a[k].push({label:a.label,...v})}
    const draw=h.drawBatch.bind(h),render=s.render.bind(s);let submission
-   const measure=h.measureImagery
-   if(measure)h.measureImagery=async(...args)=>{
-    if(!args[4]?.retainedSpec)return measure(...args)
-    const candidate=args[4].retainedSpec,old=p.displayedCut?.spec
-    const row={label:a.label,kind:'retained-demand',candidate:candidate.id,old:old?.id,
-      candidateDraws:candidate.draws.length,oldDraws:old?.draws.length,preview:s.previewVersion,version:args[3]}
-    a.decisions.push(row)
-    const value=await measure(...args);row.measured=!!value;return value
-   }
-   const resident=p.hasResidentCutResources.bind(p)
-   p.hasResidentCutResources=function*(spec){
-    const result=yield* resident(spec)
-    if(a.label==='outward-warm')a.decisions.push({kind:'resident-target',id:spec.id,result,coherence:spec.imageryCoherence,
-      error:spec.imageryError,missing:spec.resources.filter(r=>!p.gpuEntries.get(spec.source.id+'/'+r.key)?.available).slice(0,8).map(r=>r.key)})
+   a.checkTarget=()=>{
+    const cut=p.displayedCut,spec=cut.spec,buffers=spec.resources.filter(r=>r.kind==='buffer')
+    const missing=buffers.filter(r=>{
+     const e=cut.pinnedByName.get(r.key)
+     return !e?.available||e.epoch!==p.surfaceEpoch||!e.pins.has(cut)||e.state!=='resident'||
+      e.descriptor.kind!==r.kind||e.descriptor.bytes!==r.bytes
+    })
+    const result=buffers.length>0&&!missing.length&&spec.images===s.images&&cut!==p.rootCut
+    push('decisions',{kind:'resident-target',id:spec.id,result,coherence:spec.imageryCoherence,
+      error:spec.imageryError,missing:missing.slice(0,8).map(r=>r.key)})
     return result
    }
    h.drawBatch=(frame,offscreen)=>{const ok=draw(frame,offscreen);if(ok&&!offscreen)submission={...frame,draws:frame.draws.slice()};return ok}
@@ -200,6 +196,7 @@ module.exports=async({evaluate,call,deadline})=>{
    assert(await setDelay(true))
    await act('outward-warm',()=>wheel(120,12))
    report.final=await until('warm current target',terminal,45000)
+   assert(await evaluate('window.__visualAudit.checkTarget()'),'Warm outward target lost a pinned GPU buffer or its source')
    const warm=await inspectVisual('outward-warm',report.final);report.visual.push({name:'warm',rows:warm,final:report.final});save();verifyVisual(warm,true)
   }else{
    const cold=await act('cold-flatten',()=>tilt(40),150)

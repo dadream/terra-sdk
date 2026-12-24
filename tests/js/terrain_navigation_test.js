@@ -379,12 +379,13 @@ async function verifyOutOfOrderStreamingAndCheckpoints(hold = '', waitForOldRequ
           const pending = deferreds.size > 0
           return {
             state: {valid: true, snapshotReady: true, revision, feasibleThreshold: request.threshold,
-              workPending: false, capacityPending: false, topologyChanges: hold === 'changedView' ? 1 : 18,
+              workPending: hold === 'local' && revision === 3, capacityPending: false, topologyChanges: hold === 'changedView' ? 1 : 18,
               pendingHeights: 0, pendingInputs: pending ? 1 : 0},
             statuses: new Array(rows.length).fill(0), requests: [], requestsFinished: true,
             requestBatch: {converged: !pending}, stats: {captures: 0}
           }
         }
+        if (hold === 'local' && revision === 3) clock = 400
         const initialReqs = revision === 1 ? [0, 1, 2, 3, 4, 5].map(i => ({kind: 2, level: 3, id: [i, 0, 0],
           priority: 10 - i, status: 0, inputPresent: false, ready: false, failed: false})) : []
         const done = revision > 1 && deferreds.size === 0
@@ -402,8 +403,9 @@ async function verifyOutOfOrderStreamingAndCheckpoints(hold = '', waitForOldRequ
   let cancelledDisplays = 0
   const nav = new TerrainNavigation({pipeline, source: {id: 1}, recordUrl: r => '/' + r.key,
     publish: async (cap, isRoot, work, version) => {
-      captures.push({isRoot, rev: cap.revision, version})
+      captures.push({isRoot, rev: cap.revision, version, clock})
       if (hold === 'earlyFailure') throw Error('early checkpoint failure')
+      if (hold === 'local') return
       if (hold === 'expensive') { clock += 300; return }
       if (hold && captures.length === 1) await work.wait({promise:display.promise, cancel() {
         ++cancelledDisplays
@@ -452,7 +454,7 @@ async function verifyOutOfOrderStreamingAndCheckpoints(hold = '', waitForOldRequ
     assert(submitted.length >= 1, 'Out-of-order arrivals did not submit while slow keys 0/1 were still in flight')
     assert.deepStrictEqual(submitted[0], [[k2, 0, false], [k3, 1, true]])
     assert(captures.length >= 1, 'Streaming checkpoint did not publish before network completion')
-    if (hold === 'expensive') {
+    if (hold === 'expensive' || hold === 'local') {
       const submit = async (i, at) => {
         clock = at
         const key = '2/3/' + i + '/0/0', d = deferreds.get(key)
@@ -460,14 +462,20 @@ async function verifyOutOfOrderStreamingAndCheckpoints(hold = '', waitForOldRequ
         d.resolve({row:d.row, status:200, data:new Uint8Array(4), release() {}})
         await new Promise(resolve => setImmediate(resolve))
       }
-      assert.equal(clock, 300)
-      await submit(4, 600)
-      assert.equal(submitted.length, 2)
-      assert.equal(captures.length, 1, 'Do not immediately stage another costly intermediate cut')
-      await submit(5, 800)
+      if (hold === 'local') {
+        await submit(4, 300)
+        assert.equal(captures[1].clock, 400, 'Run the ready LOD step first, then publish before a network wait')
+        await submit(5, 410)
+      } else {
+        assert.equal(clock, 300)
+        await submit(4, 600)
+        assert.equal(submitted.length, 2)
+        assert.equal(captures.length, 1, 'Do not immediately stage another costly intermediate cut')
+        await submit(5, 800)
+      }
       assert.equal(captures.length, 2, 'Expose continued progress while slow inputs remain')
-      await submit(0, 1100)
-      await submit(1, 1101)
+      await submit(0, clock + 1)
+      await submit(1, clock + 1)
       assert.equal(await nav.whenIdle(), 'settled')
       assert.equal(captures.length, 3, 'Final availability bypasses the intermediate cooldown')
       assert.equal(captures[2].rev, revision)
@@ -546,7 +554,7 @@ const deadline=setTimeout(()=>{throw Error('Navigation did not drain')},170000)
 verifyArrivalLiveness().then(verifyCapacityLiveness).then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit)
   .then(async () => {
     await verifyOutOfOrderStreamingAndCheckpoints('', true)
-    for (const hold of ['', 'success', 'failure', 'earlyFailure', 'expensive', 'changedView', 'cancelledView', 'afterDraw', 'endGesture', 'cancel'])
+    for (const hold of ['', 'success', 'failure', 'earlyFailure', 'expensive', 'local', 'changedView', 'cancelledView', 'afterDraw', 'endGesture', 'cancel'])
       await verifyOutOfOrderStreamingAndCheckpoints(hold)
     await main(false)
     await main(true)

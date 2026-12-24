@@ -6,7 +6,7 @@ const {
   vertexIndex, uvCellToLattice, latticeToUvCell, metricCorners, patternContainsCell, evenPatternUv,
   createSubtileIndexTable, subtileCell, subtileUvTransform, scanSubtileDemand, emitSubtileSlices
 } = require('../../sdk/js/terrain/subtile_index_table')
-const {quadrantLayoutSteps, nativeEvenLayout, remapPositions} = require('../../sdk/js/terrain/quadrant_mesh')
+const {quadrantLayoutSteps, nativeEvenLayout, nativeEvenLayoutSteps, remapPositions} = require('../../sdk/js/terrain/quadrant_mesh')
 const {geometryMetric, prepareImageryProjection, extractPatchCorners, subtileErrorEstimate} = require('../../sdk/js/terrain/imagery_error')
 const {createSurfaceProgram} = require('../../adapters/webgl/lightweight_surface')
 const {WebGLRenderHAL} = require('../../adapters/webgl/render_hal')
@@ -200,6 +200,11 @@ function testNativeLayoutMetricParity() {
     const uv = evenPatternUv(pattern, N)
     const quad = finish(quadrantLayoutSteps(uv, strip))
     const nat = nativeEvenLayout(uv, pattern, N)
+    const steps = nativeEvenLayoutSteps(uv, pattern, N)
+    let result, pauses = 0
+    while (!(result = steps.next()).done) ++pauses
+    assert(pauses >= 16, 'The cold 64-cell layout must yield between groups of rows')
+    assert.deepStrictEqual(result.value, nat)
     assert.strictEqual(nat.uv.length / 2, 2145, 'Native even layout must have zero seam vertex duplication')
     assert(quad.uv.length / 2 > 2145)
     assert.strictEqual(nat.splitTriangles, 0)
@@ -414,9 +419,10 @@ function testFeedbackDecoding() {
 
 async function testFeedbackTags(hal, draw) {
   const tags = [], images = {}, work = {check() {}, wait: p => p}
-  let grid, invalid = 0, capacity = 8 << 20
+  let grid, invalid = 0, capacity = 8 << 20, links = 0, deletes = 0
   const renderHAL = Object.create(hal)
   renderHAL.gl = {...hal.gl, FRAMEBUFFER_COMPLETE: 1, checkFramebufferStatus: () => 1,
+    linkProgram() { ++links }, deleteProgram() { ++deletes },
     createFramebuffer: Object, createRenderbuffer: Object, createVertexArray: Object,
     bindRenderbuffer() {}, renderbufferStorage() {}, framebufferRenderbuffer() {}, bindVertexArray() {},
     deleteFramebuffer() {}, deleteRenderbuffer() {}, deleteVertexArray() {}, deleteBuffer() {},
@@ -465,9 +471,68 @@ async function testFeedbackTags(hal, draw) {
   }
   plan.resolved = [row(71), row(6, false), row(1)]
   const cpu = 72 * 18 + 512 * 10 + 16
+  // Cross a grouped transfer, all internal block boundaries and a partial
+  // final read. Check the same counts at the smaller, original input limit.
+  const original = renderHAL.gl.getBufferSubData, block = 131072
+  sc.view = {width: 512, height: 259}
+  const size = sc.view.width * sc.view.height * 4
+  pipeline.maximumGpuBytes = size * 3
+  for (const blocks of [4, 1]) {
+    const width = block * blocks
+    capacity = cpu - 16 + width
+    let cursor = 0
+    renderHAL.gl.getBufferSubData = (_, offset, data, from, count) => {
+      assert.strictEqual(offset, cursor)
+      assert.strictEqual(data.byteLength, width)
+      assert.strictEqual(count, Math.min(width, size - cursor))
+      assert.strictEqual(pipeline.surfaceWorkBytes, capacity)
+      const px = [1, 0, 0, 60]
+      for (let j = 0; j < count; j += 4) data.set(px, j)
+      data.set([0, 2, 0, 64], count - 4)
+      cursor += count
+    }
+    const fb = await measure(false, false)
+    assert.strictEqual(cursor, size)
+    assert.strictEqual(fb.pixels[0], size / 4 - Math.ceil(size / width))
+    assert.strictEqual(fb.pixels.at(-1), Math.ceil(size / width))
+    assert.strictEqual(fb.subErrors.at(-1), 2)
+    fb.release()
+    assert.deepStrictEqual([pipeline.surfaceWorkBytes, pipeline.gpuBytes, renderHAL.validating], [0, 0, false])
+  }
+  sc.view = {width: 4, height: 1}
+  pipeline.maximumGpuBytes = 48
+  renderHAL.gl.getBufferSubData = original
   capacity = cpu - 1
   assert.strictEqual(await measure(), null)
-  capacity = cpu; invalid = 1
+  capacity = cpu
+  let previewBytes = 1
+  pipeline.hasActiveInputWorkspace = () => !!previewBytes
+  pipeline.residentBytes = 0
+  pipeline.inputBytes = () => previewBytes + pipeline.residentBytes
+  const stale = measure(false, false)
+  sc.previewVersion = 2
+  await assert.rejects(stale, e => e.name === 'AbortError')
+  sc.previewVersion = 1
+  const pending = measure(false, false)
+  assert.deepStrictEqual([pipeline.gpuBytes, pipeline.surfaceWorkBytes, renderHAL.validating], [0, 0, false])
+  previewBytes = 0
+  const recovered = await pending
+  assert.strictEqual(recovered.pixels[0], 2, 'Transient preview credit must not force an estimated target')
+  recovered.release()
+  assert.strictEqual(pipeline.surfaceMetrics.imageryFeedbackInputLimited, 1)
+  const idle = {}
+  pipeline.residentBytes = 1
+  pipeline.evictionCandidate = () => idle
+  pipeline.canEvictLruFor = needed => needed === cpu && pipeline.residentBytes > 0
+  pipeline.forget = entry => { assert.strictEqual(entry, idle); --pipeline.residentBytes }
+  capacity = cpu - 1
+  assert.strictEqual(await measure(false, false), null)
+  assert.strictEqual(pipeline.residentBytes, 1, 'A permanent limit must leave the encoded cache intact')
+  capacity = cpu
+  const reclaimed = await measure(false, false)
+  assert.strictEqual(pipeline.residentBytes, 0)
+  reclaimed.release()
+  invalid = 1
   assert.strictEqual(await measure(), null)
   assert.strictEqual(pipeline.surfaceMetrics.imageryFeedbackFailures, 1)
   assert.deepStrictEqual([pipeline.gpuBytes, pipeline.gpuFeedbackBytes, pipeline.surfaceWorkBytes, renderHAL.validating], [0, 0, 0, false])
@@ -516,6 +581,9 @@ async function testFeedbackTags(hal, draw) {
   assert.strictEqual(cached, previous)
   assert.strictEqual(renderHAL.validating, true)
   assert.deepStrictEqual([pipeline.gpuBytes, pipeline.gpuFeedbackBytes, pipeline.surfaceWorkBytes], [0, 0, 0])
+  assert.deepStrictEqual([links, deletes], [1, 0], 'All feedback grids share a linked program')
+  assert(hal.programs.has(visibleDemand.measureImagery))
+  return () => assert.equal(deletes, 1, 'Destroy the feedback program with the owning GL epoch')
 }
 
 async function testWebGL1AndWebGL2SubtileHAL() {
@@ -524,9 +592,10 @@ async function testWebGL1AndWebGL2SubtileHAL() {
   assert.strictEqual(visibleDemand.composeImagery, undefined)
 
   for (const webgl2 of [false, true]) {
+    let feedbackReleased
     let serial = 0, activeUnit = 0
     const sources = [], deletedBuffers = [], boundTextures = new Map(), draws = [], enabledAttrs = new Set()
-    const transforms = {}, unitChanges = []
+    const transforms = {}, unitChanges = [], packedRects = []
     const gl = {
       NO_ERROR: 0, ALREADY_SIGNALED: 3, CONDITION_SATISFIED: 4, TIMEOUT_EXPIRED: 5, WAIT_FAILED: 6,
       MAX_TEXTURE_SIZE: 7, ARRAY_BUFFER: 8, ELEMENT_ARRAY_BUFFER: 9,
@@ -560,7 +629,10 @@ async function testWebGL1AndWebGL2SubtileHAL() {
       uniform3f(name, x, y, z) { transforms[name] = [x, y, z].map(Math.fround) },
       uniform3fv(name, data) { transforms[name] = Array.from(data) },
       uniform4f(name, x, y, z, w) { transforms[name] = [x, y, z, w].map(Math.fround) },
-      uniform4fv(name, data) { transforms[name] = Array.from(data) },
+      uniform4fv(name, data) {
+        if (name === 'u_tile_xform') packedRects.push(data)
+        transforms[name] = Array.from(data)
+      },
       enableVertexAttribArray(i) { enabledAttrs.add(i) }, disableVertexAttribArray(i) { enabledAttrs.delete(i) }, vertexAttribPointer() {},
       drawElements(mode, count, type, offset) {
         draws.push({mode, count, type, offset, elemBuf: this.elemBuf, unit0: boundTextures.get(0), unit1: boundTextures.get(1),
@@ -652,6 +724,7 @@ async function testWebGL1AndWebGL2SubtileHAL() {
     assert.deepStrictEqual(unitChanges, [0, 1, 0])
     assert.deepStrictEqual(draws.slice(-3).map(d => d.unit0), [texA, texB, texA].map(t => hal.resources.get(t.handles[0]).native))
     assert.deepStrictEqual(draws.slice(-3).map(d => d.rect), [Array.from(a), Array.from(b), Array.from(a)])
+    assert(packedRects.at(-1) === a && packedRects.at(-2) === a, 'Forward packed transforms without copying or boxing')
     assert.deepStrictEqual(draws.at(-1).origin, Array.from(origin, Math.fround))
     assert.deepStrictEqual(Array.from(a), [.25, .25, .125, .375])
     a[2] = .5
@@ -675,7 +748,7 @@ async function testWebGL1AndWebGL2SubtileHAL() {
       assert.strictEqual(gl.queries, qBefore, 'Mixed quadrant + subtile drawBatch must never call gl.getError()')
       assert.strictEqual(draws.length - drawsBefore, 3, 'Mixed batch must emit 1 quadrant draw + 2 subtile draws')
       assert.deepStrictEqual(draws[drawsBefore + 1].rect, draw.subtiles[0].rect)
-      await testFeedbackTags(hal, quadDraw)
+      feedbackReleased = await testFeedbackTags(hal, quadDraw)
       const retireExtra = hal.retire(extra.handles)
       while (hal.stats().completions) hal.poll()
       await retireExtra
@@ -695,6 +768,7 @@ async function testWebGL1AndWebGL2SubtileHAL() {
     await retireRest
     const deletedBeforeDestroy = deletedBuffers.length
     hal.destroy()
+    feedbackReleased?.()
     assert.strictEqual(hal.stats().subtileIndexBytes, 0)
     assert.strictEqual(hal.stats().subtileIndexBuffers, 0)
     assert.strictEqual(deletedBuffers.length - deletedBeforeDestroy, 5, 'All 5 static subtile IBOs must be deleted on destroy()')

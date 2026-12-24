@@ -57,12 +57,33 @@ class ImageryStreamQueue {
       this.turning = turning
       if (this.left === undefined) this.left = Math.min(32, this.pipeline.imageryConcurrentRequests * 4)
       const dest = this.attach(next, resolve)
-      if (dest.pull) {
-        dest.ready = tile => { if (this.left > 0) { --this.left; ready(tile) } }
-        dest.stop = stop
-      }
-      else this.detach()
+      dest.ready = tile => { if (this.left > 0) { --this.left; ready(tile) } }
+      dest.stop = stop
     } catch { stop() }
+  }
+
+  // A transfer can finish before the first measured cut, after adoption,
+  // or while replacing the prediction. Notify only the current consumer.
+  complete(key, status, available = true) {
+    this.pending.delete(key)
+    const current = this.current
+    if (!current || this.work.cancelled) return
+    const tile = current.waiting.get(key)
+    if (tile) current.waiting.delete(key)
+    if (!current.signal) {
+      // Do not start another request for a preview when the bytes could
+      // not be cached. Even an obsolete GET frees a slot in the new window.
+      try {
+        if (tile && status === 200 && available) current.ready(tile)
+        current.pull?.()
+      } catch { current.stop() }
+    } else {
+      if (tile) {
+        if (status !== undefined && status !== 200) current.failed(tile, status)
+        else current.queue.push(tile)
+      }
+      current.signal()
+    }
   }
 
   // Keep the socket window independent of GPU preparation. A newer cut
@@ -96,25 +117,8 @@ class ImageryStreamQueue {
         this.handles.set(h, key)
         const finish = lease => {
           this.handles.delete(h)
-          this.pending.delete(key)
           lease?.release()
-          if (this.work.cancelled) return
-          const current = this.current, r = current?.waiting.get(key)
-          if (r) current.waiting.delete(key)
-          if (current && !current.signal) {
-            // A fresh footprint may share no tiles with the old one. The
-            // cancelled handles still release slots for the new window.
-            try {
-              if (r && lease?.status === 200) current.ready?.(r)
-              current.pull()
-            } catch { current.stop() }
-            return
-          }
-          if (r) {
-            if (lease && lease.status !== 200) current.failed(r, lease.status)
-            else current.queue.push(r)
-          }
-          current?.signal?.()
+          this.complete(key, lease?.status)
         }
         this.work.wait(h).then(finish, () => finish())
       }
@@ -153,13 +157,7 @@ class ImageryStreamQueue {
       const h = p.requestImageBatch(source, requests, (i, status) => {
         const key = tiles[i].key
         remaining.delete(key)
-        this.pending.delete(key)
-        const dest = this.current, tile = dest?.waiting.get(key)
-        if (!tile) return
-        dest.waiting.delete(key)
-        if (status === 200) dest.queue.push(tile)
-        else dest.failed(tile, status)
-        dest.signal()
+        this.complete(key, status, owner.entries.get(requests[i].key)?.state === 'ready')
       })
       if (h) {
         for (const t of tiles) {
@@ -170,20 +168,11 @@ class ImageryStreamQueue {
         this.work.wait(h).then(lease => lease.release({cache: false}), () => {
           // A proxy can stop advertising the protocol while this page is
           // open. Retry only missing records using the ordinary GET path.
-          if (this.work.cancelled) return
           this.disabled = true
-          const dest = this.current
-          for (const key of remaining) {
-            this.pending.delete(key)
-            const tile = dest?.waiting.get(key)
-            if (tile) {
-              dest.waiting.delete(key)
-              dest.queue.push(tile)
-            }
-          }
+          for (const key of remaining) this.complete(key)
         }).finally(() => {
           this.handles.delete(h)
-          this.current?.signal()
+          if (!this.work.cancelled) this.current?.signal?.()
         })
         queue.splice(0, queue.length, ...local)
         return current
