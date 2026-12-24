@@ -19,6 +19,7 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
   const drainVersion = hal.drainVersion
   let probe = null, checked, waitMs = 0, inMotion = false, obs = null, obsStart, probeFrame, period = FRAME_MS, idleDeadline, finalProbe
   const margin = () => Math.min(ACTIVE_QUIET_MS, period * .36)
+  const gestureTail = () => !quietGroup && !tasks.flightTransit && !interruptedGroup?.() ? Math.min(3, margin()) : margin()
   const active = () => !checked && !tasks.destroyed && !hal.lost && hal.epoch === epoch && hal.drainVersion === drainVersion
   const validate = () => { if (!checked) { try { checked = {result: check()} } catch (error) { checked = {error} } } return checked }
   const discard = () => { if (probe && hal.completions.has(probe)) hal.complete(probe, 'draw-probe-discarded'); probe = null; inMotion = false; probeFrame = undefined }
@@ -52,7 +53,7 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     // input, skip frames too late for both the post-draw and end margins.
     const frame = tasks.platform.displayTime?.()
     if ((tasks.workPriority || tasks.isPreviewActive?.()) &&
-        (!Number.isFinite(frame) || hal.lastDrawAt < frame || hal.lastDrawAt - frame >= period - 2 * margin())) return
+        (!Number.isFinite(frame) || hal.lastDrawAt < frame || hal.lastDrawAt - frame >= period - margin() - gestureTail())) return
     startProbe(true, !quietGroup && interruptedGroup?.() || !tasks.workPriority && !tasks.isPreviewActive?.() ? frame : undefined)
   }
   function pending() {
@@ -144,12 +145,17 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     // An unchanged draw can also retire in the interval yielded by the
     // fade. Its presentation exclusion ends 1.5 periods after submission,
     // often just beyond the normal six-ms margin on that second frame.
-    const tail = fade && version === hal.drawVersion && (hal.lastDrawAt >= start || drawAge >= 1.5 * period)
-      ? Math.min(2.5, quiet) : quiet
+    // During a drag a fresh draw can arrive every frame. A current-frame
+    // probe can use the extra slack after the full post-draw margin. Keep
+    // at least one atomic step free before the next 60 Hz input frame.
+    const current = inMotion && version === hal.drawVersion
+    const tail = fade && current && (hal.lastDrawAt >= start || drawAge >= 1.5 * period)
+      ? Math.min(2.5, quiet) : current && hal.lastDrawAt >= start ? gestureTail() : quiet
     if (Number.isFinite(obsStart) && dispAge >= period - tail) { waitMs = Math.max(2, period - dispAge + earliest); return null }
-    const afterDraw = fade ? quiet / 3 : earliest
-    if (dispAge < earliest || drawAge < afterDraw) {
-      waitMs = Math.max(earliest - dispAge, afterDraw - drawAge); return null
+    // A transfer fence on a fade frame can signal before that draw's
+    // compositor commands. Give it the same post-draw margin as input.
+    if (dispAge < earliest || drawAge < earliest) {
+      waitMs = earliest - Math.min(dispAge, drawAge); return null
     }
     // A signalled draw receipt can predate this frame's compositor work.
     // Cover that work with a new, empty fence as soon as the frame opens.

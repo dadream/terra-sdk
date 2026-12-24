@@ -70,6 +70,15 @@ void main(){
   ${w2 ? 'pixel' : 'gl_FragColor'}=color;
   ${options.logDepth ? `${w2 ? 'gl_FragDepth' : 'gl_FragDepthEXT'}=clamp(log2(1.0+v_eye_depth)*u_log_depth,0.0,1.0);` : ''}
 }`
+  const names = ['projection', 'origin', 'mix', 'log_depth', 'sun', 'fog', 'light',
+    ...(hc ? ['world', 'radius', 'mode'] : []),
+    ...(sub ? ['tile_xform', 'old_xform', 'texture0', 'old0'] : ['rect[0]', 'old_rect[0]', 'texture0', 'texture1', 'texture2', 'texture3', 'old0', 'old1', 'old2', 'old3'])]
+  return linkProgram(gl, vs, fs, names, {webgl2:w2, subtile:sub, locations:options.locations})
+}
+
+// The feedback pass declares its own attribute locations in GLSL. Both
+// passes retain their linked program and uniforms for a single GL epoch.
+function linkProgram(gl, vs, fs, names, surface) {
   let program = null
   const shaders = []
   try {
@@ -79,7 +88,7 @@ void main(){
     }
     program = gl.createProgram(); if (!program) throw Error('Program allocation failed')
     for (const sh of shaders) gl.attachShader(program, sh)
-    if (options.locations) for (const [nm, idx] of Object.entries(options.locations)) if (!sub || nm !== 'cell') gl.bindAttribLocation(program, idx, 'a_' + nm)
+    if (surface?.locations) for (const [nm, idx] of Object.entries(surface.locations)) if (!surface.subtile || nm !== 'cell') gl.bindAttribLocation(program, idx, 'a_' + nm)
     gl.linkProgram(program)
     // Link queues both stages before the first synchronous status query.
     // A failed compile also fails the link. Preserve its specific diagnostic.
@@ -87,16 +96,14 @@ void main(){
       for (const sh of shaders) if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(sh))
       throw Error(gl.getProgramInfoLog(program))
     }
-    const uNames = ['projection', 'origin', 'mix', 'log_depth', 'sun', 'fog', 'light',
-      ...(hc ? ['world', 'radius', 'mode'] : []),
-      ...(sub ? ['tile_xform', 'old_xform', 'texture0', 'old0'] : ['rect[0]', 'old_rect[0]', 'texture0', 'texture1', 'texture2', 'texture3', 'old0', 'old1', 'old2', 'old3'])]
-    const uniforms = {}; for (const nm of uNames) uniforms[nm] = gl.getUniformLocation(program, 'u_' + nm)
-    return {program, webgl2: w2, subtile: sub, uniforms,
+    const uniforms = {}; for (const nm of names) uniforms[nm] = gl.getUniformLocation(program, surface ? 'u_' + nm : nm)
+    const linked = {program, uniforms, destroy() { if (program) gl.deleteProgram(program); program = null }}
+    if (!surface) return linked
+    return {...linked, webgl2: surface.webgl2, subtile: surface.subtile,
       attributes: {position: gl.getAttribLocation(program, 'a_position'), uv: gl.getAttribLocation(program, 'a_uv'),
-        cell: sub ? -1 : gl.getAttribLocation(program, 'a_cell'), normal: gl.getAttribLocation(program, 'a_normal')},
-      destroy() { if (program) gl.deleteProgram(program); program = null }}
+        cell: surface.subtile ? -1 : gl.getAttribLocation(program, 'a_cell'), normal: gl.getAttribLocation(program, 'a_normal')}}
   } catch (e) { if (program) gl.deleteProgram(program); throw e }
   finally { for (const sh of shaders) gl.deleteShader(sh) }
 }
 
-module.exports = {ancestorRect, childBindings, createSurfaceProgram}
+module.exports = {ancestorRect, childBindings, createSurfaceProgram, linkProgram}

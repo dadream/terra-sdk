@@ -13,7 +13,10 @@ const sameR = (v, o, r) => v[o] === r[0] && v[o + 1] === r[1] && v[o + 2] === r[
 const updR = (v, o, r) => sameR(v, o, r) ? false : (v.set(r, o), true)
 const tileRect = (g, u, r, prev) => {
   if (prev && sameR(prev, 0, r)) return prev
-  g.uniform4f(u, r[0], r[1], r[2], r[3]); return r
+  // Subtile transforms are already packed Float32Array values.
+  if (r instanceof Float32Array) g.uniform4fv(u, r)
+  else g.uniform4f(u, r[0], r[1], r[2], r[3])
+  return r
 }
 
 class WebGLRenderHAL {
@@ -181,7 +184,9 @@ class WebGLRenderHAL {
     g.batches.push(b); g.count += n; g.error = g.error || err; g.drawVersion = this.drawVersion
     if (buffers) g.hasBuffers = true
     const tr = b.transferred = g.transferred || this.fence([])
-    if (g.error || g.count === g.policy.maximumEntries) this.flushUploadGroup()
+    // A terrain cut publishes its buffers together. Allow a second batch
+    // of textures to overlap the first transfer before closing the group.
+    if (g.error || g.count === g.policy.maximumEntries || !g.hasBuffers && g.count >= 2 * this.maximumBatch) this.flushUploadGroup()
     return {ready, transferred: tr, transferStarted: ts, completion: ready.then(r => r.completion)}
   }
   sealUploadGroup(g) {

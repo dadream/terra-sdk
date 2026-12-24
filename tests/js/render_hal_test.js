@@ -62,7 +62,7 @@ const pixels = () => ({kind: 'texture', width: 1, height: 1, bytes: 4, pixels: n
 
 async function boundedTextureGroup() {
   let time = 0, alarm, delay
-  const p = platform('sync',{nowMs:() => time}), {hal,gl} = p
+  const p = platform('sync',{nowMs:() => time, maximumBatch:2}), {hal,gl} = p
   const policy = {interactive:false, maximumEntries:64, delayMs:250, textureDelayMs:48}
   hal.uploadGrouping = {select:() => policy, schedule(callback, ms) {alarm = callback; delay = ms}, cancel() {}}
   hal.validateAfterFence = async check => check()
@@ -88,6 +88,29 @@ async function boundedTextureGroup() {
     const retirement = hal.retire(receipt.handles)
     p.signal(); hal.poll()
     await retirement
+  }
+  // A burst can span many one-texture calls in the same timer window.
+  // Geometry still needs the whole cut and uses the larger policy limit.
+  for (const entry of [pixels, buffer]) {
+    const before = gl.queries
+    const first = hal.uploadBatch([entry(), entry()], true)
+    assert.equal(hal.collectingUploads, true)
+    const second = hal.uploadBatch([entry(), entry()], true)
+    assert.equal(hal.collectingUploads, entry === buffer)
+    if (entry === buffer) hal.flushUploadGroup()
+    assert.equal(hal.canUpload(), false)
+    p.signal()
+    hal.poll()
+    await flush()
+    assert.equal(gl.queries, before, 'A batch still needs the last transfer receipt')
+    hal.poll()
+    const receipts = await Promise.all([first.ready, second.ready])
+    assert(receipts.every(r => r.accepted))
+    assert.equal(gl.queries, before + 1)
+    for (const r of receipts) {
+      const retired = hal.retire(r.handles)
+      p.signal(); hal.poll(); await retired
+    }
   }
   hal.destroy()
 }
@@ -439,6 +462,8 @@ async function uploadValidationFrameWindow({suspended = false, lateFrame = false
     if (redraw) assert(probes[1] > hal.lastDrawAt && probes[1] < checks[0], 'Only a fresh probe can cover a replacement draw')
     if (freshDraw) assert.equal(probes[0], 102.5, 'The draw issues its receipt without another timer')
     else assert(probes[0] >= 103 && probes[0] < 106, 'The draw receipt must start before the validation window')
+    if (freshDraw && fading) assert(checks[0] >= hal.lastDrawAt + 6,
+      'An early texture receipt must not collide with presentation of a new fade frame')
     if (freshDraw && !fading) assert(checks[0] >= hal.lastDrawAt + 6 && checks[0] < 100 + framePeriod - 6,
       'An active draw still needs the post-draw and end-of-frame margins')
     if (readyAt) {
@@ -644,6 +669,9 @@ async function main() {
   await uploadValidationFrameWindow({early:true, freshDraw:true, interruptedInteractive:true, redraw:true})
   await uploadValidationFrameWindow({early:true, freshDraw:true, interruptedInteractive:true, loseContext:true})
   await uploadValidationFrameWindow({early:true, freshDraw:true, textureOnly:true})
+  // The next drag frame would supersede a receipt that becomes ready
+  // eleven milliseconds into the current display interval.
+  await uploadValidationFrameWindow({early:true, readyAt:111})
   await uploadValidationFrameWindow({suspended:true, freshDraw:true})
   await uploadValidationFrameWindow({suspended: true})
   await uploadValidationFrameWindow({interrupted: true})

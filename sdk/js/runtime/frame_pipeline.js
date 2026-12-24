@@ -355,10 +355,10 @@ class FramePipeline {
     if (decode && this.physicalDecodes < this.maximumConcurrentDecodes && this.imageDecoder.canDecode())
       return {kind: 'decode', entry: decode}
     const image = this.imageQueue.peek(), raw = this.queue.peek(), encoded = this.imageryInputs.peek()
+    const core = this.coreCandidate(), cpu = this.cpuCandidate()
+    if (!core && !cpu && !image && !raw && !encoded) return null
     const candidates = []
-    const core = this.coreCandidate()
     if (core) candidates.push(core)
-    const cpu = this.cpuCandidate()
     if (cpu) candidates.push(cpu)
     if (image) {
       const input = image.owner.entries.get(image.key), needsRequest = !input || input.state === 'queued'
@@ -372,7 +372,8 @@ class FramePipeline {
       candidates.push({kind: 'input', entry: raw, bytes: raw.workspaceBytes})
     if (encoded && this.canStartInput(encoded.owner, true, encoded.priority))
       candidates.push({kind: 'input', entry: encoded, bytes: encoded.workspaceBytes})
-    candidates.sort((a, b) => b.entry.priority - a.entry.priority || a.entry.serial - b.entry.serial)
+    if (candidates.length > 1)
+      candidates.sort((a, b) => b.entry.priority - a.entry.priority || a.entry.serial - b.entry.serial)
     for (const candidate of candidates)
       if (this.inputBytes() + candidate.bytes <= this.inputCapacity() && !candidate.needsEntry) return candidate
     if (!candidates.length) return null
