@@ -2,8 +2,10 @@
 
 const assert = require('assert')
 const {WebGLRenderHAL} = require('../../adapters/webgl/render_hal')
+const {createSurfaceProgram} = require('../../adapters/webgl/lightweight_surface')
 const {SurfaceVertexArrays, locations} = require('../../adapters/webgl/surface_vertex_arrays')
 const {validateAfterDraw} = require('../../adapters/browser/fenced_validation')
+const {measureImagery} = require('../../adapters/webgl/visible_imagery_demand')
 
 function observe(promise) {
   const result = {settled: false}
@@ -57,6 +59,68 @@ function platform(mode = 'sync', options = {}) {
 }
 const buffer = () => ({kind: 'buffer', target: 'vertex', bytes: 12, data: new Float32Array([1, 2, 3])})
 const pixels = () => ({kind: 'texture', width: 1, height: 1, bytes: 4, pixels: new Uint8Array([1, 2, 3, 255])})
+
+async function boundedTextureGroup() {
+  let time = 0, alarm, delay
+  const p = platform('sync',{nowMs:() => time}), {hal,gl} = p
+  const policy = {interactive:false, maximumEntries:64, delayMs:250, textureDelayMs:48}
+  hal.uploadGrouping = {select:() => policy, schedule(callback, ms) {alarm = callback; delay = ms}, cancel() {}}
+  hal.validateAfterFence = async check => check()
+  for (const [entry,deadline,flushEarly] of [[pixels,48],[buffer,250],[pixels,48,true],[buffer,250,true]]) {
+    const batch = hal.uploadBatch([entry()], true)
+    const count = gl.queries
+    assert.equal(delay, deadline)
+    if (flushEarly) {
+      hal.flushUploadGroup(true)
+      assert.equal(hal.canUpload(), entry === pixels, 'A late image cannot extend a flushed terrain presentation')
+      if (entry === buffer) assert.throws(() => hal.uploadBatch([pixels()], true), /validating/)
+    } else {
+      time += 48
+      assert.equal(hal.canUpload(), entry === buffer)
+      alarm()
+    }
+    await flush()
+    assert.equal(gl.queries,count, 'No GL validation before a physical receipt')
+    p.signal(); hal.poll()
+    const receipt = await batch.ready
+    assert(receipt.accepted && hal.canUpload())
+    assert.equal(gl.queries,count+1, 'Validate every group exactly once')
+    const retirement = hal.retire(receipt.handles)
+    p.signal(); hal.poll()
+    await retirement
+  }
+  hal.destroy()
+}
+
+async function feedbackAfterUpload() {
+  for (const entry of [buffer, pixels]) {
+    const p = platform(), {hal, gl} = p
+    const policy = {interactive:false, maximumEntries:64, delayMs:250}
+    hal.uploadGrouping = {select:() => policy, schedule() {}, cancel() {}}
+    hal.validateAfterFence = async check => check()
+    const batch = hal.uploadBatch([entry()], true), group = hal.uploadGroup
+    const images = {}, spec = {revision:1, viewVersion:1, images}
+    const cut = {spec, resolved:[{slot:0, visible:true, subtiles:[]}]}
+    let wakes = 0
+    const pipeline = {renderHAL:hal, displayedCut:cut, gpuBytes:0, maximumGpuBytes:1e6,
+      inputBytes:() => 0, inputCapacity:() => 1e6, wake() { ++wakes }}
+    const scene = {images, pipeline, navigation:{version:1}, previewVersion:1, view:{width:64,height:64}}
+    const feedback = measureImagery(scene, {revision:1}, {check() {}}, 1)
+    assert(group.closed && group.sealed)
+    assert.equal(!!group.interrupted, entry === buffer)
+    assert.equal(gl.queries, 0, 'The GL error query still needs its receipt')
+    p.signal(); hal.poll()
+    const receipt = await batch.ready
+    assert(receipt.accepted && !hal.validating && !hal.canUpload(), 'Reserve the next gap for depth feedback')
+    ++scene.previewVersion
+    await assert.rejects(feedback, e => e.name === 'AbortError')
+    assert(hal.canUpload() && wakes === 1, 'A cancelled measurement must unblock queued uploads')
+    const retirement = hal.retire(receipt.handles)
+    p.signal(); hal.poll()
+    await retirement
+    hal.destroy()
+  }
+}
 
 async function acceptedAndRetired() {
   const p = platform(), {hal, gl} = p
@@ -146,8 +210,8 @@ async function completionModes() {
   const end = fair.hal.retire(first.handles.concat(second.handles)); fair.hal.finishPending('destroy'); await end; fair.hal.destroy()
 }
 
-async function coldTextureValidation(suspended) {
-  let now = 0
+async function coldTextureValidation(suspended, period = 16, useClock = false, firstFenceMs = 0) {
+  let now = 0, probes = 0, issuedAt
   const scheduled = new Set(), checks = []
   const schedule = (callback, delay) => {
     const item = {callback, at:now + delay}
@@ -157,14 +221,18 @@ async function coldTextureValidation(suspended) {
   const tasks = {
     nowMs:() => now,
     platform:{setTimer:schedule, clearTimer:h => scheduled.delete(h),
-      scheduleFrame:cb => schedule(cb, suspended ? 200 : 16), cancelFrame:h => scheduled.delete(h)},
+      displayTime:useClock ? () => now - now % period : undefined,
+      scheduleFrame:cb => schedule(() => cb(now), suspended ? 200 : period), cancelFrame:h => scheduled.delete(h)},
     runBackground:iter => ({promise:Promise.resolve(iter.next().value)})
   }
   const hal = {epoch:1, drawVersion:0, completions:new Set(), canRetire:() => true,
-    startFence() { const sync = {mode:'sync', at:now}; this.completions.add(sync); return sync },
-    poll() { this.completions.clear() }}
+    startFence() { const sync = {mode:'sync', at:now}; ++probes; issuedAt = now; this.completions.add(sync); return sync },
+    poll() {
+      if (probes === 1 && now < issuedAt + firstFenceMs) return
+      this.completions.clear()
+    }}
   const result = observe(validateAfterDraw(tasks, hal, () => checks.push(now), 0, 1))
-  for (let i = 0; i < 10 && !result.settled; ++i) {
+  for (let i = 0; i < 32 && !result.settled; ++i) {
     const next = [...scheduled].sort((a,b) => a.at - b.at)[0]
     assert(next)
     scheduled.delete(next)
@@ -173,9 +241,36 @@ async function coldTextureValidation(suspended) {
     await flush()
   }
   assert.equal(result.value, 1)
-  assert(checks[0] >= (suspended ? 34 : 22) && checks[0] <= 40)
+  assert.equal(probes, firstFenceMs >= period ? 2 : 1)
+  assert(checks[0] >= (suspended ? 34 : 2 * period) && checks[0] <= 40 + firstFenceMs)
+  if (useClock) {
+    const phase = checks[0] % period / period
+    assert.equal(Math.floor(checks[0] / period), Math.floor(issuedAt / period), 'Stale compositor receipt')
+    assert(phase >= .36 && phase < (firstFenceMs ? 1 - 2.5 / period : .64), 'A cold error query must not block either end of a display frame')
+  }
   assert.equal(scheduled.size, 0)
   assert.equal(hal.completions.size, 0)
+}
+
+function shaderStatusAndCleanup() {
+  for (const failure of [null, 'vertex', 'fragment', 'link']) {
+    const calls = [], deleted = []
+    const gl = {
+      VERTEX_SHADER: 'vertex', FRAGMENT_SHADER: 'fragment', getShaderPrecisionFormat: () => ({precision: 23}),
+      getParameter: () => 8, createShader: kind => kind, shaderSource() {}, compileShader: kind => calls.push(kind),
+      createProgram: () => 'program', attachShader() {}, linkProgram: () => calls.push('link'),
+      getProgramParameter() { calls.push('status'); return !failure },
+      getShaderParameter(kind) { calls.push('diagnostic'); return kind !== failure },
+      getShaderInfoLog: kind => kind + ' failure', getProgramInfoLog: () => 'link failure',
+      deleteShader: kind => deleted.push(kind), deleteProgram: p => deleted.push(p),
+      getUniformLocation() {}, getAttribLocation() {}
+    }
+    if (failure) assert.throws(() => createSurfaceProgram(gl), {message:failure + ' failure'})
+    else createSurfaceProgram(gl).destroy()
+    assert.deepStrictEqual(calls.slice(0, 4), ['vertex', 'fragment', 'link', 'status'])
+    assert.strictEqual(calls.includes('diagnostic'), Boolean(failure))
+    assert.deepStrictEqual(deleted.sort(), ['fragment', 'program', 'vertex'])
+  }
 }
 
 async function quietUploadChecksOnlyLastDraw(extraDraws = 8) {
@@ -229,16 +324,51 @@ async function quietUploadChecksOnlyLastDraw(extraDraws = 8) {
   assert.equal(hal.onValidationDraw,null)
 }
 
-async function uploadValidationFrameWindow({suspended = false, lateFrame = false,
-  interrupted = false, interruptedInteractive = false, textureOnly = false} = {}) {
+async function interruptedGeometryNearVsync() {
+  let now = 0
+  const events = [], queries = []
+  const tasks = {
+    nowMs:() => now,
+    platform:{displayTime:() => now - now % 16,
+      setTimer(callback, delay) { events.push({at:now + delay, callback}) }},
+    runBackground:it => ({promise:Promise.resolve(it.next().value)})
+  }
+  const hal = {
+    epoch:1, drawVersion:1, lastDrawAt:0, completions:new Set(), canRetire:() => true,
+    startFence() {
+      const probe = {mode:'sync'}
+      this.completions.add(probe)
+      return probe
+    },
+    poll() { if (now >= 48) this.completions.clear() },
+    complete(probe) { this.completions.delete(probe) }
+  }
+  const done = observe(validateAfterDraw(tasks, hal, () => queries.push(now), 1, 1, () => true, true))
+  await flush()
+  for (let i = 0; i < 48 && !done.settled; ++i) {
+    const next = events.shift()
+    assert(next)
+    now = next.at < 48 ? next.at : Math.max(48.5, next.at)
+    if (now >= 48) hal.lastDrawAt = 33
+    next.callback()
+    await flush()
+  }
+  assert.equal(done.value, 1)
+  assert(queries[0] >= 57 && queries[0] < 65, 'Do not validate an interrupted group during presentation')
+  assert.equal(hal.completions.size, 0)
+}
+
+async function uploadValidationFrameWindow({suspended = false, lateFrame = false, early = false,
+  interrupted = false, interruptedInteractive = false, textureOnly = false, blending = false, fading = false,
+  freshDraw = false, redraw = false, loseContext = false, readyAt = 0} = {}) {
   const framePeriod = 1000 / 60
-  let now = 98.8, frameCount = 0
+  let now = early ? 101 : 98.8, frameCount = early ? 1 : 0
   const events = [], probes = [], checks = []
   const tasks = {
     nowMs: () => now,
-    workPriority: 'background',
+    workPriority: fading ? undefined : 'background',
     platform: {
-      displayTime: () => 84,
+      displayTime: () => early ? 100 : 84,
       scheduleFrame(callback) {
         const index = frameCount++, time = 100 + index * framePeriod
         const at = suspended ? Infinity : time + (lateFrame && index === 1 ? 2.6 : 0)
@@ -253,7 +383,7 @@ async function uploadValidationFrameWindow({suspended = false, lateFrame = false
     runBackground(iterator) { return {promise: Promise.resolve(iterator.next().value)} }
   }
   const hal = {
-    epoch: 1, drawVersion: 7, lastDrawAt: lateFrame ? 95 : 84.8, blendEnd: 0, completions: new Set(),
+    epoch: 1, drawVersion: 7, lastDrawAt: early ? 100 : lateFrame ? 95 : 84.8, blending, completions: new Set(),
     canRetire: () => true,
     startFence() {
       const probe = {mode: 'sync'}
@@ -261,11 +391,24 @@ async function uploadValidationFrameWindow({suspended = false, lateFrame = false
       probes.push(now)
       return probe
     },
-    poll() { if (!lateFrame || now >= 117) this.completions.clear() },
+    poll() { if (now >= readyAt && (!lateFrame || now >= 117)) this.completions.clear() },
     complete(probe) { this.completions.delete(probe) }
   }
-  const done = observe(validateAfterDraw(tasks, hal, () => checks.push(now), 7, 1,
-    textureOnly ? undefined : () => interrupted || interruptedInteractive, textureOnly || interrupted))
+  const done = observe(validateAfterDraw(tasks, hal, () => {
+    if (hal.epoch !== 1) throw Error('stale epoch')
+    return checks.push(now)
+  }, 7, 1,
+    textureOnly ? undefined : () => interrupted || interruptedInteractive, textureOnly || interrupted || blending))
+  function draw() {
+    hal.lastDrawAt = now
+    ++hal.drawVersion
+    hal.onValidationDraw()
+    assert.equal(checks.length, 0, 'Do not validate inside the draw callback')
+    assert.equal(probes.length, suspended ? 0 : 1, 'Never duplicate a pending probe or start one on a suspended clock')
+  }
+  if (freshDraw) events.push({at:102.5, callback:draw})
+  if (redraw) events.push({at:102.6, callback:draw})
+  if (loseContext) events.push({at:102.7, callback() { ++hal.epoch; hal.completions.clear() }})
   for (let turn = 0; turn < 24 && !done.settled; ++turn) {
     events.sort((a, b) => a.at - b.at)
     const event = events.shift()
@@ -274,19 +417,36 @@ async function uploadValidationFrameWindow({suspended = false, lateFrame = false
     event.callback()
     await flush()
   }
-  assert.strictEqual(done.value, 1)
-  if (suspended) {
+  if (!loseContext) assert.strictEqual(done.value, 1)
+  if (loseContext) {
+    assert.match(done.error.message, /stale epoch/)
+    assert.deepStrictEqual(checks, [])
+    assert.deepStrictEqual(probes, [102.5])
+  } else if (suspended) {
     assert(checks[0] >= hal.lastDrawAt + 34)
-    assert.strictEqual(probes.length, 0)
-  } else if (interruptedInteractive) {
+    assert.strictEqual(probes.length, fading || freshDraw ? 1 : 0)
+    if (probes.length) assert(probes[0] >= hal.lastDrawAt + 34 && probes[0] < checks[0])
+  } else if (interruptedInteractive && lateFrame) {
     assert.strictEqual(probes.length, 2)
     assert(probes[0] >= 106 && probes[0] < 100 + framePeriod)
     assert(probes[1] >= 106 + framePeriod)
     assert(checks[0] >= probes[1] && checks[0] < hal.lastDrawAt + 34)
   } else {
-    assert.strictEqual(probes.length, 1)
-    assert(probes[0] >= 103 && probes[0] < 106, 'The draw receipt must start before the validation window')
+    const nextFrame = fading && (lateFrame || readyAt >= 100 + framePeriod)
+    assert.strictEqual(probes.length, redraw || nextFrame ? 2 : 1)
+    if (nextFrame) assert(probes[1] >= 106 + framePeriod && checks[0] > probes[1],
+      'A receipt from the last display frame cannot cover this compositor pass')
+    if (redraw) assert(probes[1] > hal.lastDrawAt && probes[1] < checks[0], 'Only a fresh probe can cover a replacement draw')
+    if (freshDraw) assert.equal(probes[0], 102.5, 'The draw issues its receipt without another timer')
+    else assert(probes[0] >= 103 && probes[0] < 106, 'The draw receipt must start before the validation window')
+    if (freshDraw && !fading) assert(checks[0] >= hal.lastDrawAt + 6 && checks[0] < 100 + framePeriod - 6,
+      'An active draw still needs the post-draw and end-of-frame margins')
+    if (readyAt) {
+      const end = 100 + Math.ceil((readyAt - 100) / framePeriod) * framePeriod
+      assert(checks[0] >= readyAt && checks[0] <= end - 2.5, 'Use a signalled receipt within the remaining frame credit')
+    }
     const opening = 106 + (lateFrame ? framePeriod : 0)
+    if (early && readyAt <= 100 + framePeriod) assert(checks[0] < 100 + framePeriod, 'Receipt waited a full extra frame')
     assert(checks[0] >= opening && checks[0] < hal.lastDrawAt + 34,
       'Validation must complete within a current frame after the draw receipt')
   }
@@ -400,7 +560,7 @@ async function dynamicBindingValidationInDrawBatch() {
       createProgram: () => ({}), attachShader() {}, linkProgram() {}, getProgramParameter: () => true, deleteProgram() {},
       getUniformLocation: (_, name) => name, getAttribLocation: () => 0,
       bindFramebuffer() {}, disable() {}, enable() {}, depthFunc() {}, depthMask() {}, clearColor() {}, clear() {},
-      useProgram() {}, uniformMatrix4fv() {}, uniform1f() {}, uniform1i() {}, uniform3f() {}, uniform3fv() {}, uniform4fv() {},
+      useProgram() {}, uniformMatrix4fv() {}, uniform1f() {}, uniform1i() {}, uniform3f() {}, uniform3fv() {}, uniform4f() {}, uniform4fv() {},
       enableVertexAttribArray() {}, vertexAttribPointer() {}, drawElements() {},
       activeTexture(unit) { activeUnit = unit - 100 },
       bindTexture(_, tex) { bound.set(activeUnit, tex) }
@@ -460,18 +620,44 @@ async function dynamicBindingValidationInDrawBatch() {
 }
 
 async function main() {
+  shaderStatusAndCleanup()
+  await boundedTextureGroup()
+  await feedbackAfterUpload()
   rebindIdleVertexArray()
   await acceptedAndRetired(); await failedBatch(); await contextFence(); await completionModes()
   await dynamicBindingValidationInDrawBatch()
   await coldTextureValidation(false)
   await coldTextureValidation(true)
+  await coldTextureValidation(false, 16, true)
+  await coldTextureValidation(false, 8, true)
+  await coldTextureValidation(false, 8, true, 8)
+  await coldTextureValidation(false, 16, true, 5)
+  await coldTextureValidation(false, 16, true, 32)
   await quietUploadChecksOnlyLastDraw()
   await quietUploadChecksOnlyLastDraw(0)
+  await interruptedGeometryNearVsync()
   await uploadValidationFrameWindow()
+  await uploadValidationFrameWindow({early:true})
+  await uploadValidationFrameWindow({early:true, freshDraw:true})
+  await uploadValidationFrameWindow({early:true, freshDraw:true, interrupted:true})
+  await uploadValidationFrameWindow({early:true, freshDraw:true, interruptedInteractive:true})
+  await uploadValidationFrameWindow({early:true, freshDraw:true, interruptedInteractive:true, redraw:true})
+  await uploadValidationFrameWindow({early:true, freshDraw:true, interruptedInteractive:true, loseContext:true})
+  await uploadValidationFrameWindow({early:true, freshDraw:true, textureOnly:true})
+  await uploadValidationFrameWindow({suspended:true, freshDraw:true})
   await uploadValidationFrameWindow({suspended: true})
   await uploadValidationFrameWindow({interrupted: true})
   // A new gesture can arrive during an idle texture batch's transfer.
   await uploadValidationFrameWindow({textureOnly: true})
+  await uploadValidationFrameWindow({textureOnly: true, fading: true, early: true})
+  await uploadValidationFrameWindow({textureOnly: true, fading: true, early: true, freshDraw: true})
+  await uploadValidationFrameWindow({textureOnly: true, fading: true, early: true, freshDraw: true, readyAt:111})
+  await uploadValidationFrameWindow({blending: true, fading: true, early: true, freshDraw: true, readyAt:111})
+  await uploadValidationFrameWindow({textureOnly: true, fading: true, early: true, freshDraw: true, readyAt:128})
+  await uploadValidationFrameWindow({textureOnly: true, fading: true, early: true, freshDraw: true, readyAt:120})
+  await uploadValidationFrameWindow({blending: true, fading: true, early: true, freshDraw: true, readyAt:128})
+  await uploadValidationFrameWindow({textureOnly: true, fading: true, lateFrame: true})
+  await uploadValidationFrameWindow({textureOnly: true, fading: true, suspended: true})
   await uploadValidationFrameWindow({textureOnly: true, lateFrame: true})
   await uploadValidationFrameWindow({textureOnly: true, suspended: true})
   await uploadValidationFrameWindow({lateFrame: true})

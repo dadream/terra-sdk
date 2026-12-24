@@ -3,9 +3,10 @@
 const assert = require('node:assert/strict')
 const {ImageryResidencyPool} = require('../../sdk/js/imagery/imagery_residency_pool')
 const {TileBindingResolver} = require('../../sdk/js/imagery/tile_binding_resolver')
-const {computeSettledTarget, planProgressiveWaves, auditCoherence} = require('../../sdk/js/imagery/imagery_planner')
+const {computeSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, withForegroundParents, gestureRequests, auditCoherence} = require('../../sdk/js/imagery/imagery_planner')
 const {rgbaBytes} = require('../../sdk/js/imagery/texture_bytes')
 const {TerrainScene} = require('../../sdk/js/terrain/terrain_scene')
+const {TerrainWork} = require('../../sdk/js/terrain/terrain_navigation')
 
 const tileBytes = rgbaBytes(256, 256, false)
 const source = {id: 'test-source'}
@@ -45,6 +46,111 @@ function verifyReprojectedDelta() {
   } finally { resolver.destroy(); pool.destroy() }
 }
 verifyReprojectedDelta()
+
+// Same settled target, different visible footprint and resident ancestors.
+// Plot order, projection and ingress transport must not decide who wins.
+{
+  const pool = new ImageryResidencyPool({sourceToken: source, maximumTextureBytes: 32 * tileBytes})
+  const put = (level, column) => pool.admitTile({level, column, row: 0, handle: {}})
+  put(0, 0)
+  put(7, 0)
+  put(6, 1)
+  const leaf = (column, pixels, centerWeight = .5) =>
+    ({cell: {level: 8, column, row: 0}, rootError: 256, pixels, centerWeight})
+  const demands = [leaf(0, 100), leaf(4, 75), leaf(16, 1), leaf(32, 1), leaf(48, 1), leaf(64, 1)]
+  const plan = rows => planProgressiveWaves(computeSettledTarget(rows), pool)
+  const first = plan(demands)
+  assert.equal(first.wave1[0].column, 4, 'Two levels of gain beat one with slightly more pixels')
+  assert.equal(first.wave1[0].centerWeight, .5)
+  assert.deepEqual(first.requests.slice(0, 5).map(t => t.wave), [0, 1, 1, 1, 0])
+  assert(first.requests.every((r, i) => !i || first.requests[i - 1].priority > r.priority))
+  assert.deepEqual(plan(demands.slice().reverse()).requests, first.requests)
+  put(7, 2)
+  assert.equal(plan(demands).wave1[0].column, 0, 'Re-evaluate gain after a parent arrives')
+  assert.equal(plan([leaf(0, 100, .2), leaf(4, 75)]).wave1[0].column, 4)
+  const shared = computeSettledTarget([leaf(4, 20), leaf(4, 30)])
+  assert.equal(shared.targetTiles[0].pixels, 50)
+  const measured = computeSettledTarget([leaf(44, 800), leaf(45, 550),
+    {cell:{level:4, row:0, column:8}, rootError:16, pixels:3}], {measured:true})
+  assert.equal(measured.coherence.maximumLevel, 8)
+  const bridge = planProgressiveWaves(measured, pool)
+  assert.equal(bridge.wave0[0].key, '7/0/22', 'Sharpen both foreground leaves with one parent')
+  assert.equal(bridge.wave0.filter(t => t.level === 7).length, 1)
+  assert(bridge.wave0.some(t => t.level === 2), 'Keep a broad horizon bridge')
+  assert.deepEqual(new Set(bridge.wave1.map(t => t.key)), measured.targetKeys)
+  const shoulder = computeSettledTarget([leaf(44, 800), leaf(45, 550),
+    ...[30,31,34].map(column => ({cell:{level:7,row:0,column},rootError:128,pixels:300})),
+    {cell:{level:4, row:0, column:8}, rootError:16, pixels:3}], {measured:true})
+  const edges = planProgressiveWaves(shoulder, pool)
+  assert(edges.wave0.some(t => t.key === '6/0/15'), 'Both visible edge cells can use their immediate parent')
+  assert(!edges.desiredKeys.has('6/0/17'), 'A single visible child should finish in one GET')
+  assert.equal(edges.wave1[0].key, '7/0/34', 'An isolated leaf owns the complete measured improvement')
+  assert.deepEqual(new Set(edges.wave1.map(t => t.key)), shoulder.targetKeys)
+  assert.equal(planProgressiveWaves(measured, pool, {gapOffsetLevels:2}).wave0[0].level, 6)
+  put(4, 1)
+  const deficit = computeSettledTarget([leaf(16, 160), leaf(96, 30)], {measured:true})
+  assert.equal(planProgressiveWaves(deficit, pool).wave0[0].column, 24,
+    'The bridge from L0 to L6 removes more visible error than the larger L4 region')
+  assert.equal(planProgressiveWaves(deficit, pool, {gapThresholdLevels:99}).wave1[0].column, 96,
+    'When there is no bridge the final request owns the entire measured gain')
+  const high = planProgressiveWaves(computeSettledTarget([48,64,80,96].map(x => leaf(x, 8)), {measured:true}), pool)
+  assert.deepEqual(high.requests.map(t => t.wave), [0,1,0,1,0,1,0,1],
+    'Large measured deficits can use half the starts while the detail stream keeps moving')
+  const camera = {range:8000, longitude:102, latitude:26, tilt:0, yaw:0, height:768, width:1024, verticalFov:.6}
+  const from = {uniformViews:[{camera}]}, tilt = {...camera, tilt:-.4}
+  assert.deepEqual(gestureRequests(high, from, tilt, null, 8), high.wave0.slice(0, 2))
+  assert.deepEqual(gestureRequests(high, from, tilt, null, 1), high.wave0.slice(0, 1))
+  for (const change of [{yaw:.3},{longitude:101},{range:7000},{height:760},{tilt:0}])
+    assert.deepEqual(gestureRequests(high, from, {...tilt,...change}, null, 8), high.requests.slice(0, 2))
+  const band = [44, 45, 46].map(column => leaf(column, 1).cell)
+  const predicted = withForegroundParents(band, pool, new Set(['7/0/23']))
+  assert.equal(predicted[0].key, '7/0/22')
+  assert.deepEqual(predicted.slice(1), band)
+  assert.deepEqual(withForegroundParents(band, pool, new Set()), predicted, 'Skip a bridge for an isolated child')
+  const wide = Array.from({length:24}, (_, i) => leaf(44 + i, 1).cell)
+  const spread = withForegroundParents(wide, pool, new Set())
+  assert.deepEqual(spread.slice(0, 4).map(t => t.level), [7, 7, 7, 8])
+  assert.deepEqual(spread.slice(4, 12).map(t => t.level), [7, 7, 7, 7, 7, 7, 7, 8])
+  assert.deepEqual(spread.filter(t => t.level === 8), wide, 'Keep center-out order within the near band')
+  const tagged = wide.map((r,i) => ({...r, weight:i === 4 ? 5 : 1}))
+  assert.equal(withForegroundParents(tagged, pool, new Set())[0].key, '7/0/24',
+    'Rank a shared parent by the combined coverage of all visible children')
+  put(7, 22)
+  assert.deepEqual(withForegroundParents(band, pool, new Set(['7/0/23'])), band)
+  put(6, 12)
+  assert.equal(withForegroundParents([leaf(48, 5).cell, leaf(49, 5).cell], pool, new Set())[0].key, '7/0/24',
+    'One shared parent improves both leaves waiting two levels below target')
+  pool.destroy()
+}
+
+// Sparse visibility counts come from the depth-tested readback. A large
+// projected quadrant may have just one visible pixel after occlusion.
+{
+  const cells = Array.from({length: 4}, (_, q) => ({level: 8, row: q >> 1, column: q & 1}))
+  const draws = [{visible: true, slot: 0, worldOrigin: [0, 0, 0], quadrantCells: cells}]
+  const scene = {adapter: {source: {maximum_level: 17}}, targetPixelError: 1.25, pipeline: {geometryMetric() {}}}
+  const proj = {snapshot: {projectionView: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]}, camera: {range: 1}}
+  const fb = {subGrid: 4, errors: [1, 1, 1, 0], pixels: [1,0,2,3, 0,0,4,5, 8,7,0,0, 6,5,0,0]}
+  const scan = TerrainScene.prototype._demands.call(scene, {spec: {draws}}, proj, fb)
+  let result
+  do {result = scan.next()} while (!result.done)
+  assert.deepEqual(result.value.demands.map(x => x.pixels), [1, 14, 26])
+  assert.equal(draws[0].imageryMask, 7)
+  const subIndex = new Int16Array(648).fill(-1), errors = new Float32Array(4 * subIndex.length)
+  subIndex[640] = 0
+  draws[0].slot = 640
+  errors.set(fb.errors, 640 * 4)
+  function areas(data) {
+    const steps = TerrainScene.prototype._demands.call(scene, {spec:{draws}}, proj, data)
+    do {result = steps.next()} while (!result.done)
+    return result.value.demands.map(x => x.pixels)
+  }
+  assert.deepEqual(areas({...fb, errors, subIndex}), [1,14,26])
+  assert.deepEqual(areas({subGrid:2, errors, subIndex, pixels:[1,14,26,0]}), [1,14,26])
+  assert.deepEqual(areas({errors}), [0,0,0])
+  subIndex[640] = -1
+  assert.deepEqual(areas({...fb, errors, subIndex}), [0,0,0])
+}
 
 // During a switch, requests for the incoming source cannot share the
 // descriptor cache of the still displayed source. Mini uses no cache.
@@ -203,7 +309,8 @@ verifyReprojectedDelta()
 // Hold the terrain checkpoint while the current cut already has all imagery.
 // Also simulate pointer-up during a yielding demand scan: the obsolete
 // unmeasured target must never enter the request queue.
-async function checkpoint(releaseDuringScan, pressure = false) {
+async function checkpoint(releaseDuringScan, pressure = false, releaseDuringTransfer = false, handoffs = 0) {
+  const stale = pressure && handoffs > 0
   const root = {level: 0, row: 0, column: 0}
   const cell = {level: 12, row: 0, column: 0}
   const pool = new ImageryResidencyPool({sourceToken: source, imageryVersion: 1, epoch: 1,
@@ -227,7 +334,7 @@ async function checkpoint(releaseDuringScan, pressure = false) {
   const plan = {spec}
   resolver.resolveCut(cut, {maxLevel: 2, enableFade: false})
   assert.equal(draws[0].bindings[0].texture.id, 'preview')
-  let measurements = 0, waits = 0, releases = 0
+  let measurements = 0, waits = 0, releases = 0, started = 0, cancelled = 0
   const scene = {
     images: source, preferVisible: true, interactionActive: releaseDuringScan && !pressure, previewVersion: 7,
     imageTransport: {}, manifest: {}, _nw: new Set(), _prb: 0,
@@ -240,12 +347,13 @@ async function checkpoint(releaseDuringScan, pressure = false) {
         ++measurements
         return {release() {++releases}}
       }}},
-    tasks: {nowMs: () => 100, runBackground: iterator => iterator.next().value},
+    tasks: {nowMs: () => 100, runBackground: iterator => ({promise:Promise.resolve(iterator.next().value), cancel() {}})},
     tileResolver: resolver, _pf: 0, _pFor: () => pool, _wrap: () => cut,
     _sync() {}, _subO() {}, _wFr() {}, scheduleFrame() {},
     *_demands(p, projection, feedback) {
-      this.interactionActive = false
-      if (pressure && this.navigation.phase === 'refining') {
+      if (!releaseDuringTransfer) this.interactionActive = false
+      if (started < handoffs) return {demands: [{cell: {...cell, column:2}, rootError:2 ** 12}]}
+      if (pressure && !stale && this.navigation.phase === 'refining') {
         assert(feedback, 'Exercise a measured but nonfinal cut')
         return {demands: [0, 2, 3].map(column => ({cell: {...cell, column}, rootError: 2 ** 12}))}
       }
@@ -253,6 +361,35 @@ async function checkpoint(releaseDuringScan, pressure = false) {
       return {demands: [{cell: requested, rootError: 2 ** 12}]}
     },
     async _admit(pool, tile, priority, work, options) {
+      if (handoffs) {
+        // A new terrain checkpoint can replace an estimate in every wave.
+        // None of these handoffs is a failed request for the final view.
+        const revision = spec.revision + ++started
+        this.pipeline.displayedCut = {spec:{...spec, revision}}
+        this._id = {rev:revision, ver:7, aErr:stale ? .001 : .01}
+        if (stale) {
+          assert(options.noEvict && measurements === 1, 'The old cut should already have feedback')
+          let cancel
+          const promise = new Promise((resolve, reject) => {
+            cancel = () => { ++cancelled; reject(Object.assign(Error('replaced'), {name:'AbortError'})) }
+          })
+          queueMicrotask(() => TerrainScene.prototype._wakeNav.call(this))
+          return work.wait({promise, cancel})
+        }
+        return {admitted:false, reason:'aborted'}
+      }
+      if (releaseDuringTransfer) {
+        assert(this.interactionActive, 'The measured target is already resident')
+        if (!started++) queueMicrotask(() => {
+          this.interactionActive = false
+          TerrainScene.prototype._wakeNav.call(this)
+        })
+        let cancel
+        const promise = new Promise((resolve, reject) => {
+          cancel = () => { ++cancelled; reject(Object.assign(Error('preview'), {name:'AbortError'})) }
+        })
+        return work.wait({promise, cancel})
+      }
       assert(pressure && options.noEvict, 'Unexpected eviction for a temporary demand')
       return {admitted:false, reason:'capacity'}
     },
@@ -266,17 +403,31 @@ async function checkpoint(releaseDuringScan, pressure = false) {
         return
       }
       assert.equal(pool.settledVersion, undefined, 'A provisional checkpoint displaced the settled view')
-      assert.equal(spec.coherentCap, undefined)
+      assert.equal(this.pipeline.displayedCut.spec.coherentCap, undefined)
       assert.equal(draws[0].bindings[0].texture, sharp.handle)
       this.navigation.phase = 'settled'
     }
   }
   try {
-    await TerrainScene.prototype._stream.call(scene, 3, 7, releaseDuringScan ? .001 : .01, {check() {}, wait: x => x})
+    const work = new TerrainWork()
+    const stream = TerrainScene.prototype._stream.call(scene, 3, 7, releaseDuringScan ? .001 : .01, work)
+    if (stale) {
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(cancelled, 1, 'A measured provisional GET blocked the final cut')
+    }
+    if (releaseDuringTransfer) {
+      await new Promise(resolve => setImmediate(resolve))
+      assert(started > 0 && started <= scene.pipeline.maximumConcurrentRequests)
+      assert.equal(cancelled, started, 'A stale transfer held up measurement after pointer-up')
+      assert.equal(measurements, 1)
+    }
+    await stream
+    assert.equal(work.handles.size, 0)
     assert.equal(waits, 1)
-    assert.equal(measurements, Number(releaseDuringScan))
+    assert.equal(measurements, stale ? 2 : Number(releaseDuringScan))
     assert.equal(releases, measurements)
-    assert(spec.coherentTarget)
+    if (handoffs) assert.equal(started, handoffs, 'Lost the last terrain checkpoint')
+    assert(scene.pipeline.displayedCut.spec.coherentTarget)
     assert.equal(pool.settledVersion, pool.desiredVersion)
   } finally {
     resolver.destroy()
@@ -284,11 +435,168 @@ async function checkpoint(releaseDuringScan, pressure = false) {
   }
 }
 
+// A distant jump first visits several coarse cuts. Keep transfers going
+// without filling every socket with estimates that the next cut replaces.
+async function coarseJump() {
+  const pool = new ImageryResidencyPool({sourceToken:source, imageryVersion:1, epoch:1,
+    maximumTextureBytes:64*tileBytes, tileSize:256, mipmaps:false})
+  const root = {level:0, row:0, column:0}, work = new TerrainWork(), starts = []
+  pool.admitTile({...root, pinnedByRoot:true, handle:{}})
+  pool.markSettled(new Set(['0/0/0']))
+  const capture = {retain() {return this}, release() {}}
+  const spec = {revision:1, dynamicBindings:true, images:source, viewVersion:2, draws:[{visible:true}], groundCapture:capture}
+  const scene = {
+    _nw:new Set(), _prb:0, previewVersion:2, images:source, preferVisible:true, targetPixelError:1.25,
+    selectionProjection:{}, view:{tilt:0}, manifest:{radius:6378137}, _pFor:() => pool,
+    navigation:{version:2, phase:'refining', view:{threshold:.001}},
+    adapter:{global:true, source:{tile_size:256, maximum_level:17}, rootTiles:() => [root]},
+    pipeline:{displayedCut:{spec}, gpuBytes:0, gpuTextureBytes:0, gpuFeedbackBytes:0,
+      maximumSurfaceGpuBytes:pool.maximumTextureBytes, poolTextureCapacity:() => ({availableBytes:63*tileBytes}),
+      imageryConcurrentRequests:8, renderHAL:{measureImagery:assert.fail}},
+    tasks:{runBackground:iterator => ({promise:Promise.resolve(iterator.next().value), cancel(){}})},
+    *_demands() { return {demands:Array.from({length:24}, (_,column) => ({cell:{level:11,row:0,column},rootError:2048}))} },
+    _admit(p, t, priority, pass) {
+      let finish
+      const promise = new Promise(resolve => {finish = () => resolve({admitted:false,reason:'aborted'})})
+      starts.push(finish)
+      return pass.wait({promise, cancel:finish})
+    }
+  }
+  const job = TerrainScene.prototype._stream.call(scene, 1, 2, .01, work)
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(starts.length, 2)
+    starts[1]()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(starts.length, 3, 'One slow response cannot block the coarse preview')
+  } finally {
+    work.cancel()
+    await assert.rejects(job, {name:'AbortError'})
+    assert.equal(work.handles.size, 0)
+    pool.destroy()
+  }
+}
+
+async function keepDisplayedSource() {
+  let released = false, timeout
+  const clock = {setTimer(fn, delay) {assert.equal(delay,150); timeout = fn; return 1},
+    clearTimer(id) {assert.equal(id,1); timeout = null}}
+  const profile = (id, maximum_level) => ({id, kind:'global-geodetic', minimum_level:0, maximum_level,
+    matrix_level_offset:0, tile_size:256, level_zero_columns:2, level_zero_rows:1, bounds:[[-180,-90],[180,90]]})
+  const scene = new TerrainScene({manifest:{datasetId:'world',radius:6378137,patchDimension:8},
+    imagery:profile('detail',17), recordUrl:assert.fail, tileUrl:assert.fail, maximumTileBytes:65536,
+    tasks:{nowMs:() => 0, runBackground:assert.fail, destroy(){}, platform:clock}, transport:{fetch:assert.fail},
+    core:{memoryBudget:() => ({maximumBytes:1,released}), onCaptureRelease:() => () => {},
+      exchange:assert.fail, exchangeQuote:assert.fail, recordWorkspaceBytes:assert.fail,
+      destroy(){released = true}, stats:() => ({closed:released})}})
+  try {
+    const previous = scene._cimg = scene.images
+    const plan = {resolved:[], pinnedByName:new Map(),
+      spec:{draws:[], resources:[], images:previous, dynamicBindings:true}}
+    const settled = scene.settledImagery = {plan, images:previous, locked:true, lookup:() => null}
+    const adapter = scene.adapter, resolver = scene.tileResolver, original = resolver.resolveCut
+    let limit, target
+    resolver.resolveCut = function(cut, options) {
+      limit = options.maxLevel; target = options.targetByCell
+      return original.call(this, cut, options)
+    }
+    scene.setImagerySource(profile('overview',7), assert.fail)
+    scene._resB(plan, {time:0})
+    assert.equal(limit, 17, 'Pending overview must not cap the detailed source')
+    assert.equal(target, settled.lookup)
+    assert.equal(resolver.adapter, adapter)
+    const pending = scene._sp, token = scene.images
+    const tiles = [0,1,2,3,4,5].map(row => ({row,level:7,column:3,pixels:10,handle:{},url:'old'}))
+    tiles.push({level:8,row:9,column:7,pixels:50}, {level:0,row:0,column:0,pixels:100})
+    const hints = planSourceCoverage(tiles, adapter, scene.adapter)
+    assert.deepEqual(hints.map(h => h.key), ['7/4/3','7/0/3','7/1/3','7/2/3'])
+    assert.equal(hints[0].weight,60)
+    assert(hints.every(h => !h.handle && !h.url))
+    assert.deepEqual(planSourceCoverage(tiles, {...adapter,levelOffset:0}, scene.adapter), [])
+    assert.deepEqual(planSourceCoverage(tiles, adapter, {...scene.adapter,global:false}), [])
+    const view = {range:12000,longitude:117,latitude:36,tilt:-.5}
+    scene.view = plan.spec.camera = view
+    scene.preferVisible = true
+    settled.settled = {targetTiles:tiles}
+    const requests = []
+    const saved = scene._admit
+    scene._admit = (pool, tile, priority, work, options) => {
+      assert.equal(pool, pending)
+      requests.push([tile.level, !!options.noEvict])
+      return Promise.resolve({})
+    }
+    await scene._roots(pending,scene.adapter,new TerrainWork())
+    assert.deepEqual(requests, [[0,false],[0,false],[7,true],[7,true],[7,true],[7,true]])
+    scene.view = {...view, longitude:115}
+    await scene._roots(pending,scene.adapter,new TerrainWork())
+    assert.deepEqual(requests.slice(6), [[0,false],[0,false]], 'A changed pose invalidates old coverage')
+    scene.view = view
+    for (const release of ['timeout','change','cancel','receipt']) {
+      let finish
+      const slow = new Promise(resolve => { finish = resolve })
+      scene._admit = (p, tl) => tl.level ? slow : Promise.resolve()
+      const work = new TerrainWork()
+      let handed = false
+      const ready = scene._roots(pending,scene.adapter,work).then(() => {handed = true})
+      await new Promise(r => setImmediate(r))
+      assert(!handed && timeout)
+      if (release === 'change') scene._wakeNav()
+      else if (release === 'timeout') timeout()
+      else if (release === 'cancel') work.cancel()
+      else finish()
+      if (release === 'cancel') await assert.rejects(ready,{name:'AbortError'})
+      else await ready
+      assert(!timeout && !scene._nw.size, 'No stale handoff timer or navigation listener')
+      finish()
+      await Promise.all(scene.imageryJobs)
+    }
+    scene._admit = saved
+    scene.view = null
+    const p = scene.pipeline
+    p.surfaceEpoch = 1
+    p.notifySurface('lost')
+    p.surfaceEpoch = 2
+    p.notifySurface('restored')
+    assert.equal(scene._pFor(token), pending)
+    assert.equal(pending.epoch, 2)
+    assert.equal(scene.settledImagery, null)
+    scene._resB({root:true, spec:{images:token,dynamicBindings:true}}, {time:1})
+    assert.equal(resolver.pool, pending)
+    assert.equal(resolver.adapter.source.maximum_level, 7)
+    scene._rps()
+    assert(!p.sources.has(previous))
+    assert(p.sources.has(token))
+  } finally { await scene.destroy() }
+}
+
 async function warmAfterFinalFrame() {
   const pool = new ImageryResidencyPool({sourceToken: source, imageryVersion: 1, epoch: 1,
     maximumTextureBytes: 64 * tileBytes, tileSize: 256, mipmaps: false})
+  const adapter = {levelOffset:1, source:{maximum_level:17, level_zero_rows:1, level_zero_columns:2}}
+  const view = {latitude:90, longitude:-180}
+  const spec = {draws:[{baseRing:true, anchor:[13,0,0]}], imageryCoherence:{maximumLevel:15}}
+  const pendingSlot = pool.beginTile({level:13, row:0, column:0})
+  const warm = planRegionalWarming(spec, view, adapter, pool, new Set(['10/0/0']))
+  assert.equal(warm.length, 20)
+  assert.equal(new Set(warm.map(t => t.key)).size, warm.length)
+  assert(warm.every(t => t.priority === -10 && t.row >= 0 && !['13/0/0','10/0/0'].includes(t.key)))
+  assert(warm.some(t => t.key === '13/0/16383'), 'Neighbor wraps across the date line')
+  pool.cancelTile(pendingSlot)
   const pending = []
+  const timers = new Map()
+  let next = 0
+  const platform = {
+    setTimer(fn, ms) { assert.equal(ms, 150); timers.set(next, fn); return next++ },
+    clearTimer(id) { timers.delete(id) }
+  }
+  function runWarmTimer() {
+    assert.equal(timers.size, 1)
+    const [fn] = timers.values()
+    timers.clear()
+    fn()
+  }
   const scene = Object.assign(Object.create(TerrainScene.prototype), {
+    tasks: {platform},
     images: source, imageryPool: pool, imageryJobs: new Set(), _mt: new Set(),
     manifest: {radius: 6378000}, navigation: {version: 7}, preferVisible: true,
     view: {longitude: 117, latitude: 36, range: 6000},
@@ -308,10 +616,17 @@ async function warmAfterFinalFrame() {
   })
   scene.refineImagery(3, 7, .001)
   await Promise.all([...scene.imageryJobs])
+  assert.equal(pending.length, 0, 'No speculation during the last foreground fade')
+  assert.equal(timers.size, 1)
+  scene.setRegionalWarmingReady(false)
+  assert.equal(timers.size, 0, 'A gesture cancels the scheduled speculation, including timer zero')
+  scene.setRegionalWarmingReady(true)
+  runWarmTimer()
   assert.equal(pending.length, 2)
   const oldJobs = [...scene.imageryJobs]
   scene.setRegionalWarmingReady(false)
   scene.setRegionalWarmingReady(true)
+  runWarmTimer()
   await Promise.resolve()
   pending.splice(0, 2).forEach(resolve => resolve())
   await Promise.all(oldJobs)
@@ -324,6 +639,80 @@ async function warmAfterFinalFrame() {
   pool.destroy()
 }
 
-Promise.all([checkpoint(false), checkpoint(true), checkpoint(true, true), warmAfterFinalFrame()]).then(() =>
+async function cancelledCapacityWait() {
+  const pool = new ImageryResidencyPool({sourceToken: source, imageryVersion: 1, epoch: 1,
+    maximumTextureBytes: 2 * tileBytes, tileSize: 256, mipmaps: false})
+  const work = new TerrainWork(), scene = {
+    poolSlots:new Map(), _texFor:() => ({bytes:tileBytes}),
+    _cap() {return work.wait({promise:Promise.resolve(true), cancel() {}})}
+  }
+  const task = TerrainScene.prototype._admit.call(scene, pool, {level:2,row:0,column:0}, 1, work)
+  work.cancel()
+  await assert.rejects(task, e => e.name === 'AbortError')
+  assert.equal(pool.slots.size, 0, 'A cancelled capacity check leaked a loading slot')
+  pool.destroy()
+}
+
+async function sharedAdmissionCancelled() {
+  const pool = new ImageryResidencyPool({sourceToken:source, imageryVersion:1, epoch:1,
+    maximumTextureBytes:2 * tileBytes, tileSize:256, mipmaps:false})
+  const cell = {level:12, row:2048, column:4096}
+  const slot = pool.beginTile({...cell, bytes:tileBytes, state:'loading'})
+  const scene = Object.assign(Object.create(TerrainScene.prototype), {
+    poolSlots:new Map([[slot,{promise:new Promise(() => {})}]]), _texFor:() => ({bytes:tileBytes})
+  })
+  const work = new TerrainWork()
+  const joined = scene._admit(pool, cell, 1, work)
+  work.cancel()
+  await assert.rejects(Promise.race([joined, new Promise(resolve => setImmediate(resolve))]), e => e.name === 'AbortError')
+  assert.equal(work.handles.size, 0)
+  assert(pool.hasInFlight(slot.key), 'The producer is independent of the cancelled waiter')
+  pool.destroy()
+}
+
+async function avoidGuardCollision() {
+  const pool = new ImageryResidencyPool({sourceToken:source, maximumTextureBytes:4 * tileBytes})
+  const calls = []
+  const scene = Object.assign(Object.create(TerrainScene.prototype), {
+    manifest:{radius:6378137}, view:{latitude:0, longitude:0, yaw:0, range:7400},
+    adapter:{source:{level_zero_rows:1, level_zero_columns:2}},
+    _mt:new Set(), imageryJobs:new Set(), async _admit(p, tile) { calls.push(tile.key) }
+  })
+  const tiles = planForegroundWarming(scene.view, scene.adapter.source, scene.manifest.radius, 12, pool, scene._mt)
+  const work = new TerrainWork()
+  scene._warmTiles(pool, tiles, new Set(['12/2048/4096']), work)
+  await Promise.all(scene.imageryJobs)
+  assert.deepEqual(calls, ['12/2048/4095'], 'Speculative guards must not own a visible bridge')
+  work.cancel()
+  pool.destroy()
+}
+
+async function geometryShortfall() {
+  const mib = 1024 * 1024
+  for (const retiring of [0, mib / 2, mib]) {
+    const pipeline = {maximumSurfaceGpuBytes:216*mib, gpuBytes:224*mib, gpuFeedbackBytes:16*mib}
+    const calls = [], pool = {}
+    const scene = Object.assign(Object.create(TerrainScene.prototype), {
+      pipeline, _pret:new Set(), _prb:0, imageryPool:pool, _prune() {},
+      _evict(target, bytes) {
+        assert.equal(target, pool)
+        calls.push(bytes)
+        pipeline.gpuBytes -= bytes
+        return [bytes]
+      }
+    })
+    if (retiring) {
+      pipeline.retirePoolTexture = () => Promise.resolve().then(() => { pipeline.gpuBytes -= retiring })
+      scene._ret({}, retiring)
+    }
+    assert(await scene._cap(pool, 9*mib, new TerrainWork(), null, true))
+    assert.deepEqual(calls, retiring === mib ? [] : [mib - retiring],
+      'The incoming cut needs just one more MiB. Retire only the remaining deficit.')
+  }
+}
+
+Promise.all([coarseJump(), keepDisplayedSource(), checkpoint(false), checkpoint(true), checkpoint(true, true), checkpoint(true, false, true),
+  checkpoint(false, false, false, 28), checkpoint(true, true, false, 1),
+  cancelledCapacityWait(), sharedAdmissionCancelled(), avoidGuardCollision(), geometryShortfall(), warmAfterFinalFrame()]).then(() =>
   console.log('Progressive imagery, held checkpoints, gesture release, coherent settle and tight-budget LRU passed')
 ).catch(error => {console.error(error); process.exitCode = 1})

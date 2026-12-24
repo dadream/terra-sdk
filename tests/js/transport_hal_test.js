@@ -40,7 +40,33 @@ function miniHost(settings = {}) {
   return {host, calls}
 }
 
+async function sharedDeadlines() {
+  const {host, calls, timers} = browserHost()
+  let time = 0
+  host.performance = {now: () => time}
+  const transport = createBrowserTransport(host, {shareDeadlines: true, cacheMode: 'no-cache'})
+  const first = observe(transport.fetch('/a', {maxBytes: 4, timeoutMs: 12}).promise)
+  const next = transport.fetch('/b', {maxBytes: 4, timeoutMs: 30, cache: 'reload'})
+  await flush()
+  assert.strictEqual(timers.size, 1)
+  assert.deepStrictEqual(calls.map(c => c.options.cache), ['no-cache', 'reload'])
+  time = 12
+  const [[id, expire]] = timers
+  timers.delete(id); expire()
+  assert(calls[0].options.signal.aborted)
+  assert(!calls[1].options.signal.aborted)
+  assert(!first.done)
+  assert.strictEqual(timers.size, 1)
+  calls[0].reject(Error('native timeout completed'))
+  calls[1].resolve({status: 204})
+  assert.deepStrictEqual(await next.promise, normalizeResponse(204, new Uint8Array(0), {}, 4))
+  await flush()
+  assert.strictEqual(first.error.name, 'TimeoutError')
+  assert.strictEqual(timers.size, 0)
+}
+
 async function main() {
+  await sharedDeadlines()
   const text = 'a\u00e9\u4e2d\ud83d\ude03\ud800z\udc00', expected = Buffer.from(text)
   assert.deepStrictEqual(Buffer.from(normalizeResponse(200, text, {}, expected.length).data), expected)
   assert.throws(() => normalizeResponse(200, text, {}, expected.length - 1), error => error.code === 'response_too_large')
@@ -98,6 +124,8 @@ async function main() {
     cancel() { ++normalCancelled; return Promise.resolve() }, releaseLock() { ++released }
   }}}})
   await flush(); assert.deepStrictEqual([...normalState.value.data], [1, 2, 3]); assert.strictEqual(normalState.value.headers['x-test'], 'ok')
+  assert.deepStrictEqual(normalState.value, normalizeResponse(200, new Uint8Array([1, 2, 3]), {'X-Test': 'ok'}, 8))
+  assert.strictEqual(normalState.value.data.buffer.byteLength, 3)
   assert.strictEqual(normalCancelled, 0); assert.strictEqual(browser.timers.size, 0)
 
   // The bounded collector allocates on the first chunk, using the declared

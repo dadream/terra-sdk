@@ -6,6 +6,7 @@ const {TerrainCoreFacade} = require('../../adapters/wasm/lightweight/core_facade
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 const {quadrantLayoutSteps, remapPositions} = require('../../sdk/js/terrain/quadrant_mesh')
 const {oddSubtileLayoutSteps, oddSubtileRanges} = require('../../sdk/js/terrain/odd_subtile_layout')
+const {metricBytes} = require('../../sdk/js/terrain/imagery_error')
 
 // A rotated, previously offscreen patch must be able to address a resident
 // L15 tile from its L11 anchor without changing the covered surface.
@@ -151,6 +152,87 @@ async function main() {
       }
       expected = remapPositions(layout, positions)
     } finally { core.releaseCut(oracle.handle) }
+    // A shaded job must refresh the heap between layout chunks, even when
+    // another job grows memory while the original workspace is live.
+    const shading = {origin: draw.origin, globe: true}
+    const shaded = () => facade.prepareGeometry(captured, draw.slot, layout, shading)
+    const reference = await result(shaded())
+    assert.strictEqual(reference.data.byteLength, facade.geometryQuote(layout, shading).bytes)
+    assert.strictEqual(reference.metric.byteLength, metricBytes)
+    const xyz = new Float32Array(reference.data.buffer)
+    for (let i = 0; i < expected.length; ++i) assert.strictEqual(xyz[i + Math.floor(i / 3)], expected[i])
+    tasks.maximumSteps = 1
+    const resumed = shaded()
+    await turn()
+    const oldHeap = core.heapBytes
+    core.memory.grow(1)
+    assert.strictEqual(oldHeap.byteLength, 0)
+    assert.deepStrictEqual(await result(resumed), reference)
+    assert.strictEqual(core.heapBytes.buffer, core.memory.buffer)
+    assert.strictEqual(core.view.buffer, core.heapBytes.buffer)
+
+    // A transfer must detach all previous views and move only an exact-size
+    // backing store into an active job on this cut. Observe transfer itself,
+    // so an accidental second allocation cannot pass via byte equality alone.
+    facade.maximumLodStepMs = 1
+    const descriptor = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'transfer')
+    if (descriptor?.value) {
+      const surrender = (payload, fenced = true) => {
+        const buffer = payload.data.buffer, alias = new Uint8Array(buffer)
+        let transferred
+        Object.defineProperty(buffer, 'transfer', {value(...args) {
+          transferred = descriptor.value.apply(this, args)
+          return transferred
+        }})
+        payload.release(fenced); payload.release(fenced)
+        assert.strictEqual(alias.byteLength, 0)
+        return transferred
+      }
+      const prior = await result(shaded()), recipient = shaded()
+      prior.data.fill(0xa5)
+      await turn()
+      const recycled = surrender(prior), reused = await result(recipient)
+      assert.strictEqual(reused.data.buffer, recycled)
+      assert.deepStrictEqual(reused, reference)
+      const cancelled = shaded(), stopped = observe(cancelled.promise)
+      await turn()
+      const reclaimed = surrender(reused)
+      assert.strictEqual(reclaimed.byteLength, reference.data.byteLength)
+      cancelled.cancel(); await drain()
+      assert.strictEqual(stopped.error.name, 'AbortError')
+      assert.strictEqual(reclaimed.byteLength, 0, 'Cancelled geometry retained a transferred output')
+      const point = {sources: layout.sources.subarray(0, 3), weights: layout.weights.subarray(0, 3),
+        uv: layout.uv.subarray(0, 2), cells: layout.cells.subarray(0, 2), indices: new Uint16Array()}
+      const other = (await result(facade.exchange({...base, advance: false, discover: false, capture: true}))).capture
+      for (const mode of ['different-cut', 'different-size', 'not-fenced']) {
+        const payload = await result(shaded()), small = mode === 'different-size'
+        const target = facade.prepareGeometry(mode === 'different-cut' ? other : captured, draw.slot, small ? point : layout, shading)
+        await turn()
+        assert.strictEqual(surrender(payload, mode !== 'not-fenced').byteLength, 0, mode)
+        const received = await result(target)
+        assert.strictEqual(received.data.byteLength, small ? 16 : reference.data.byteLength)
+        assert.strictEqual(surrender(received).byteLength, 0, 'Idle output was cached')
+      }
+      other.release()
+      const denied = await result(shaded()), independent = shaded()
+      await turn()
+      Object.defineProperty(denied.data.buffer, 'transfer', {value() { throw Error('transfer denied') }})
+      denied.release(true)
+      const fresh = await result(independent)
+      denied.data.fill(0xff)
+      assert.deepStrictEqual(fresh, reference, 'A refused transfer left a live alias')
+      fresh.release()
+    }
+    if (!descriptor || descriptor.configurable) {
+      try {
+        delete ArrayBuffer.prototype.transfer
+        const fallback = await result(shaded())
+        assert.strictEqual(fallback.release, undefined)
+        assert.deepStrictEqual(fallback, reference)
+      } finally { if (descriptor) Object.defineProperty(ArrayBuffer.prototype, 'transfer', descriptor) }
+    }
+    facade.maximumLodStepMs = 0
+    tasks.maximumSteps = steps
     const renderLease = captured.retain(); captured.release(); captured.release()
     assert.throws(() => facade.prepareGeometry(captured, draw.slot, layout), /Released/)
     const prepared = facade.prepareGeometry(renderLease, draw.slot, layout)
@@ -160,6 +242,20 @@ async function main() {
     assert.deepStrictEqual((await result(prepared)).data, expected)
     assert.strictEqual(core.stats().captures, 0)
 
+    // The split between reserving a native cut and copying its first page is
+    // an interruptible point. No handle may survive cancellation there.
+    facade.maximumLodStepMs = 1
+    tasks.maximumSteps = 1
+    const partial = facade.exchange({...base, advance: false, discover: false, capture: true})
+    const interrupted = observe(partial.promise)
+    await turn(); await turn()
+    assert.strictEqual(core.stats().captures, 1)
+    partial.cancel(); await drain()
+    assert.strictEqual(interrupted.error.name, 'AbortError')
+    assert.strictEqual(core.stats().captures, 0)
+    facade.maximumLodStepMs = 0
+    tasks.maximumSteps = steps
+
     // Metadata read failure after capture creation must release the newly
     // created native lease even though no result reaches the caller.
     const snapshot = core.cameraSnapshot
@@ -168,12 +264,13 @@ async function main() {
     core.cameraSnapshot = snapshot
     assert.strictEqual(core.stats().captures, 0, 'Failed control delivery leaked a capture slot')
 
-    for (const midPreparation of [false, true]) {
+    for (const stage of ['queued', 'sampling', 'shading']) {
       const capture = (await result(facade.exchange({...base, capture: true}))).capture
       assert(capture)
-      const work = facade.prepareGeometry(capture, capture.draws[0].slot, layout), stopped = observe(work.promise)
+      const work = facade.prepareGeometry(capture, capture.draws[0].slot, layout, stage === 'shading' ? shading : null)
+      const stopped = observe(work.promise)
       capture.release()
-      if (midPreparation) await turn()
+      if (stage !== 'queued') await turn()
       assert.strictEqual(core.stats().captures, 1)
       work.cancel()
       assert(!stopped.settled, 'Logical cancellation was reported as physical completion')
@@ -195,6 +292,7 @@ async function main() {
     assert.throws(() => facade.exchange(base), /destroyed/)
     assert.strictEqual(facade.stats().jobs, 0); assert.strictEqual(facade.stats().captures, 0)
     assert.strictEqual(facade.stats().geometryJobs, 0); assert.strictEqual(timers.size, 0); assert(core.destroyed)
+    assert.strictEqual(core.heapBytes, null)
     await tasks.destroy(); assert.strictEqual(tasks.stats().pendingTasks, 0)
     console.log('CoreFacade: actual Wasm exchanges, bounded capture leases, physical preparation, memory growth, cancellation and teardown passed')
   } finally {

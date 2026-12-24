@@ -5,6 +5,7 @@ const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 const {FramePipeline} = require('../../sdk/js/runtime/frame_pipeline')
 const {lightweightProfile} = require('../../sdk/js/runtime/lightweight_profile')
 const {RequestQueue} = require('../../sdk/js/runtime/request_queue')
+const {maximumImageQuote, quoteImage} = require('../../sdk/js/imagery/image_decode_budget')
 const {createCloudbaseTransport, createMiniProgramTransport} = require('../../adapters/miniprogram/transport')
 
 function deferred() {
@@ -386,8 +387,98 @@ async function deferredBatchUnderPressure() {
   await clean(test)
 }
 
+async function disjointImageryInputs() {
+  const test = setup({terrainConcurrentRequests:1, imageryConcurrentRequests:2})
+  const {pipeline:p, source, time, transport} = test, photos = p.createSource('images')
+  const get = (key, pr = 10) => p.requestImageInput({source:photos, key, url:'/' + key, maxBytes:16}, pr)
+  const first = get('a'), second = get('b'), third = get('c')
+  const terrain = request(p, source, 'terrain')
+  await time.drain()
+  assert.deepEqual(transport.calls.map(c => c.url), ['/a','/b','/terrain'])
+  assert.equal(p.stats().queued, 1)
+  const shared = request(p, photos, 'c')
+  third.cancel()
+  await assert.rejects(third.promise, e => e.name === 'AbortError')
+  for (const c of transport.calls) resolve(c)
+  await time.drain()
+  assert.deepEqual(transport.calls.map(c => c.url), ['/a','/b','/terrain','/c'])
+  resolve(transport.calls[3])
+  await time.drain()
+  for (const h of [first, second, terrain, shared]) (await h.promise).release()
+  const hit = get('a')
+  const lease = await hit.promise
+  lease.release()
+  assert.equal(transport.calls.length, 4)
+  assert.throws(() => get('d', NaN), /Invalid priority/)
+  await clean(test)
+}
+
+async function previewAfterTerrain() {
+  const test = setup({terrainConcurrentRequests:2, imageryConcurrentRequests:8, maximumEntries:16, maximumInputBytes:512})
+  const {pipeline:p, source, time, transport} = test, photos = p.createSource('images')
+  p.terrainActive = true
+  const terrain = request(p, source, 'terrain', {priority:1})
+  const preview = Array.from({length:8}, (_, i) =>
+    p.requestImageInput({source:photos, key:'p'+i, url:'/p'+i, maxBytes:16}, -1))
+  await time.drain()
+  assert.deepEqual(transport.calls.map(c => c.url), ['/terrain','/p0','/p1'])
+  preview[5].setPriority(10)
+  await time.drain()
+  assert.equal(transport.calls[3].url, '/p5', 'A measured tile should adopt a pending preview')
+  resolve(transport.calls[0])
+  await time.drain()
+  assert.deepEqual(p.inputCounts(photos), {active:8,queued:0}, 'Refill without waiting for a single image to finish')
+  for (const c of transport.calls.slice(1)) resolve(c)
+  await time.drain()
+  for (const h of [terrain, ...preview]) (await h.promise).release()
+  await clean(test)
+}
+
+async function imageRenewalDuringTerrain() {
+  const imageDecoder = {baseBytes: 0, maximumQuote: maximumImageQuote, quote: quoteImage, canDecode: () => false,
+    decode: assert.fail, dispose: assert.fail, destroy() {}}
+  const test = setup({terrainConcurrentRequests: 3, imageryConcurrentRequests: 2, maximumInputBytes: 512, imageDecoder}, mockTransport(true))
+  const {pipeline: p, source, transport, time} = test, photos = p.createSource('images')
+  const image = (key, priority) => {
+    const h = p.requestImage({source: photos, key, priority, url:'/' + key, maxBytes: 16,
+      limits: {maximumBytes: 16, maximumDimension: 1, maximumPixels: 1}})
+    return {...h, result: observe(h.promise)}
+  }
+  p.terrainActive = true
+  const terrain = request(p, source, 'terrain'), a = image('a', -10), b = image('b', -10)
+  await time.drain()
+  assert.deepEqual(transport.calls.map(c => c.url), ['/terrain', '/a'], 'Decoded previews respect the speculative limit')
+  b.setPriority(10)
+  await time.drain()
+  assert.equal(transport.calls[2].url, '/b', 'A measured request can promote a queued preview')
+  a.cancel()
+  const renewed = image('a', 10)
+  await time.drain()
+  assert.equal(a.result.error.name, 'AbortError')
+  assert.equal(transport.calls[1].aborts, 1)
+  const c = p.requestImageInput({source: photos, key: 'c', url: '/c', maxBytes: 16}, 20)
+  const other = request(p, source, 'terrain2')
+  transport.calls[1].reject(Error('Physical abort'))
+  await time.drain()
+  assert.equal(p.stats().renewedAfterAbort, 1)
+  assert.deepEqual(transport.calls.map(c => c.url), ['/terrain', '/a', '/b', '/c', '/terrain2'],
+    'The renewed image must wait for an image slot without blocking terrain')
+  resolve(transport.calls[2], 4, 404)
+  await time.drain()
+  assert.equal(transport.calls[5].url, '/a')
+  resolve(transport.calls[5], 4, 404)
+  for (const index of [0, 3, 4]) resolve(transport.calls[index])
+  await time.drain()
+  for (const h of [renewed, b]) assert.equal(h.result.error.status, 404)
+  for (const h of [terrain, other, c]) (await h.promise).release()
+  await clean(test)
+}
+
 async function main() {
   queueContract()
+  await imageRenewalDuringTerrain()
+  await previewAfterTerrain()
+  await disjointImageryInputs()
   await streamedInputs()
   await deferredBatchUnderPressure()
   await priorityAndLateReuse(); await renewalAndSourceFence(); await byteAdmissionAndBounds()

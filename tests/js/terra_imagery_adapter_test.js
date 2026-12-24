@@ -27,6 +27,16 @@ const wmts=createWmtsImagerySource({id:'wmts',url:'https://example.invalid/wmts'
   texture:Object.assign({},descriptor,{matrix_ids:['coarse','world-eight']})})
 const url=wmts.resolveTile(new ImageryAdapter(wmts.texture).requestTile({level:1,row:1,column:2}))
 assert(url.includes('TILEMATRIX=world-eight') && url.includes('TILEROW=1') && url.includes('TILECOL=2'))
+const labels = ['a','b','c'], template = 'https://t{s}.example.invalid/{z}/{x}/{y}.jpg'
+const sharded = createTmsImagerySource({id:'tiles',url:template,subdomains:labels,texture:tms.texture})
+labels[1] = 'edited'
+const from = new ImageryAdapter(sharded.texture)
+assert.equal(sharded.resolveTile(from.requestTile({level:1,row:0,column:3})), 'https://tb.example.invalid/2/3/1.jpg')
+assert.equal(sharded.resolveTile(from.requestTile({level:1,row:1,column:3})), 'https://ta.example.invalid/2/3/0.jpg')
+const wmtsHosts = createWmtsImagerySource({id:'photos',layer:'image',matrixSet:'geo',url:'https://{s}.invalid/w?part=1',subdomains:['a','b']})
+assert(wmtsHosts.resolveTile({row:1,column:2,matrix:7}).startsWith('https://b.invalid/w?part=1&SERVICE=WMTS&'))
+for (const bad of [undefined,[],[''],['foo@other'],['a.b'],['-bad'],[0],new Array(1)])
+  assert.throws(() => createTmsImagerySource({id:'bad',url:template,subdomains:bad}), /subdomain/)
 assert.throws(()=>new ImageryAdapter({...descriptor,level_zero_columns:1}),/align/)
 assert.throws(()=>new ImageryAdapter({...descriptor,bounds:[[-180,-80],[180,80]]}),/world/)
 const region={projection:[-500,1000,0,-500,0,0,1,0,1000],triangle:[[0,0],[1,0],[1,1]],pixelsPerUv:600000}

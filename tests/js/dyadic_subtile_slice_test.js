@@ -3,14 +3,16 @@
 const assert = require('assert')
 const {
   DEFAULT_DIMENSION, DESKTOP_MAX_SUBTILE_DEPTH, MINI_MAX_SUBTILE_DEPTH, EVEN_UV_PATTERNS, PATTERN_CORNERS,
-  vertexIndex, uvCellToLattice, latticeToUvCell, patternContainsCell, evenPatternUv,
-  createSubtileIndexTable, subtileCell, subtileUvTransform, emitSubtileSlices
+  vertexIndex, uvCellToLattice, latticeToUvCell, metricCorners, patternContainsCell, evenPatternUv,
+  createSubtileIndexTable, subtileCell, subtileUvTransform, scanSubtileDemand, emitSubtileSlices
 } = require('../../sdk/js/terrain/subtile_index_table')
 const {quadrantLayoutSteps, nativeEvenLayout, remapPositions} = require('../../sdk/js/terrain/quadrant_mesh')
 const {geometryMetric, prepareImageryProjection, extractPatchCorners, subtileErrorEstimate} = require('../../sdk/js/terrain/imagery_error')
 const {createSurfaceProgram} = require('../../adapters/webgl/lightweight_surface')
 const {WebGLRenderHAL} = require('../../adapters/webgl/render_hal')
 const visibleDemand = require('../../adapters/webgl/visible_imagery_demand')
+const {ImageryResidencyPool} = require('../../sdk/js/imagery/imagery_residency_pool')
+const {TileBindingResolver} = require('../../sdk/js/imagery/tile_binding_resolver')
 
 function finish(iter) { let r; do { r = iter.next() } while (!r.done); return r.value }
 
@@ -257,7 +259,8 @@ function testHierarchicalMixedKCullingAndCoalescing() {
   // 2. Resident-ancestor coalescing: when only L0 root is resident, all k=1..5 demand collapses to ONE draw!
   const rootTile = {level: 0, row: 0, column: 0, handle: {id: 'root0'}, textureKey: 'imagery/1/0/0/0'}
   const coalesced = emitSubtileSlices({
-    table, pattern: 0, anchor, levelOffset: 1, maxImageryLevel: 17, targetPixelError: 1.25,
+    table: {...table, getSlice() { assert.fail('A coalesced child built a discarded slice') }},
+    pattern: 0, anchor, levelOffset: 1, maxImageryLevel: 17, targetPixelError: 1.25,
     emitDesired: true,
     evaluateCell: () => ({visible: true, unitError: 32}), // wants k=5 everywhere
     resolveResident: () => rootTile
@@ -268,6 +271,19 @@ function testHierarchicalMixedKCullingAndCoalescing() {
   assert.strictEqual(coalesced.slices[0].count, 12288)
   assert(coalesced.desiredCells.length === 528, 'Desired demand still records fine k=5 leaves while coalescing draws')
   assert(coalesced.coalescedNodes > 100)
+
+  const previous = [{id: 'old-west'}, {id: 'old-east'}]
+  const fading = emitSubtileSlices({
+    table, pattern: 0, anchor, levelOffset: 1, maxSubGridDepth: 2,
+    evaluateCell: () => ({visible: true, unitError: 32}),
+    resolveResident: cell => ({...rootTile, mix: .4, previousTile: rootTile, previousHandle: previous[(cell.column >> 1) & 1]})
+  })
+  assert.strictEqual(fading.slices.length, 3, 'Adjacent fades with different old textures must not merge')
+  for (const s of fading.slices) {
+    assert.strictEqual(s.previousTexture, previous[s.subCol])
+    assert.deepStrictEqual(s.previousRect, subtileUvTransform(anchor, 1, rootTile))
+    assert.strictEqual(s.mix, .4)
+  }
 
   // 3. Partial coalescing + frustum culling:
   // Cull right half (u >= 0.5) using real metric + projection + corners!
@@ -294,6 +310,12 @@ function testHierarchicalMixedKCullingAndCoalescing() {
   // Offscreen cell (u in [0.5, 1] -> x in [50, 100]) must be culled!
   assert.strictEqual(subtileErrorEstimate(metric, 0, 1, 1, 0, [0, 0, 0], projection, 256, corners).visible, false)
   assert.strictEqual(subtileErrorEstimate(metric, 0, 1, 0, 0, [0, 0, 0], projection, 256, corners).visible, true)
+  const sample = {}
+  const measure = (m, c) => subtileErrorEstimate(m, 0, 1, c, 0, [0, 0, 0], projection, 256, corners, sample)
+  assert.strictEqual(measure(metric, 0), sample)
+  assert(sample.visible && Number.isFinite(sample.unitError) && sample.unitError > 0)
+  assert.deepStrictEqual(measure(metric, 1), {visible: false, unitError: 0})
+  assert.deepStrictEqual(measure(null, 0), {visible: true, unitError: Infinity})
 
   const culled = emitSubtileSlices({
     table, pattern: 0, anchor, levelOffset: 1, maxImageryLevel: 17, targetPixelError: 0.5,
@@ -303,6 +325,71 @@ function testHierarchicalMixedKCullingAndCoalescing() {
   assert(culled.culledCells > 0, 'Offscreen cells must be culled')
   assert(culled.slices.length > 0 && culled.slices.every(s => s.subCol / (1 << s.k) < 0.5 && s.subRow / (1 << s.k) < 0.5),
     'All emitted slices must intersect the visible frustum')
+  const cut = {table, projection, levelOffset:1, target:.5, depth:table.maxDepth, source:{maximum_level:17, tile_size:256},
+    stack:[], sample:{}, worst:0, steps:0}
+  const draw = {slot:0, anchor, uvPattern:0, worldOrigin:[0,0,0], imageryMask:0}
+  const patch = {draw, metric, corners, centerWeight:1, anchorLevel:anchor[0]+1, maxLevel:17}
+  const demand = finish(scanSubtileDemand(cut, patch))
+  assert.deepStrictEqual(demand.map(d => d.cell), culled.slices.map(s => s.cell))
+  assert.strictEqual(cut.worst, Math.max(...demand.map(d => d.rootError)))
+  assert.strictEqual(draw.imageryMask, 1)
+  assert.strictEqual(cut.stack.length, 0)
+  cut.feedback = {errors:[0,1,1,1]}
+  assert.deepStrictEqual(finish(scanSubtileDemand(cut, patch)), [], 'The depth pass can prune the remaining quadrant')
+  assert.strictEqual(cut.stack.length, 0)
+  testStableSubtileBindings(metric, projection)
+}
+
+function testStableSubtileBindings(metric, projection) {
+  const pool = new ImageryResidencyPool({sourceToken: {}, imageryVersion: 1, epoch: 1, maximumTextureBytes: 8 * 256 * 256 * 4})
+  const resolver = new TileBindingResolver({pool, fadeDurationMs: 150})
+  const add = (level, column) => pool.admitTile({level, row: 0, column, handle: {level, column, epoch: pool.epoch}}).slot.handle
+  const draw = {anchor: [0, 0, 0], uvPattern: 0, subtileCapable: true, origin: [0, 0, 0], metric,
+    quadrantCells: Array.from({length: 4}, (_, q) => ({level: 1, row: q >> 1, column: q & 1}))}
+  const cut = {draws: [draw]}
+  const resolve = options => {
+    resolver.resolveCut(cut, {force: true, enableFade: false, targetPixelError: 1e6, ...options})
+    return draw.subtiles
+  }
+  try {
+    const root = add(0, 0), west = add(1, 0)
+    const initial = resolve(), stable = resolve()
+    assert.strictEqual(initial.length, 3)
+    assert.deepStrictEqual(initial.map(s => s.texture), [west, root, root])
+    for (let i = 0; i < stable.length; ++i) assert.strictEqual(stable[i], initial[i])
+    assert.notStrictEqual(stable[1].rect, stable[2].rect, 'Sibling UV transforms must remain independent')
+    const clipped = resolve({projection})
+    assert.strictEqual(clipped.length, 1)
+    assert.strictEqual(clipped[0], initial[0])
+    assert.strictEqual(resolve().length, 3, 'Reprojection must expose the discarded cells again')
+    const east = add(1, 1)
+    const start = resolve({enableFade: true, nowMs: 10})[1]
+    const middle = resolve({enableFade: true, nowMs: 85})[1]
+    assert.notStrictEqual(middle, start)
+    assert.strictEqual(start.mix, 0)
+    assert.strictEqual(middle.mix, .5)
+    assert.strictEqual(middle.previousTexture, root)
+    assert.strictEqual(middle.texture, east)
+    const end = resolve({enableFade: true, nowMs: 160})[1]
+    assert.strictEqual(end.previousTexture, undefined)
+    assert.strictEqual(pool.fadePinnedCount, 0)
+    const resized = resolve({subtileTable: createSubtileIndexTable({dimension: 32})})
+    assert.strictEqual(resized[1].count * 4, end.count, 'A changed index range invalidates the previous slice')
+    pool.setEpoch(2)
+    add(0, 0); add(1, 0)
+    const replacement = add(1, 1), restored = resolve()[1]
+    assert.strictEqual(restored.textureKey, end.textureKey)
+    assert.strictEqual(restored.texture, replacement)
+    assert.notStrictEqual(restored.texture, east)
+    add(0, 1)
+    const moved = add(1, 2)
+    draw.anchor = [0, 0, 1]
+    for (const c of draw.quadrantCells) c.column += 2
+    assert.strictEqual(resolve()[0].texture, moved)
+  } finally {
+    resolver.destroy()
+    pool.destroy()
+  }
 }
 
 function testFeedbackDecoding() {
@@ -325,6 +412,112 @@ function testFeedbackDecoding() {
   }
 }
 
+async function testFeedbackTags(hal, draw) {
+  const tags = [], images = {}, work = {check() {}, wait: p => p}
+  let grid, invalid = 0, capacity = 8 << 20
+  const renderHAL = Object.create(hal)
+  renderHAL.gl = {...hal.gl, FRAMEBUFFER_COMPLETE: 1, checkFramebufferStatus: () => 1,
+    createFramebuffer: Object, createRenderbuffer: Object, createVertexArray: Object,
+    bindRenderbuffer() {}, renderbufferStorage() {}, framebufferRenderbuffer() {}, bindVertexArray() {},
+    deleteFramebuffer() {}, deleteRenderbuffer() {}, deleteVertexArray() {}, deleteBuffer() {},
+    viewport() {}, cullFace() {}, frontFace() {}, clearBufferuiv() {}, readPixels() {}, drawElements() {},
+    uniform1ui(k, v) { if (k === 'grid') grid = v; else if (k === 'first') tags.push(v) },
+    getBufferSubData(_, offset, data) {
+      const last = tags.at(-1) + grid * grid - 1 + invalid
+      // Two samples in the first bin, one background pixel, one last-bin sample.
+      data.set([1, 0, 0, 60, 1, 0, 0, 64, 0, 0, 0, 0, last & 255, last >> 8, 0, 66])
+    }}
+  const plan = {spec: {images, revision: 3, viewVersion: 1}}
+  const pipeline = {renderHAL, displayedCut: plan, surfaceMetrics: {peakGpuBytes: 0, peakSurfaceWorkBytes: 0},
+    gpuBytes: 0, gpuFeedbackBytes: 0, maximumGpuBytes: 48, surfaceWorkBytes: 0,
+    inputBytes: () => 0, inputCapacity: () => capacity, wake() {}, observeBytes() {}}
+  const sc = {images, pipeline, previewVersion: 1, navigation: {version: 1}, view: {width: 4, height: 1},
+    frame: {eyeOrigin: draw.origin, projection: new Float32Array(16), logDepth: 0},
+    adapter: {source: {tile_size: 256}}, tasks: {runBackground: finish}}
+  const measure = (cacheOnly = false, cacheQuadrants) =>
+    visibleDemand.measureImagery(sc, plan.spec, work, 1, {cacheOnly, cacheQuadrants})
+  const row = (slot, visible = true) => ({slot, visible, anchorOrigin: draw.origin, ...draw})
+  for (const [n, g, slots = n + 17] of [[12, 16, 642], [159, 16, 848], [443, 8, 1398], [255, 16, 131072],
+    [256, 8], [1023, 8], [1024, 4], [4095, 4], [4096, 2], [16383, 2], [16384, 0]]) {
+    plan.resolved = [row(slots - 1), row(slots - 2, false), ...Array.from({length: n - 1}, (_, i) => row(i))]
+    tags.length = 0
+    const fb = await measure()
+    if (!g) { assert.strictEqual(fb, null); assert.strictEqual(tags.length, 0); continue }
+    const b = g * g, cells = n * b
+    assert.strictEqual(fb.subGrid, g)
+    assert.strictEqual(tags.length, n)
+    assert(tags.every((v, i) => v === 1 + b * i && v + b <= 65536))
+    assert.strictEqual(fb.subIndex[slots - 2], -1)
+    assert.strictEqual(fb.subIndex[slots - 1], 0)
+    assert.strictEqual(fb.subIndex[n - 2], n - 1)
+    assert.strictEqual(fb.errors.length, slots * 4)
+    assert.strictEqual(fb.errors[(slots - 1) * 4], 2)
+    assert.strictEqual(fb.errors[(n - 2) * 4 + 3], 3)
+    assert.strictEqual(fb.subErrors?.length, g > 2 ? cells : undefined)
+    if (fb.subErrors) assert.strictEqual(fb.subErrors.at(-1), 3)
+    assert.strictEqual(fb.pixels.length, cells)
+    assert.strictEqual(fb.pixels[0], 2)
+    assert.strictEqual(fb.pixels.at(-1), 1)
+    assert.strictEqual(pipeline.surfaceWorkBytes, fb.errors.byteLength + fb.subIndex.byteLength +
+      fb.pixels.byteLength + (fb.subErrors?.byteLength || 0))
+    fb.release(); fb.release()
+    assert.strictEqual(pipeline.surfaceWorkBytes, 0)
+  }
+  plan.resolved = [row(71), row(6, false), row(1)]
+  const cpu = 72 * 18 + 512 * 10 + 16
+  capacity = cpu - 1
+  assert.strictEqual(await measure(), null)
+  capacity = cpu; invalid = 1
+  assert.strictEqual(await measure(), null)
+  assert.strictEqual(pipeline.surfaceMetrics.imageryFeedbackFailures, 1)
+  assert.deepStrictEqual([pipeline.gpuBytes, pipeline.gpuFeedbackBytes, pipeline.surfaceWorkBytes, renderHAL.validating], [0, 0, 0, false])
+  capacity *= 2; invalid = 0
+  let cached, released = 0, jobs = 0
+  pipeline.cachePreparedBytes = (_, key, data) => { cached = data }
+  pipeline.borrowPreparedBytes = () => cached && {data: cached, release() { ++released }}
+  sc.tasks.runBackground = iter => {
+    ++jobs
+    assert.deepStrictEqual([renderHAL.validating, pipeline.gpuBytes, pipeline.gpuFeedbackBytes], [false, 0, 0])
+    return finish(iter)
+  }
+  const fine = await measure(false, false)
+  assert.strictEqual(jobs, 0, 'Fine feedback must be able to skip the quadrant-only copy')
+  assert.strictEqual(cached, undefined)
+  fine.release()
+  const measured = await measure(), reused = await measure(true, false)
+  assert.deepStrictEqual([fine.errors, fine.subErrors, fine.pixels, fine.subIndex],
+    [measured.errors, measured.subErrors, measured.pixels, measured.subIndex])
+  assert.deepStrictEqual(reused.errors, measured.errors)
+  assert.strictEqual(reused.subIndex, undefined)
+  measured.release(); reused.release()
+  plan.resolved[1].visible = true; plan.resolved[2].visible = false
+  assert.strictEqual(await measure(true), null, 'Same submitted count with different slots cannot reuse feedback')
+  assert.strictEqual(released, 2)
+
+  capacity = 2 << 20
+  plan.resolved = Array.from({length:4096}, (_, i) => row(i))
+  const coarse = await measure(false, false), submitted = tags.length
+  const hit = await measure(false, false)
+  assert.strictEqual(coarse.subGrid, 2)
+  assert.strictEqual(tags.length, submitted, 'A 2×2 cache hit needs no GL pass')
+  assert.deepStrictEqual(hit.errors, coarse.errors)
+  coarse.release(); hit.release()
+
+  // A new upload can own GL while an obsolete CPU cache job unwinds.
+  plan.resolved = [row(0), row(1)]
+  const previous = cached
+  sc.tasks.runBackground = iter => {
+    assert.strictEqual(renderHAL.validating, false)
+    renderHAL.validating = true
+    sc.previewVersion = 2
+    return finish(iter)
+  }
+  await assert.rejects(measure(), e => e.name === 'AbortError')
+  assert.strictEqual(cached, previous)
+  assert.strictEqual(renderHAL.validating, true)
+  assert.deepStrictEqual([pipeline.gpuBytes, pipeline.gpuFeedbackBytes, pipeline.surfaceWorkBytes], [0, 0, 0])
+}
+
 async function testWebGL1AndWebGL2SubtileHAL() {
   // Confirm composeImagery is deleted and measureImagery remains exported.
   assert.strictEqual(typeof visibleDemand.measureImagery, 'function')
@@ -333,7 +526,7 @@ async function testWebGL1AndWebGL2SubtileHAL() {
   for (const webgl2 of [false, true]) {
     let serial = 0, activeUnit = 0
     const sources = [], deletedBuffers = [], boundTextures = new Map(), draws = [], enabledAttrs = new Set()
-    const transforms = {}
+    const transforms = {}, unitChanges = []
     const gl = {
       NO_ERROR: 0, ALREADY_SIGNALED: 3, CONDITION_SATISFIED: 4, TIMEOUT_EXPIRED: 5, WAIT_FAILED: 6,
       MAX_TEXTURE_SIZE: 7, ARRAY_BUFFER: 8, ELEMENT_ARRAY_BUFFER: 9,
@@ -361,14 +554,17 @@ async function testWebGL1AndWebGL2SubtileHAL() {
       bindBuffer(target, buf) { if (target === this.ELEMENT_ARRAY_BUFFER) this.elemBuf = buf },
       bufferData() {}, bindTexture(_, tex) { boundTextures.set(activeUnit, tex) },
       pixelStorei() {}, texParameteri() {}, texImage2D() {}, texSubImage2D() {},
-      activeTexture(u) { activeUnit = u - 100 },
+      activeTexture(u) { activeUnit = u - 100; unitChanges.push(activeUnit) },
       bindFramebuffer() {}, disable() {}, enable() {}, depthFunc() {}, depthMask() {}, clearColor() {}, clear() {},
-      useProgram() {}, uniformMatrix4fv() {}, uniform1f() {}, uniform1i() {}, uniform3f() {}, uniform3fv() {},
+      useProgram() {}, uniformMatrix4fv() {}, uniform1f() {}, uniform1i() {},
+      uniform3f(name, x, y, z) { transforms[name] = [x, y, z].map(Math.fround) },
+      uniform3fv(name, data) { transforms[name] = Array.from(data) },
+      uniform4f(name, x, y, z, w) { transforms[name] = [x, y, z, w].map(Math.fround) },
       uniform4fv(name, data) { transforms[name] = Array.from(data) },
       enableVertexAttribArray(i) { enabledAttrs.add(i) }, disableVertexAttribArray(i) { enabledAttrs.delete(i) }, vertexAttribPointer() {},
       drawElements(mode, count, type, offset) {
         draws.push({mode, count, type, offset, elemBuf: this.elemBuf, unit0: boundTextures.get(0), unit1: boundTextures.get(1),
-          rect:transforms.u_tile_xform, previousRect:transforms.u_old_xform})
+          rect:transforms.u_tile_xform, previousRect:transforms.u_old_xform, origin:transforms.u_origin})
       },
       deleteBuffer(b) { assert(!this.lost); deletedBuffers.push(b) },
       deleteTexture() {}, flush() {}, finish() {},
@@ -442,6 +638,26 @@ async function testWebGL1AndWebGL2SubtileHAL() {
     assert.deepStrictEqual(draws[2].rect, draw.subtiles[0].rect, 'Stale UV transform carried across frames')
     assert.deepStrictEqual(draws[3].previousRect, draw.subtiles[1].previousRect)
 
+    // Adjacent subtiles can switch textures without repeatedly reselecting
+    // the same GL unit. Mixing typed and plain transforms must never write
+    // scratch data into a resolver-owned array.
+    const a = new Float32Array([.25, .25, .125, .375]), b = new Float64Array([2, 2, -1, 0])
+    const origin = new Float64Array([.00031, -5012.125, 1111.333])
+    const adjacent = {...draw, origin, subtiles: [
+      {...draw.subtiles[0], rect: a}, {...draw.subtiles[0], texture: texB.handles[0], rect: b},
+      {...draw.subtiles[0], rect: a}
+    ]}
+    unitChanges.length = 0
+    assert(hal.drawBatch({projection: new Float32Array(16), draws: [adjacent]}))
+    assert.deepStrictEqual(unitChanges, [0, 1, 0])
+    assert.deepStrictEqual(draws.slice(-3).map(d => d.unit0), [texA, texB, texA].map(t => hal.resources.get(t.handles[0]).native))
+    assert.deepStrictEqual(draws.slice(-3).map(d => d.rect), [Array.from(a), Array.from(b), Array.from(a)])
+    assert.deepStrictEqual(draws.at(-1).origin, Array.from(origin, Math.fround))
+    assert.deepStrictEqual(Array.from(a), [.25, .25, .125, .375])
+    a[2] = .5
+    assert(hal.drawBatch({projection: new Float32Array(16), draws: [adjacent]}))
+    assert.deepStrictEqual(draws.at(-3).rect, Array.from(a))
+
     // On WebGL2 (16 units), verify a mixed frame combining a standard 4-quadrant draw + sub-tile draw!
     if (webgl2) {
       const cellBuf = {kind: 'buffer', target: 'vertex', bytes: 2145 * 2, data: new Uint8Array(2145 * 2)}
@@ -459,6 +675,7 @@ async function testWebGL1AndWebGL2SubtileHAL() {
       assert.strictEqual(gl.queries, qBefore, 'Mixed quadrant + subtile drawBatch must never call gl.getError()')
       assert.strictEqual(draws.length - drawsBefore, 3, 'Mixed batch must emit 1 quadrant draw + 2 subtile draws')
       assert.deepStrictEqual(draws[drawsBefore + 1].rect, draw.subtiles[0].rect)
+      await testFeedbackTags(hal, quadDraw)
       const retireExtra = hal.retire(extra.handles)
       while (hal.stats().completions) hal.poll()
       await retireExtra
@@ -495,7 +712,43 @@ async function testWebGL1AndWebGL2SubtileHAL() {
   }
 }
 
+function testMetricCornerBounds() {
+  const metric = new Float64Array(16 * 7)
+  // A sloping, asymmetric patch with one outlier to exercise the padding.
+  for (let i = 0; i < 16; ++i) for (let a = 0; a < 3; ++a) {
+    const value = (a + 1) * (i * i - 80) / 8
+    metric[i * 7 + a] = value - (i === 9 ? 12 : .25)
+    metric[i * 7 + 3 + a] = value + .5
+  }
+  for (let p = 0; p < 4; ++p) {
+    const corners = metricCorners(metric, p)
+    assert.strictEqual(corners, metricCorners(metric, p))
+    const offset = (x, y) => {
+      const [u, v] = latticeToUvCell(p, 2, x, y)
+      return (Math.floor(v / 2) * 8 + Math.floor(u / 2) * 4 + v % 2 * 2 + u % 2) * 7
+    }
+    let padding = 0
+    for (let a = 0; a < 3; ++a) {
+      const midpoint = i => (metric[i + a] + metric[i + 3 + a]) / 2
+      const m = midpoint(offset(0, 0)), dx = (midpoint(offset(2, 0)) - m) / 2
+      const dy = (midpoint(offset(0, 2)) - m) / 2, base = m - (dx + dy) / 2
+      assert.deepStrictEqual([corners[a], corners[3 + a], corners[6 + a]], [base, base + dx * 4, base + dy * 4])
+      for (let y = 0; y < 4; ++y) for (let x = 0; x + y < 4; ++x) {
+        const idx = offset(x, y) + a, values = []
+        for (const u of [x, x + 1]) for (const v of [y, y + 1]) if (u + v <= 4) values.push(base + dx * u + dy * v)
+        padding = Math.max(padding, Math.min(...values) - metric[idx], metric[idx + 3] - Math.max(...values))
+      }
+    }
+    assert.equal(corners[9], padding)
+    const incomplete = metric.slice()
+    incomplete[offset(2, 0)] = Infinity
+    assert.equal(metricCorners(incomplete, p), null)
+  }
+  assert.equal(metricCorners(metric, 4), null)
+}
+
 async function main() {
+  testMetricCornerBounds()
   testByteBudgets()
   testExactLatticeProof()
   testNativeLayoutMetricParity()

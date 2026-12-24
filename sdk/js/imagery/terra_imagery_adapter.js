@@ -52,27 +52,13 @@ class ImageryAdapter {
     return {level, matrix: level + this.source.matrix_level_offset, row: node.row, column: node.column}
   }
 
-  bind(node, sourceLevel, output) {
+  bind(node, sourceLevel) {
     const samplingLevel = this.samplingLevel(node)
     const level = sourceLevel === undefined ? Math.min(samplingLevel, this.source.maximum_level) : sourceLevel
     invariant(Number.isInteger(level) && level >= 0 && level <= samplingLevel &&
       level <= this.source.maximum_level, 'Invalid imagery binding level')
     const scale = Math.pow(2, samplingLevel - level)
     const row = Math.floor(node.row / scale), column = Math.floor(node.column / scale)
-    if (output) {
-      const {resource, uvOffset} = output
-      resource.level = level
-      resource.matrix = level + this.source.matrix_level_offset
-      resource.row = row
-      resource.column = column
-      uvOffset[0] = (node.column % scale) / scale
-      uvOffset[1] = (node.row % scale) / scale
-      output.node = node
-      output.uvScale = 1 / scale
-      output.sourceId = this.source.id
-      output.effectivePixels = this.source.tile_size / scale
-      return output
-    }
     return {node, resource: {level, matrix: level + this.source.matrix_level_offset, row, column},
       uvScale: 1 / scale, uvOffset: [(node.column % scale) / scale, (node.row % scale) / scale],
       sourceId: this.source.id, effectivePixels: this.source.tile_size / scale}
@@ -150,16 +136,32 @@ function sourceOptions(options) {
     matrixLevelOffset: texture.matrix_level_offset, texture}
 }
 
+// Use service coordinates for a stable cache identity, including bottom-left
+// grids. Snapshot the labels so an application cannot remap a live source.
+function endpoint(options) {
+  const url = options.url
+  if (!url.includes('{s}')) return () => url
+  const labels = options.subdomains
+  invariant(Array.isArray(labels) && labels.length > 0 && labels.length <= 32,
+    'A {s} endpoint requires subdomains')
+  const urls = Array.from(labels, s => {
+    invariant(typeof s === 'string' && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(s),
+      'Invalid imagery subdomain')
+    return url.replace(/\{s\}/g, s)
+  })
+  return tile => urls[(tile.row + tile.column) % urls.length]
+}
+
 // resolveTile receives service coordinates from ImageryAdapter.requestTile.
 function createTmsImagerySource(options) {
-  const source = sourceOptions(options)
-  source.resolveTile = tile => options.url.replace(/\{(z|x|y)\}/g,
+  const source = sourceOptions(options), base = endpoint(options)
+  source.resolveTile = tile => base(tile).replace(/\{(z|x|y)\}/g,
     (_, key) => encodeURIComponent({z: tile.matrix, x: tile.column, y: tile.row}[key]))
   return source
 }
 
 function createWmtsImagerySource(options) {
-  const source = sourceOptions(options)
+  const source = sourceOptions(options), base = endpoint(options)
   invariant(typeof options.layer === 'string' && typeof options.matrixSet === 'string',
     'WMTS layer and matrixSet are required')
   source.resolveTile = tile => {
@@ -167,7 +169,8 @@ function createWmtsImagerySource(options) {
       VERSION:'1.0.0', LAYER:options.layer, STYLE:options.style || 'default',
       FORMAT:options.format || 'image/jpeg', TILEMATRIXSET:options.matrixSet,
       TILEMATRIX:tile.matrix, TILECOL:tile.column, TILEROW:tile.row})
-    return options.url + (options.url.includes('?') ? '&' : '?') + Object.keys(parameters)
+    const url = base(tile)
+    return url + (url.includes('?') ? '&' : '?') + Object.keys(parameters)
       .map(key => encodeURIComponent(key) + '=' + encodeURIComponent(parameters[key])).join('&')
   }
   return source

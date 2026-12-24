@@ -285,8 +285,10 @@ export interface ViewerCreateOptions {
   atmosphere?: AtmosphereOptions
   terrainNavigation?: TerrainNavigationOptions
   minimumTerrainClearanceMeters?: number
-  /** Limit concurrent transport tasks inside the selected profile. */
+  /** Desktop Web defaults to 8 and accepts up to 48 for HTTP/2 or multiple origins. Input credits also apply. */
   maximumTextureRequests?: number
+  /** Hard response limit per imagery tile in bytes. Defaults to 512 KiB. Use a source-guaranteed bound. */
+  maximumTileBytes?: number
   /** Limit concurrent terrain record transport tasks inside the selected profile. */
   maximumTerrainRequests?: number
   /** Optional host-declared maximum CBDAM terrain data level (0..39) for v1 servers without manifest availability. */
@@ -470,12 +472,15 @@ export class TerraViewer {
   pause(): void
   resume(): void
   retryFailed(): void
+  /** Detach the input binding first. Await Web SDK teardown before reusing the canvas. */
   destroy(): void | Promise<void>
 }
 
 export interface ImagerySourceOptions {
   id: string
   url: string
+  /** Host labels for a {s} template, selected by the service row and column. */
+  subdomains?: readonly string[]
   attribution?: string
   texture?: Partial<NonNullable<ImagerySource['texture']>>
 }
@@ -521,24 +526,24 @@ export interface SceneState {
   settled: boolean
   camera: {mode: string; paused: boolean; progress: number; arrived: boolean; reason: string}
   coverage: {available: boolean; current: boolean}
-  terrain: {targetMet: boolean; error?: number; target?: number}
-  imagery: {targetMet: boolean; errorPixels?: number; targetPixels?: number;
+  terrain: {targetMet: boolean; error?: number | null; target?: number}
+  imagery: {targetMet: boolean; errorPixels?: number | null; targetPixels?: number;
     /** Independent geographic cut consistency, available on Web. */
     coherence?: {coherent: boolean; measured?: boolean; uniformLevel?: number | null;
       minimumLevel?: number | null; maximumLevel?: number | null; overlaps?: number}}
-  revisions: {desired?: number; prepared?: number; presented?: number; model?: number}
+  revisions: {desired?: number; prepared?: number | null; presented?: number | null; model?: number}
   waitingReasons: string[]
   limitationReasons: string[]
   error: string | null
 }
-/** SHA-256 of sorted unique CBDAM spatial members, not mesh/sample bytes. */
 export interface ViewerState {
   schema: 'terra.viewer-state.v1'
   mode: ViewerMode
   view: ViewState
   scene: SceneState
   cameraMotion: CameraMotionState | null
-  terrainSelection: {desiredViewRevision: number; preparedViewRevision?: number; presentedViewRevision: number | null; presentedModelRevision: number}
+  cameraGround?: CameraTerrainState | null
+  terrainSelection: {desiredViewRevision: number; preparedViewRevision?: number | null; presentedViewRevision: number | null; presentedModelRevision: number}
   paused: boolean
   [key: string]: unknown
 }
@@ -549,6 +554,10 @@ export interface ViewerStatus {
   view: ViewState
   scene: SceneState
   cameraMotion: CameraMotionState | null
+  cameraGround?: CameraTerrainState | null
+  /** The displayed imagery can lag behind a requested source switch. */
+  imageryId: string
+  requestedImageryId?: string
   paused: boolean
   radiusMeters: number
   viewport: {width: number; height: number; devicePixelRatio: number}
@@ -557,6 +566,7 @@ export interface ViewerStatus {
 
 /** Global entry points provided by the standalone browser bundle. */
 declare global {
+  interface Window { readonly TerraWebSdk: typeof TerraWebSdk }
   const TerraWebSdk: {
     viewer: {
       TerraViewer: typeof TerraViewer
@@ -567,6 +577,8 @@ declare global {
         wheelDefault?: 'prevent' | 'allow'
         /** Use early captured mouse positions where pointerrawupdate is supported. Default false. */
         earlyMouse?: boolean
+        /** Read the current primary-button drag mode when a gesture begins. */
+        mode?: () => 'move' | 'look'
         now?: () => number
         onStart?: () => void
       }): { destroy(): void }
@@ -574,6 +586,7 @@ declare global {
     imagery: {
       resolveImageryProfile(name: 'blue-marble' | 'tianditu-img-c', credential: string,
         textureId: string, proxyOrigin: string): ImagerySource
+      resolvePlanarImageryProfile(imageryOrigin: string): ImagerySource
     }
   }
 }

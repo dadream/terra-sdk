@@ -48,6 +48,14 @@ function wrapDegrees(value) {
   return ((value + 180) % 360 + 360) % 360 - 180
 }
 
+function viewHeading(view) {
+  return wrapDegrees(finiteNumber(view.headingDegrees, 'View heading'))
+}
+
+function interpolate(start, target, t) {
+  return start + (target - start) * t
+}
+
 function wrapRadians(value) {
   const fullTurn = Math.PI * 2
   return ((value + Math.PI) % fullTurn + fullTurn) % fullTurn - Math.PI
@@ -126,69 +134,65 @@ class ViewCamera {
 
   normalizeView(view) {
     invariant(view && typeof view === 'object', 'ViewState is required')
-    if (view.schema === eyeView.SCHEMA) return eyeView.normalize(view, this.manifest.radius)
+    const mode = this.viewMode(), planar = mode === 'planar'
+    if (!planar && view.schema === eyeView.SCHEMA) return eyeView.normalize(view, this.manifest.radius)
     invariant(!view.schema || view.schema === 'terra.view-state.v2',
       'ViewState schema is unsupported')
-    const mode = this.viewMode()
     invariant(!view.mode || view.mode === mode,
       `ViewState mode must be ${mode}`)
-    const target = view.target || {}
-    const longitudeDegrees = finiteNumber(
-      target.longitudeDegrees, 'View target longitude')
-    const latitudeDegrees = finiteNumber(
-      target.latitudeDegrees, 'View target latitude')
-    invariant(longitudeDegrees >= -180 && longitudeDegrees <= 180 &&
-      latitudeDegrees >= -90 && latitudeDegrees <= 90,
-    'View target is outside globe bounds')
+    const input = view.target || {}, bounds = this.manifest
+    let target
+    if (planar) {
+      const x = finiteNumber(input.x, 'View target X')
+      const y = finiteNumber(input.y, 'View target Y')
+      invariant(x >= bounds.minimumU && x <= bounds.maximumU &&
+        y >= bounds.minimumV && y <= bounds.maximumV, 'View target is outside planar bounds')
+      target = {x, y}
+    } else {
+      const longitudeDegrees = finiteNumber(input.longitudeDegrees, 'View target longitude')
+      const latitudeDegrees = finiteNumber(input.latitudeDegrees, 'View target latitude')
+      invariant(longitudeDegrees >= -180 && longitudeDegrees <= 180 &&
+        latitudeDegrees >= -90 && latitudeDegrees <= 90, 'View target is outside globe bounds')
+      target = {longitudeDegrees, latitudeDegrees}
+    }
     const limits = this.rangeLimits()
     const rangeMeters = finiteNumber(view.rangeMeters, 'View range')
     invariant(rangeMeters >= limits.minimum &&
       rangeMeters <= limits.maximum, 'View range is outside runtime limits')
-    const headingDegrees = finiteNumber(
-      view.headingDegrees, 'View heading')
+    // Keep each mode's first validation error stable for malformed views.
+    const heading = planar ? null : viewHeading(view)
     const tiltDegrees = finiteNumber(view.tiltDegrees, 'View tilt')
     invariant(tiltDegrees >= 0 && tiltDegrees <= 89.5,
       'View tilt is outside [0, 89.5]')
-    return {
-      schema: 'terra.view-state.v2',
-      mode,
-      target: {
-        longitudeDegrees,
-        latitudeDegrees,
-        heightMeters: targetHeight(target.heightMeters, this.manifest.radius)
-      },
-      rangeMeters,
-      headingDegrees: wrapDegrees(headingDegrees),
-      tiltDegrees
-    }
+    target.heightMeters = planar ? finiteNumber(input.heightMeters === undefined ? 0 : input.heightMeters,
+      'View target height') : targetHeight(input.heightMeters, bounds.radius)
+    return {schema: 'terra.view-state.v2', mode, target, rangeMeters,
+      headingDegrees: heading ?? viewHeading(view), tiltDegrees}
   }
 
   getView() {
-    if (this.camera.model === 'eye') return eyeView.fromCamera(this.camera)
-    return {
-      schema: 'terra.view-state.v2',
-      mode: this.viewMode(),
-      target: {
-        longitudeDegrees: this.camera.longitudeDegrees,
-        latitudeDegrees: this.camera.latitudeDegrees,
-        heightMeters: this.camera.targetHeightMeters
-      },
-      rangeMeters: this.camera.distance,
-      headingDegrees: wrapDegrees(this.camera.yawRadians * RADIANS_TO_DEGREES),
-      tiltDegrees: this.camera.tiltRadians === 0 ? 0 :
-        -this.camera.tiltRadians * RADIANS_TO_DEGREES
-    }
+    const camera = this.camera
+    if (camera.model === 'eye') return eyeView.fromCamera(camera)
+    const mode = this.viewMode(), heightMeters = camera.targetHeightMeters
+    const target = mode === 'planar' ? {x: camera.x, y: camera.y, heightMeters} :
+      {longitudeDegrees: camera.longitudeDegrees, latitudeDegrees: camera.latitudeDegrees, heightMeters}
+    return {schema: 'terra.view-state.v2', mode, target, rangeMeters: camera.distance,
+      headingDegrees: wrapDegrees(camera.yawRadians * RADIANS_TO_DEGREES),
+      tiltDegrees: camera.tiltRadians === 0 ? 0 : -camera.tiltRadians * RADIANS_TO_DEGREES}
   }
 
-  editCamera(kind) { return this.camera }
-  replaceCamera(camera) { this.camera = camera }
-
   assignView(view) {
-    const camera = this.editCamera('absolute')
-    if (view.schema === eyeView.SCHEMA) { Object.assign(camera, eyeView.toCamera(view)); return }
-    camera.model = 'orbit'
-    camera.longitudeDegrees = view.target.longitudeDegrees
-    camera.latitudeDegrees = view.target.latitudeDegrees
+    const planar = view.mode === 'planar'
+    const camera = planar ? this.camera : this.editCamera('absolute')
+    if (planar) {
+      camera.x = view.target.x
+      camera.y = view.target.y
+    } else {
+      if (view.schema === eyeView.SCHEMA) { Object.assign(camera, eyeView.toCamera(view)); return }
+      camera.model = 'orbit'
+      camera.longitudeDegrees = view.target.longitudeDegrees
+      camera.latitudeDegrees = view.target.latitudeDegrees
+    }
     camera.distance = view.rangeMeters
     camera.targetHeightMeters = view.target.heightMeters
     camera.yawRadians = view.headingDegrees * DEGREES_TO_RADIANS
@@ -197,24 +201,15 @@ class ViewCamera {
 
   interpolateView(start, target, t, headingDelta) {
     if (start.schema === eyeView.SCHEMA) return eyeView.interpolate(start, target, t, headingDelta)
-    return {
-      schema: 'terra.view-state.v2',
-      mode: start.mode,
-      target: {
-        longitudeDegrees: start.target.longitudeDegrees +
-          wrapDegrees(target.target.longitudeDegrees -
-            start.target.longitudeDegrees) * t,
-        latitudeDegrees: start.target.latitudeDegrees +
-          (target.target.latitudeDegrees - start.target.latitudeDegrees) * t,
-        heightMeters: start.target.heightMeters +
-          (target.target.heightMeters - start.target.heightMeters) * t
-      },
-      rangeMeters: start.rangeMeters +
-        (target.rangeMeters - start.rangeMeters) * t,
+    const a = start.target, b = target.target, heightMeters = interpolate(a.heightMeters, b.heightMeters, t)
+    const point = start.mode === 'planar' ?
+      {x: interpolate(a.x, b.x, t), y: interpolate(a.y, b.y, t), heightMeters} : {
+        longitudeDegrees: a.longitudeDegrees + wrapDegrees(b.longitudeDegrees - a.longitudeDegrees) * t,
+        latitudeDegrees: interpolate(a.latitudeDegrees, b.latitudeDegrees, t), heightMeters}
+    return {schema: 'terra.view-state.v2', mode: start.mode, target: point,
+      rangeMeters: interpolate(start.rangeMeters, target.rangeMeters, t),
       headingDegrees: start.headingDegrees + headingDelta * t,
-      tiltDegrees: start.tiltDegrees +
-        (target.tiltDegrees - start.tiltDegrees) * t
-    }
+      tiltDegrees: interpolate(start.tiltDegrees, target.tiltDegrees, t)}
   }
 
   setView(view, options, flightStep = false) {
@@ -298,23 +293,6 @@ class ViewCamera {
     if (typeof this.options.onCameraEvent === 'function') {
       this.options.onCameraEvent(type, detail || {})
     }
-  }
-
-  applyZoomScale(value, name, anchor) {
-    invariant(this.camera.model !== 'eye', 'Zoom requires an orbit view')
-    const scale = finiteNumber(value, name || 'Zoom scale')
-    invariant(scale > 0, `${name || 'Zoom scale'} must be positive`)
-    const limits = this.rangeLimits(), previous = this.camera.distance
-    this.camera.distance = clamp(previous * scale, limits.minimum, limits.maximum)
-    const effectiveScale = this.camera.distance / previous
-    if (anchor) {
-      const dpr = Math.max(1, this.budget.devicePixelRatio || 1)
-      const anchorScale = 1 - 1 / effectiveScale
-      const dx = (finiteNumber(anchor.x, 'Zoom anchor X') - this.budget.physicalWidth / dpr / 2) * anchorScale
-      const dy = (finiteNumber(anchor.y, 'Zoom anchor Y') - this.budget.physicalHeight / dpr / 2) * anchorScale
-      if (dx || dy) this.applyPanPixels(dx, dy)
-    }
-    return effectiveScale
   }
 
   applyInteraction(change, continuousWheel = false) {
@@ -434,81 +412,6 @@ class PlanarViewCamera extends ViewCamera {
     const height = this.manifest.maximumV - this.manifest.minimumV
     const diagonal = Math.sqrt(width * width + height * height)
     return { minimum: 0.1, maximum: diagonal * 20 }
-  }
-
-  normalizeView(view) {
-    invariant(view && typeof view === 'object', 'ViewState is required')
-    invariant(!view.schema || view.schema === 'terra.view-state.v2',
-      'ViewState schema is unsupported')
-    invariant(!view.mode || view.mode === 'planar',
-      'ViewState mode must be planar')
-    const target = view.target || {}
-    const x = finiteNumber(target.x, 'View target X')
-    const y = finiteNumber(target.y, 'View target Y')
-    invariant(x >= this.manifest.minimumU &&
-      x <= this.manifest.maximumU && y >= this.manifest.minimumV &&
-      y <= this.manifest.maximumV,
-    'View target is outside planar bounds')
-    const limits = this.rangeLimits()
-    const rangeMeters = finiteNumber(view.rangeMeters, 'View range')
-    invariant(rangeMeters >= limits.minimum &&
-      rangeMeters <= limits.maximum, 'View range is outside runtime limits')
-    const tiltDegrees = finiteNumber(view.tiltDegrees, 'View tilt')
-    invariant(tiltDegrees >= 0 && tiltDegrees <= 89.5,
-      'View tilt is outside [0, 89.5]')
-    return {
-      schema: 'terra.view-state.v2',
-      mode: 'planar',
-      target: {
-        x,
-        y,
-        heightMeters: target.heightMeters === undefined ? 0 :
-          finiteNumber(target.heightMeters, 'View target height')
-      },
-      rangeMeters,
-      headingDegrees: wrapDegrees(finiteNumber(
-        view.headingDegrees, 'View heading')),
-      tiltDegrees
-    }
-  }
-
-  getView() {
-    return {
-      schema: 'terra.view-state.v2',
-      mode: 'planar',
-      target: { x: this.camera.x, y: this.camera.y, heightMeters: this.camera.targetHeightMeters },
-      rangeMeters: this.camera.distance,
-      headingDegrees: wrapDegrees(this.camera.yawRadians * RADIANS_TO_DEGREES),
-      tiltDegrees: this.camera.tiltRadians === 0 ? 0 :
-        -this.camera.tiltRadians * RADIANS_TO_DEGREES
-    }
-  }
-
-  assignView(view) {
-    this.camera.x = view.target.x
-    this.camera.y = view.target.y
-    this.camera.distance = view.rangeMeters
-    this.camera.targetHeightMeters = view.target.heightMeters
-    this.camera.yawRadians = view.headingDegrees * DEGREES_TO_RADIANS
-    this.camera.tiltRadians = -view.tiltDegrees * DEGREES_TO_RADIANS
-  }
-
-  interpolateView(start, target, t, headingDelta) {
-    return {
-      schema: 'terra.view-state.v2',
-      mode: 'planar',
-      target: {
-        x: start.target.x + (target.target.x - start.target.x) * t,
-        y: start.target.y + (target.target.y - start.target.y) * t,
-        heightMeters: start.target.heightMeters +
-          (target.target.heightMeters - start.target.heightMeters) * t
-      },
-      rangeMeters: start.rangeMeters +
-        (target.rangeMeters - start.rangeMeters) * t,
-      headingDegrees: start.headingDegrees + headingDelta * t,
-      tiltDegrees: start.tiltDegrees +
-        (target.tiltDegrees - start.tiltDegrees) * t
-    }
   }
 
   applyPanPixels(deltaX, deltaY, anchor) {

@@ -13,13 +13,16 @@ const {FrameCoordinator} = require('./frame_coordinator')
 const {TerrainScene} = require('../terrain/terrain_scene')
 const {manifestForImagerySource} = require('../imagery/manifest_source')
 const {clamp, invariant, finiteNumber, validateManifest, validatePlanarManifest, deriveFrameBudget,
-  joinServiceUrl, replaceTemplate, isAllowedResourceUrl, redactSensitiveText} = require('../core/viewer_common')
+  joinServiceUrl, replaceTemplate, isAllowedResourceUrl, redactSensitiveText, sanitizeDiagnosticDetail} = require('../core/viewer_common')
 
 const radians = Math.PI / 180
 const desktopFlight = typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB
 const DRAG_STREAM_MS = 100
 const DRAG_ANGLE_RAD = 5 * radians
 const DRAG_RANGE_RATIO = 1.1
+const resolvedImage = (scene, spec) => spec && Number.isFinite(spec.imageryError) &&
+  spec.imageryError <= scene.targetPixelError * 1.001 &&
+  (!desktopFlight || !spec.imageryCoherence || spec.imageryCoherence.coherent === true)
 function modelManifest(raw, options) {
   const globe = options.mode === 'globe', custom = options.imagery && options.imagery.resolveTile
   const data = custom ? manifestForImagerySource(raw, options.imagery, globe ? 'global-geodetic' : ['planar-tms', 'planar-single']) : raw
@@ -86,13 +89,10 @@ class LightweightViewerRuntime extends ViewCamera {
     this.scene = new TerrainScene({...profile.pipeline, shaded: true, manifest, tasks: this.tasks, core: this.core, renderHAL: this.hal,
       createRecordReader: profile.name === 'desktop' && platform.createRecordReader,
       transport: platform.transport, imageTransport: platform.imageTransport, imageDecoder: this.decoder, targetPixelError: this.budget.terrainPixelError * this.budget.devicePixelRatio,
-      imagery: manifest.texture, maximumTileBytes: options.maximumTileBytes || 512 * 1024,
+      imagery: manifest.texture, maximumTileBytes: options.maximumTileBytes ?? 512 * 1024,
       recordUrl: row => joinServiceUrl(options.serviceOrigin, replaceTemplate(row.kind === 1 ? manifest.rootEndpoint :
         manifest.detailEndpoint, {z: row.level, i: row.id[0], j: row.id[1], k: row.id[2]})),
-      tileUrl: tile => this.textureUrl(tile), requestPresentation: resident => {
-        this.frameClock.invalidate()
-        if (resident) this.frameClock.submitCameraPreview(resident)
-      },
+      tileUrl: tile => this.textureUrl(tile), requestPresentation: (resident, blend) => this.requestPresentation(resident, blend),
       onState: status => this.setStatus(status), onFrame: snapshot => this.present(snapshot),
       onImageryIdle: () => { this.syncRegionalWarming(); this.publishState() }})
     this.eyeGround = new ResidentEyeGround(this.scene,this.frameClock,
@@ -205,15 +205,20 @@ class LightweightViewerRuntime extends ViewCamera {
     const projection = this.guardCamera(), input = this.cameraInput()
     this.lastStreamCamera = input
     this.lastStreamSelectionAt = this.frameClock.now()
-    const globe = this.manifest.radius > 0
-    const budget = globe ? {
-      horizonBaseRing: !this.scene.flightActive,
-      ...(this.profile.maxHorizonFragments ? {maxHorizonFragments: this.profile.maxHorizonFragments} : null),
-      ...(continuous && !this.scene.flightActive ? {continuous: true} : null)
-    } : (continuous ? {continuous: true} : undefined)
+    const budget = continuous && (!this.manifest.radius || !this.scene.flightActive) ? {continuous:true} : undefined
     this.syncRegionalWarming(false)
     this.scene.setView(input, this.budget.lodThreshold, budget, projection)
     this.lastFrame = this.scene.snapshot
+  }
+  requestPresentation(resident, blend) {
+    const fc = this.frameClock
+    // Leave one interval for the whole transfer, including the time
+    // before the draw receipt is armed. Upload checks and pixel readback
+    // can both wait behind a swap. Camera and data changes bypass the wait.
+    if (desktopFlight && blend && this.hal.validating && !this.scene.flightActive)
+      return fc.enqueueWork('blend', () => { if (this.scene.pipeline.fading) fc.invalidate() }, 1000 / 60)
+    fc.invalidate()
+    if (resident) fc.submitCameraPreview(resident)
   }
   scheduleRefresh(continuous = false) {
     this.frameClock.enqueueWork('selection', () => this.refresh(continuous))
@@ -229,7 +234,7 @@ class LightweightViewerRuntime extends ViewCamera {
   scheduleInteractionRefresh(_wheel = false, preview = false) {
     if (this.cameraPreviewChanged === false) return
     const now = this.frameClock.now(), fc = this.frameClock
-    if (desktopFlight && this.scene.imageTransport?.fetchBatch) {
+    if (desktopFlight) {
       fc.cancelWork('zoom-preview')
       if (_wheel) fc.enqueueWork('zoom-preview', () => this.scene.previewZoom(), 65)
     }
@@ -266,8 +271,7 @@ class LightweightViewerRuntime extends ViewCamera {
         sc.imageryFailure?.version === nav.version && sc.imageryFailure.images === sc.images ||
         this.cameraGround?.pending || nav.latest?.capacityPending) return false
     return Number.isFinite(sp.achievedError) && sp.achievedError <= Math.fround(this.budget.lodThreshold) * 1.001 &&
-      Number.isFinite(sp.imageryError) && sp.imageryError <= sc.targetPixelError * 1.001 &&
-      (!desktopFlight || !sp.imageryCoherence || sp.imageryCoherence.coherent === true)
+      resolvedImage(sc, sp)
   }
   syncRegionalWarming(override) {
     const ready = override === undefined ? this.isForegroundSettled() : Boolean(override)
@@ -295,13 +299,8 @@ class LightweightViewerRuntime extends ViewCamera {
     const scene = this.scene, phase = this.selection && this.selection.phase
     if (!needFlight && scene && scene.previewVersion === scene.navigation.version &&
         phase !== 'limited' && phase !== 'failed' && phase !== 'imagery-limited') {
-      const sp = scene.pipeline?.displayedCut?.spec
-      const imgReady = sp && Number.isFinite(sp.imageryError) && sp.imageryError <= scene.targetPixelError * 1.001 &&
-        (!desktopFlight || !sp.imageryCoherence || sp.imageryCoherence.coherent === true)
-      if (!imgReady && !scene.imageryWork) {
-        if (typeof scene.resumeImagery === 'function') scene.resumeImagery()
-        else this.scheduleRefresh(wasInteraction && !wasFlight)
-      }
+      if (!scene.imageryWork && !resolvedImage(scene, scene.pipeline?.displayedCut?.spec))
+        this.scheduleRefresh(wasInteraction && !wasFlight)
       this.syncRegionalWarming()
       this.publishState()
     } else this.scheduleRefresh(!needFlight && wasInteraction && !wasFlight)
@@ -310,8 +309,10 @@ class LightweightViewerRuntime extends ViewCamera {
     this.selection = status
     if (this.initialFlightSurface && status.phase === 'failed' && !status.error?.retryable)
       this.finishInitialFlightWait(null)
-    if (status.error && this.options.onDiagnostic)
-      this.options.onDiagnostic(status.phase, {code: status.error.code, message: status.error.message})
+    if (status.error && this.options.onDiagnostic) {
+      const {code, message} = status.error
+      this.options.onDiagnostic(status.phase, sanitizeDiagnosticDetail({code, message}))
+    }
     this.syncRegionalWarming()
     this.publishState()
   }
@@ -598,15 +599,21 @@ class LightweightViewerRuntime extends ViewCamera {
     const limitedImagery = current && stable && Number.isFinite(spec.imageryError) && spec.imageryError > scene.targetPixelError
     const imageryCoherence = desktopFlight ? {...(current ? spec.imageryCoherence : null),
       coherent:current && !pool.fading && spec.imageryCoherence?.coherent===true} : undefined
-    const phase = this.selection || {}, error = phase.phase === 'failed' && phase.error
+    const phase = this.selection || {}, error = phase.phase === 'failed' && phase.error?.message
     const imageryFailure = scene.imageryFailure?.version === nav.version && scene.imageryFailure.images === scene.images ?
       scene.imageryFailure.error : null
+    const reason = selectionCurrent && nav.error?.message || imageryFailure?.message
     const terrain = pool.inputCounts?.(scene.source) || {active:pool.physicalInFlight,queued:pool.queue.length}
     const stage = pool.surfaceStage
-    const warmActive = scene.regionalWarmingActive || 0, warmQueued = scene.regionalWarmingQueued || 0
+    // Only warm admissions already in the pipeline can cover a queue
+    // entry. The future requests on the regional list are not in it yet.
+    const warm = scene.regionalWarmingActive || 0
+    const active = (pool.physicalInFlight || 0) + (pool.terrainPhysicalInFlight || 0) - (terrain.active || 0) + (pool.physicalDecodes || 0)
+    const queued = pool.queue.length - (terrain.queued || 0) + (pool.imageryInputs?.length || 0) +
+      pool.imageQueue.length + (pool.decodeQueue?.length || 0)
     return {profile: this.profile.name, radiusMeters: this.manifest.radius,
       viewport: {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
-        devicePixelRatio: this.budget.devicePixelRatio}, paused: this.paused, contextLost: pool.surfaceLost, error: error && error.message || null,
+        devicePixelRatio: this.budget.devicePixelRatio}, paused: this.paused, contextLost: pool.surfaceLost, error: error ? redactSensitiveText(error) : null,
       view: this.getView(), transform: this.manifest.transform, datasetId: this.manifest.datasetId, camera: {...this.camera},
       budget: this.budget, terrain,
       terrainSelection: {desiredViewRevision: nav.version, preparedViewRevision: nav.preparedVersion,
@@ -614,7 +621,7 @@ class LightweightViewerRuntime extends ViewCamera {
       resources: {limitedByCapacity: limitedTerrain || current && !!nav.latest?.capacityPending &&
         spec.achievedError > Math.fround(this.budget.lodThreshold),
         limits: {cpu: pool.maximumCpuBytes, gpu: pool.maximumGpuBytes, geometry: pool.maximumGeometryBytes, textures: pool.maximumTextureBytes},
-        reason: selectionCurrent && nav.error?.message || imageryFailure?.message, requestedLodThreshold: this.budget.lodThreshold,
+        reason: reason && redactSensitiveText(reason), requestedLodThreshold: this.budget.lodThreshold,
         achievedLodError: spec && spec.achievedError, pendingPriorityUpdateCount: nav.latest && nav.latest.pendingPriorities},
       frame: {patchCount: nav.latest && nav.latest.patchCount, requestCount: nav.metrics.requests}, imageryId: spec?.images?.identity || this.manifest.texture.id, requestedImageryId: this.manifest.texture.id,
       renderer: {mode: this.debugOptions.mode, contextLost: pool.surfaceLost, draws: {submitted: scene.submitted || 0}, quality: {
@@ -630,8 +637,8 @@ class LightweightViewerRuntime extends ViewCamera {
         imageryCoherence,
         targetPixelError: scene.targetPixelError / this.budget.devicePixelRatio, resolvedMaxPixelError: spec && Number.isFinite(spec.imageryError) ? spec.imageryError / this.budget.devicePixelRatio : null,
         targetMet: stable && current && !nav.latest.capacityPending && Number.isFinite(spec.imageryError) && spec.imageryError <= scene.targetPixelError},
-      textures: {active: Math.max(0, (pool.physicalInFlight || 0) - (terrain.active || 0) + (pool.physicalDecodes || 0) - warmActive),
-        queued: Math.max(0, pool.queue.length - (terrain.queued || 0) + pool.imageQueue.length - warmQueued),
+      textures: {active: Math.max(0, active - warm),
+        queued: Math.max(0, queued - Math.max(0, warm - active)),
         pendingResources: stage?.spec.viewVersion === nav.version ? stage.pending : 0}, transition: {
         gpuSubmission: {pending: pool.surfacePendingUploads}, handoff: {phase: spec ? 'presented' : 'pending'}}},
       performance: {frameCoordinator: this.frameClock.pendingState()}, cameraGround: this.getTerrainState()}

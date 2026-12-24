@@ -206,6 +206,7 @@ class ImageryResidencyPool {
   }
   _drain(r, n, l) {
     this.uniformViews = null
+    this.settledVersion = undefined
     const res = [], flt = []
     for (const s of this.slots.values()) if (s.state === 'resident') res.push(s); else if (FLT.has(s.state)) flt.push(s)
     for (const s of flt) { this.slots.delete(s.key); this.onCancelSlot?.(s) }

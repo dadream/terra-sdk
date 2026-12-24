@@ -1,32 +1,29 @@
 'use strict'
 const {abortError}=require('../../../sdk/js/transport/hal_response')
 const {metricBytes}=require('../../../sdk/js/terrain/imagery_error')
-const {WORKER_PROTOCOL,MAXIMUM_BATCH,MAXIMUM_RECORD_BATCH,limit,capacity,exchangeRequest,geometryQuote,ownedGeometryPayload,
+const {CoreFacadeBase,WORKER_PROTOCOL,MAXIMUM_BATCH,MAXIMUM_RECORD_BATCH,limit,capacity,exchangeRequest,geometryQuote,ownedGeometryPayload,
   sharedSelection,uvQuote,fromWireError,regularLayoutBudget,standardLayoutBytes,positionFields,shadedFields}=require('./core_contract')
 const {unpackRequestPages}=require('./request_pages')
 const {DRAW_BYTES,DRAW_PAGE_ROWS,drawSlot,readDrawRow}=require('./draw_pages')
 const {PackedCaptureDraws}=require('./packed_capture_draws')
 
-class TerrainCoreWorkerFacade {
-  constructor({worker,tasks,maximumControlJobs=32,maximumGeometryJobs=8192,maximumDraws=8192,stopTimeoutMs=30000,onFailure=null,regularLayouts=false,packedCaptures=false}) {
+class TerrainCoreWorkerFacade extends CoreFacadeBase {
+  constructor(options) {
+    const {worker,tasks,stopTimeoutMs=30000,onFailure=null,regularLayouts=false,packedCaptures=false}=options
     if (!worker||typeof worker.postMessage!=='function'||typeof worker.terminate!=='function'||!tasks||typeof tasks.runBackground!=='function')
       throw Error('Invalid numeric worker platform')
-    Object.assign(this,{worker,tasks,onFailure,
-      maximumControlJobs:limit(maximumControlJobs,256,'control queue capacity'),
-      maximumGeometryJobs:limit(maximumGeometryJobs,65536,'geometry job capacity'),
-      maximumDraws:limit(maximumDraws,131072,'capture draw capacity'),
+    super(options)
+    Object.assign(this,{worker,onFailure,
       stopTimeoutMs:limit(stopTimeoutMs,300000,'worker stop deadline'),
-      captureListeners:new Set(),jobs:new Map(),queue:[],captures:new Map(),leases:new WeakMap(),
-      serial:0,controlJobs:0,geometryJobs:0,pump:null,regularLayouts:regularLayouts?new WeakMap():null,
+      queue:[],controlJobs:0,pump:null,regularLayouts:regularLayouts?new WeakMap():null,
       registeredPatterns:0,packedCaptures,protocol:WORKER_PROTOCOL,maximumRecordBatch:MAXIMUM_RECORD_BATCH,
-      initialized:false,destroyed:false,closed:false,failure:null,remoteStopped:false,stopReceipt:null,
+      initialized:false,remoteStopped:false,stopReceipt:null,
       termination:null,terminationStarted:false,terminated:false,terminationReturned:false,terminationObservable:false,
       stopTimer:null,lastCoreStats:null,remoteStats:null,
       metrics:{sentBatches:0,receivedBatches:0,peakBatch:0,peakJobs:0,geometryPrepared:0,layoutCloneBytes:0,
         layoutPacketCopyBytes:0,layoutRegistrationBytes:0,layoutReferences:0,packedCaptureRows:0,
         decodedCaptureRows:0,packedCaptureBytes:0,peakPackedCaptureBytes:0}})
     this.ready=new Promise((a,b)=>{this.resolveReady=a;this.rejectReady=b})
-    this.drained=new Promise((a,b)=>{this.resolveDrained=a;this.rejectDrained=b})
     this.ready.catch(()=>{});this.drained.catch(()=>{})
     const msg=v=>{try {this.receive(v)} catch (e){this.fail(e)}}
     const err=v=>this.fail(v instanceof Error?v:v.error||Error(v.message||'Numeric worker failed'))
@@ -46,17 +43,16 @@ class TerrainCoreWorkerFacade {
     if (!this.initialized) throw Error('Numeric worker is not ready')
   }
   send(m,tx=[]) {try {this.worker.postMessage(m,tx);return true} catch (e){this.fail(e);return false}}
-  job(method,packet,{held=null,layout=null,shading=null,pattern=undefined}={}) {
+  job(method,packet,{lease,layout=null,shading=null,pattern=undefined}={}) {
     this.available()
     const ctrl=method==='exchange'||method==='shared'
     if (ctrl?this.controlJobs>=this.maximumControlJobs:this.geometryJobs>=this.maximumGeometryJobs)
       throw capacity('Numeric worker job capacity is full')
     if (this.serial===Number.MAX_SAFE_INTEGER) throw Error('Numeric worker identity exhausted')
-    const e={id:++this.serial,method,packet,held,layout,shading,pattern,control:ctrl,state:'queued',task:null,cancelled:false,wireCapture:null}
-    const promise=new Promise((a,b)=>{e.resolve=a;e.reject=b})
-    this.jobs.set(e.id,e);this.queue.push(e)
-    if (ctrl) ++this.controlJobs; else ++this.geometryJobs
-    this.metrics.peakJobs=Math.max(this.metrics.peakJobs,this.jobs.size)
+    const e={id:++this.serial,method,packet,layout,shading,pattern,control:ctrl,state:'queued',task:null,cancelled:false,wireCapture:null}
+    const promise=this.trackJob(e,lease)
+    this.queue.push(e)
+    if (ctrl) ++this.controlJobs
     try {this.flush()} catch (err){this.fail(err)}
     const id=e.id
     return {promise,cancel:()=>{const o=this.jobs.get(id);if (o) this.cancel(o)}}
@@ -144,28 +140,28 @@ class TerrainCoreWorkerFacade {
     return q
   }
   uvQuote() {this.available();return uvQuote(this.dimension,true)}
-  queryHeight(l,lon,lat) {
-    const st=this.leaseState(l),held=l.retain()
-    try {return this.job('ground',{capture:st.id,longitude:lon,latitude:lat},{held})} catch (e){held.release();throw e}
+  queryHeight(lease,longitude,latitude) {
+    return this.job('ground',{capture:this.leaseState(lease).id,longitude,latitude},{lease})
   }
-  sampleUV(l,slot) {
-    const st=this.leaseState(l);if (!st.slots.has(slot)) throw Error('Capture does not contain the requested surface')
-    const held=l.retain();try {return this.job('uv',{capture:st.id,slot},{held})} catch (e){held.release();throw e}
+  sampleUV(lease,slot) {
+    return this.job('uv',{capture:this.surfaceState(lease,slot).id,slot},{lease})
   }
-  prepareGeometry(l,slot,layout,shading=null,pattern=undefined) {
-    const st=this.leaseState(l);this.geometryQuote(layout,shading)
-    if (!st.slots.has(slot)) throw Error('Capture does not contain the requested surface')
-    const held=l.retain();try {return this.job('geometry',{capture:st.id,slot},{held,layout,shading,pattern})} catch (e){held.release();throw e}
+  prepareGeometry(lease,slot,layout,shading=null,pattern=undefined) {
+    const st=this.surfaceState(lease,slot)
+    this.geometryQuote(layout,shading)
+    return this.job('geometry',{capture:st.id,slot},{lease,layout,shading,pattern})
   }
   sharedQuote(ps) {
-    this.available();const sel=sharedSelection(ps,Number.MAX_SAFE_INTEGER),uv=(this.dimension+1)*(this.dimension+2)/2*8
-    const idx=this.lastCoreStats.sharedBytes-8*uv,b=sel.reduce((s,p)=>s+(p===0xffffffff?idx:uv),0)
-    return {bytes:b,workspaceBytes:b*2}
+    this.available()
+    const bytes=this.sharedBytes(sharedSelection(ps,Number.MAX_SAFE_INTEGER))
+    return {bytes,workspaceBytes:bytes*2}
   }
   sharedBuffers(ps,max) {
-    const sel=sharedSelection(ps,max),q=this.sharedQuote(sel)
-    if (q.workspaceBytes>max) throw capacity('Shared numeric copies exceed their supplied credit')
-    return this.job('shared',{patterns:sel,maximumBytes:q.bytes})
+    const patterns=sharedSelection(ps,max)
+    this.available()
+    const maximumBytes=this.sharedBytes(patterns)
+    if (maximumBytes*2>max) throw capacity('Shared numeric copies exceed their supplied credit')
+    return this.job('shared',{patterns,maximumBytes})
   }
   receive(m) {
     if (!m||typeof m.type!=='string') throw Error('Invalid numeric worker reply')
@@ -235,31 +231,17 @@ class TerrainCoreWorkerFacade {
     this.captures.set(st.id,st);e.wireCapture=null
     return {...v,capture:this.makeLease(st)}
   }
-  onCaptureRelease(fn) {this.captureListeners.add(fn);return ()=>this.captureListeners.delete(fn)}
-  makeLease(st) {
-    if (this.destroyed||st.closed) throw Error('Captured terrain is unavailable')
-    ++st.references
-    const o={state:st,active:true},f=this
-    const l=Object.freeze({id:st.id,revision:st.revision,drawTable:st.drawTable,
-      get draws(){return st.drawTable?st.drawTable.materialize():st.draws},
-      retain(){return f.makeLease(f.leaseState(l))},
-      release(){
-        if (!o.active) return;o.active=false
-        if (!st.closed&&--st.references===0){st.closed=true;f.captures.delete(st.id);if (st.drawTable) st.drawTable.release();if (!f.remoteStopped) f.send({type:'release',capture:st.id})}
-      }})
-    this.leases.set(l,o);return l
-  }
-  leaseState(l) {
-    const o=this.leases.get(l)
-    if (this.destroyed||!o||!o.active||o.state.closed) throw Error('Released or foreign capture lease')
-    return o.state
+  closeCapture(st) {
+    st.closed=true;st.references=0;this.captures.delete(st.id)
+    if (st.drawTable) st.drawTable.release()
+    if (!this.remoteStopped) this.send({type:'release',capture:st.id})
   }
   finish(e,err,v) {
     if (!this.jobs.delete(e.id)) return
     if (e.cancelled&&!err) err=abortError()
     if (err&&v&&v.capture) v.capture.release()
     if (e.wireCapture&&!this.remoteStopped) this.send({type:'release',capture:e.wireCapture})
-    if (e.held) e.held.release()
+    if (e.held) this.releaseCapture(e.held)
     if (e.method==='exchange'&&v) this.lastCoreStats=v.stats
     e.packet=e.task=e.layout=e.held=e.wireCapture=null
     if (e.control) --this.controlJobs; else --this.geometryJobs
@@ -285,8 +267,7 @@ class TerrainCoreWorkerFacade {
     this.remoteStopped=true;this.stopReceipt=kind
     if (this.terminationReturned&&!this.terminationObservable) this.terminated=true
     if (this.stopTimer!==null){this.tasks.platform.clearTimer(this.stopTimer);this.stopTimer=null}
-    for (const st of this.captures.values()){st.closed=true;st.references=0;if (st.drawTable) st.drawTable.release()}
-    this.captures.clear()
+    for (const st of this.captures.values()) this.closeCapture(st)
     for (const e of [...this.jobs.values()]) if (e.state==='remote') this.finish(e,this.failure||abortError())
     this.finishDestroy()
   }

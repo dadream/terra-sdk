@@ -2,7 +2,7 @@
 const{min:_mn,max:_mx}=Math,{freeze:_fr}=Object,{isArray:_ia}=Array
 const{invariant}=require('../core/viewer_common')
 const{tileKey,parentCell,cellCovers,cellRectangle,cellFromBinding}=require('./terra_imagery_adapter')
-const{isEvenPattern:_iep,getSubtileIndexTable:_gsit,emitSubtileSlices:_ess,subtileUvTransform:_sut}=require('../terrain/subtile_index_table')
+const{isEvenPattern:_iep,getSubtileIndexTable:_gsit,emitSubtileSlices:_ess,bindSubtile}=require('../terrain/subtile_index_table')
 const{subtileErrorEstimate:_see}=require('../terrain/imagery_error')
 
 const DEFAULT_FADE_DURATION_MS=150
@@ -13,6 +13,17 @@ const mkB=(c,s)=>{
 const qCells=(d,a)=>d.quadrantCells?.length===4?d.quadrantCells:a&&d.anchor?.length>=3?[0,1,2,3].map(q=>a.quadrantCell(d.anchor,q)):
   d.bindings?.length===4&&(typeof d.bindings[0]?.textureKey==='string'||typeof d.bindings[0]?.texture==='string')?[0,1,2,3].map(q=>cellFromBinding(d.bindings[q])):(()=>{throw Error('cells')})()
 const _rf=(p,c)=>{const r=parentCell(c,0);return p.getResident(0,r.row,r.column,false)}
+// Keep the public tile keys unchanged. The resolver's two local indexes can
+// use disjoint numeric ranges for 4 x 2 roots while an integer stays exact.
+const cellId=(l,y,x)=>{
+  const s=2**l
+  return l<25&&x>=0&&x<4*s&&y>=0&&y<2*s?(2*s+y)*4*s+x:`${l}/${y}/${x}`
+}
+const patchCell=(sb,a,lo)=>{
+  const prev=sb.anchor,l=a[0]+lo
+  return prev&&prev.level===l&&prev.row===a[1]&&prev.column===a[2]?prev:
+    sb.anchor={level:l,row:a[1],column:a[2]}
+}
 
 class TileBindingResolver{
   constructor({pool:p,adapter:a=null,fadeDurationMs:f=DEFAULT_FADE_DURATION_MS,nowMs:nm=()=>0}={}){
@@ -28,10 +39,10 @@ class TileBindingResolver{
     const ds=cut.draws,qs=new Array(ds.length*4),subs=new Map()
     for(let i=0;i<ds.length;++i){
       const d=ds[i],cs=qCells(d,a)
-      for(let q=0;q<4;++q)qs[i*4+q]={c:cs[q],s:null,b:null,ps:null,pb:null,t:-1,m:1}
       if(d.bindings?.length!==4)d.bindings=[null,null,null,null]
       d.previous=d.quadMix=null;d.mix=1
-      if((d.subtileCapable&&_iep(d.uvPattern))||d.oddSub)subs.set(i,{cells:new Map(),slots:new Set(),generation:0})
+      if((d.subtileCapable&&_iep(d.uvPattern))||d.oddSub)subs.set(i,{quadrants:cs,cells:new Map(),slots:new Set(),generation:0})
+      else for(let q=0;q<4;++q)qs[i*4+q]={c:cs[q],s:null,b:null,ps:null,pb:null,t:-1,m:1}
     }
     this.cuts.set(cut,st={cut,qs,subs,hasSub:subs.size>0,proj:null,ref:new Map(),fad:new Set(),af:0,dir:true,full:true,add:[]})
     Object.assign(cut,{boundSourceToken:null,boundImageryVersion:-1,boundEpoch:-1,boundResidencyVersion:-1,activeFadeCount:0})
@@ -39,9 +50,15 @@ class TileBindingResolver{
   }
   registerCut(c,a=this.adapter){this._ok();this._st(c,a);return c}
   _ref(st,s,d){if(s){const n=(st.ref.get(s)||0)+d;n<=0?st.ref.delete(s):st.ref.set(s,n)}}
-  _cf(st,x,u){if(!x.ps)return;if(u)this.pool.unpinFade(x.ps);x.ps=x.pb=null;x.t=-1;x.m=1;--st.af;--this.activeFadeCount}
+  // Track both samplers in the cut's reference counts, including a previous
+  // texture still used by other fading cells after this one has settled.
+  _fade(st,x,pr,now,pb=null){
+    this._cf(st,x,1);this._ref(st,pr,1);this.pool.pinFade(pr)
+    x.ps=pr;x.pb=pb;x.t=now;x.m=0;++st.af;++this.activeFadeCount
+  }
+  _cf(st,x,u){if(!x.ps)return;this._ref(st,x.ps,-1);if(u)this.pool.unpinFade(x.ps);x.ps=x.pb=null;x.t=-1;x.m=1;--st.af;--this.activeFadeCount}
   _uf(st){
-    for(const di of[...st.fad]){
+    for(const di of st.fad){
       const sb=st.subs.get(di)
       if(sb){for(const cs of sb.cells.values())this._cf(st,cs,1);st.fad.delete(di)}
       else{for(let q=0;q<4;++q)this._cf(st,st.qs[di*4+q],1);this._sd(st,di,st.cut.draws[di])}
@@ -61,12 +78,12 @@ class TileBindingResolver{
       pr.epoch===p.epoch&&pr.state==='resident'&&pr.handle!==nx.handle)
   }
   _as(st,di,q,nx,now,ef,sc){
-    const t=this,qs=st.qs[di*4+q],d=st.cut.draws[di],pr=qs.s,p=t.pool
+    const t=this,qs=st.qs[di*4+q],d=st.cut.draws[di],pr=qs.s
     if(pr===nx){if(nx&&qs.b?.texture!==nx.handle){d.bindings[q]=qs.b=mkB(qs.c,nx);return true}return false}
     const f=t._fk(pr,nx,ef,sc)&&!!qs.b
     t._ref(st,pr,-1);t._ref(st,nx,1)
     const pb=qs.b;qs.s=nx;qs.b=nx?mkB(qs.c,nx):null;d.bindings[q]=qs.b
-    if(f){if(qs.ps)p.unpinFade(qs.ps);else{++st.af;++t.activeFadeCount}qs.ps=pr;qs.pb=pb;qs.t=now;qs.m=0;p.pinFade(pr)}
+    if(f)t._fade(st,qs,pr,now,pb)
     else t._cf(st,qs,1)
     t._sd(st,di,d);return true
   }
@@ -84,7 +101,7 @@ class TileBindingResolver{
     const p=this.pool;if(!p?.residentByLevel)return null
     if(this._rav===p.residencyVersion&&this._rap===p)return this._ras
     const a=new Set()
-    for(const[lv,rm]of p.residentByLevel){if(lv<=0)continue;for(const[r,cm]of rm)for(const c of cm.keys()){let rr=r,cc=c;for(let l=lv-1;l>=0;--l){rr>>=1;cc>>=1;const k=`${l}/${rr}/${cc}`;if(a.has(k))break;a.add(k)}}}
+    for(const[lv,rm]of p.residentByLevel){if(lv<=0)continue;for(const[r,cm]of rm)for(const c of cm.keys()){let rr=r,cc=c;for(let l=lv-1;l>=0;--l){rr=Math.floor(rr/2);cc=Math.floor(cc/2);const k=cellId(l,rr,cc);if(a.has(k))break;a.add(k)}}}
     this._rav=p.residencyVersion;this._rap=p;return this._ras=a
   }
   _rSub(st,di,d,o,now){
@@ -93,9 +110,9 @@ class TileBindingResolver{
       enableFade:ef=true,projection:proj=null,targetPixelError:tpe=1.25,maxSubGridDepth:msd=5,geometryMetric:gm=null,subtileTable:tb=null}=o
     const table=tb||_gsit(msd,d.subtileDimension||64),lo=a?a.levelOffset:0
     const mx=_mn(ml,a?.source?a.source.maximum_level:18),ts=a?.source?a.source.tile_size:256
-    const met=typeof gm==='function'?gm(d,di):d.metric||null,generation=++sb.generation
+    const generation=++sb.generation
     const pick=(cell,cap)=>{
-      const ck=tileKey(cell)
+      const ck=cellId(cell.level,cell.row,cell.column)
       let cs=sb.cells.get(ck);if(!cs)sb.cells.set(ck,cs={key:ck,c:cell,s:null,ps:null,pb:null,t:-1,m:1})
       cs.seen=generation
       const nx=t._pk(cs,_mn(ml,cap),tgt,sc,ad)||_rf(p,cell)
@@ -103,7 +120,7 @@ class TileBindingResolver{
       const pr=cs.s
       if(pr!==nx){
         cs.s=nx
-        if(t._fk(pr,nx,ef,sc)){if(cs.ps)p.unpinFade(cs.ps);else{++st.af;++t.activeFadeCount}cs.ps=pr;cs.t=now;cs.m=0;p.pinFade(pr)}
+        if(t._fk(pr,nx,ef,sc))t._fade(st,cs,pr,now)
         else t._cf(st,cs,1)
       }else if(cs.ps){
         const inv=cs.ps.state!=='resident'||cs.ps.epoch!==p.epoch||cs.ps.sourceToken!==p.sourceToken
@@ -119,48 +136,48 @@ class TileBindingResolver{
       else t.stableTiles.set(nx,_fr(r))
       return r
     }
-    const ra=t._ra(),ac={level:d.anchor[0]+lo,row:d.anchor[1],column:d.anchor[2]},acK=tileKey(ac)
-    const mkW=(wp,idx)=>{
-      const cl=ac.level>mx?parentCell(ac,mx):ac,r=pick(cl,mx)
-      const s={k:wp.k,subCol:wp.subCol,subRow:wp.subRow,offset:wp.offset,byteOffset:wp.byteOffset,count:wp.count,wholePatch:true,cell:cl,mix:r?.mix??1}
-      if(idx)s.indices=idx
-      if(r){s.texture=r.handle;s.rect=_sut(d.anchor,lo,r);s.tile=r;s.textureKey=r.textureKey;if(s.mix<1&&r.previousHandle!==undefined){s.previousTexture=r.previousHandle;s.previousRect=_sut(d.anchor,lo,r.previousTile);s.previousTextureKey=r.previousTextureKey}}
-      else s.rect=_sut(d.anchor,lo,cl)
-      return s
+    const ra=t._ra(),ac=patchCell(sb,d.anchor,lo),clipped=sb.culled
+    const mkW=()=>{
+      const cl=ac.level>mx?parentCell(ac,mx):ac,r=pick(cl,mx),prev=d.subtiles?.[0],idx=d.oddSub?d.indices:undefined
+      if(!clipped&&!sb.culled&&r&&prev?.wholePatch&&d.subtiles.length===1&&prev.cell===cl&&prev.tile===r&&prev.indices===idx&&
+          prev.count===(d.oddSub?.whole?.count??table.indexCount))return d.subtiles
+      return [bindSubtile(d.oddSub?.whole||table.wholePatchSlice(1),cl,r,d.anchor,lo,idx)]
     }
     let sls
     sb.culled=false
-    if(!ra?.has(acK)&&!(sc&&o.settledAncestors?.has(acK))){
-      sls=[d.oddSub?mkW(d.oddSub.whole,d.indices):mkW(table.wholePatchSlice(1),null)]
+    if(!ra?.has(cellId(ac.level,ac.row,ac.column))&&!(sc&&o.settledAncestors?.has(tileKey(ac)))){
+      sls=mkW()
     }else if(d.oddSub){
-      const os=d.oddSub,mk=(b,cl,r)=>{const s={k:b.k,subCol:b.subCol,subRow:b.subRow,offset:b.offset,byteOffset:b.byteOffset,count:b.count,indices:d.indices,cell:cl,mix:r?.mix??1};if(b.wholePatch)s.wholePatch=true;if(r){s.texture=r.handle;s.rect=_sut(d.anchor,lo,r);s.tile=r;s.textureKey=r.textureKey;if(s.mix<1&&r.previousHandle!==undefined){s.previousTexture=r.previousHandle;s.previousRect=_sut(d.anchor,lo,r.previousTile);s.previousTextureKey=r.previousTextureKey}}else s.rect=_sut(d.anchor,lo,cl);return s}
+      const os=d.oddSub,mk=(b,cl,r)=>bindSubtile(b,cl,r,d.anchor,lo,d.indices)
       sls=[]
       const visit=b=>{
-        const m=1<<b.k,cl={level:ac.level+b.k,row:ac.row*m+b.subRow,column:ac.column*m+b.subCol},key=tileKey(cl)
+        const m=1<<b.k,cl={level:ac.level+b.k,row:ac.row*m+b.subRow,column:ac.column*m+b.subCol},key=sc&&tileKey(cl)
         if(b.children.length&&b.k<msd&&cl.level<mx&&!(sc&&o.settledTargets?.has(key))&&
-            (ra?.has(key)||(sc&&o.settledAncestors?.has(key)))){
+            (ra?.has(cellId(cl.level,cl.row,cl.column))||(sc&&o.settledAncestors?.has(key)))){
           for(const c of b.children)visit(c)
         }else sls.push(mk(b,cl,pick(cl,_mn(mx,cl.level))))
       }
       for(const b of os.quad)visit(b)
       if(sls.length>1&&sls[0].tile&&sls.every(s=>s.textureKey===sls[0].textureKey&&s.mix===sls[0].mix&&(s.mix>=1||s.previousTextureKey===sls[0].previousTextureKey)))sls=[mk(os.whole,ac,sls[0].tile)]
     }else{
-      const org=d.worldOrigin||d.anchorOrigin||d.origin
+      const org=d.worldOrigin||d.anchorOrigin||d.origin,met=typeof gm==='function'?gm(d,di):d.metric||null
       const crn=typeof o.patchCorners==='function'?o.patchCorners(d,met):d.patchCorners
-      const evalFn=!proj||!met?()=>({visible:true,unitError:0})
+      const sample={visible:true,unitError:0}
+      const evalFn=!proj||!met?()=>sample
         :(k,c,r,cl)=>{
-            const es=_see(met,d.uvPattern,k,c,r,org,proj,ts,crn)
+            const es=_see(met,d.uvPattern,k,c,r,org,proj,ts,crn,sample)
             if(!es.visible)return es
-            const ck=tileKey(cl)
+            const ck=sc&&tileKey(cl)
             if(sc&&o.settledTargets?.has(ck))es.unitError=0
-            else if((sc&&o.settledAncestors?.has(ck))||(cl.level<mx&&ra?.has(ck)))es.unitError=Infinity
+            else if((sc&&o.settledAncestors?.has(ck))||(cl.level<mx&&ra?.has(cellId(cl.level,cl.row,cl.column))))es.unitError=Infinity
             return es
           }
       const emitted=_ess({table,pattern:d.uvPattern,anchor:d.anchor,levelOffset:lo,maxImageryLevel:mx,
         maxSubGridDepth:msd,targetPixelError:tpe,tileSize:ts,metric:met,origin:org,
-        projection:proj,corners:crn,evaluateCell:evalFn,resolveResident:pick,coalesceWholePatch:true})
+        projection:proj,corners:crn,evaluateCell:evalFn,resolveResident:pick,coalesceWholePatch:true},
+        sb.boundAnchor===ac?d.subtiles:null)
       sls=emitted.slices;sb.culled=emitted.culledCells>0
-      if(!sls.length&&d.baseRing)sls=[mkW(table.wholePatchSlice(1),null)]
+      if(!sls.length&&d.baseRing)sls=mkW()
     }
     let anyF=false,mm=1
     for(const cs of sb.cells.values()){
@@ -168,7 +185,7 @@ class TileBindingResolver{
       else if(cs.ps){anyF=true;if(cs.m<mm)mm=cs.m}
     }
     anyF?st.fad.add(di):st.fad.delete(di)
-    const qb=[null,null,null,null]
+    const qb=sls.length===1&&sls[0].wholePatch?null:[null,null,null,null]
     let first=null,slots=null
     const use=slot=>{
       if(!first)first=slot
@@ -180,29 +197,30 @@ class TileBindingResolver{
     for(const s of sls){
       const sl=s.tile?.slot;if(s.mix<1&&s.tile?.fadeStart!==undefined)s.fadeStart=s.tile.fadeStart
       if(!sl)continue;use(sl)
-      if(s.wholePatch)qb.fill(sl)
-      else{const q=((s.subRow>>(s.k-1))<<1)|(s.subCol>>(s.k-1));if(!qb[q]||sl.level>qb[q].level)qb[q]=sl}
+      if(qb){const q=((s.subRow>>(s.k-1))<<1)|(s.subCol>>(s.k-1));if(!qb[q]||sl.level>qb[q].level)qb[q]=sl}
     }
     for(let q=0;q<4;++q){
-      const qc=st.qs[di*4+q].c,sl=qb[q]||p.finestResident(qc,mx)||_rf(p,qc)
+      const qc=sb.quadrants[q],sl=(qb?qb[q]:sls[0].tile?.slot)||p.finestResident(qc,mx)||_rf(p,qc)
       if(sl){
         use(sl)
         const before=d.bindings[q]
         if(!before||before.texture!==sl.handle||before.textureKey!==sl.textureKey)d.bindings[q]=mkB(qc,sl)
       }
     }
-    if(slots||!first||sb.slots.size!==1||!sb.slots.has(first)){
-      const next=slots||new Set(first?[first]:[])
-      for(const s of sb.slots)if(!next.has(s))t._ref(st,s,-1)
-      for(const s of next)if(!sb.slots.has(s))t._ref(st,s,1)
-      sb.slots=next
+    if(slots){
+      for(const s of sb.slots)if(!slots.has(s))t._ref(st,s,-1)
+      for(const s of slots)if(!sb.slots.has(s))t._ref(st,s,1)
+      sb.slots=slots
+    }else if(sb.slots.size!==1||!sb.slots.has(first)){
+      for(const s of sb.slots)if(s!==first){t._ref(st,s,-1);sb.slots.delete(s)}
+      if(first&&!sb.slots.has(first)){sb.slots.add(first);t._ref(st,first,1)}
     }
-    d.subtiles=sls;d.previous=d.quadMix=null;d.mix=mm;return true
+    sb.boundAnchor=ac;d.subtiles=sls;d.previous=d.quadMix=null;d.mix=mm;return true
   }
   _sf(st,now){
     if(!st.af)return false
     const t=this,p=t.pool,dur=t.fadeDurationMs;let ch=false
-    for(const di of[...st.fad]){
+    for(const di of st.fad){
       const sb=st.subs.get(di),d=st.cut.draws[di]
       if(sb){
         let any=false,mm=1
@@ -231,28 +249,28 @@ class TileBindingResolver{
     st.cut.activeFadeCount=st.af;return ch
   }
   _tc(st,fs){
-    const p=this.pool
-    for(const s of st.ref.keys())p.markUsed(s,fs)
-    if(st.af)for(const di of st.fad){
-      const sb=st.subs.get(di)
-      if(sb){for(const cs of sb.cells.values())if(cs.ps)p.markUsed(cs.ps,fs)}
-      else for(let q=0;q<4;++q)if(st.qs[di*4+q].ps)p.markUsed(st.qs[di*4+q].ps,fs)
-    }
+    for(const s of st.ref.keys())this.pool.markUsed(s,fs)
   }
   onPoolDelta(d){
     const t=this,p=t.pool;if(t.destroyed||d?.pool!==p)return
     const ev=d.evicted?.length?d.evicted:null,ad=d.added?.length?d.added:null
     const es=ev?.length>1?new Set(ev):null,e1=ev?.length===1?ev[0]:null,hit=s=>e1?s===e1:!!es?.has(s)
+    const affected=refs=>{
+      if(e1)return refs.has(e1)
+      for(const s of refs.keys())if(es.has(s))return true
+      return false
+    }
     for(const st of t.cuts.values()){
       const cut=st.cut
       if(ev){
-        if(st.af||ev.some(s=>st.ref.has(s))){
+        if(affected(st.ref)){
           for(let di=0;di<cut.draws.length;++di){
             const sb=st.subs.get(di)
             if(sb){
-              let tc=false
+              let tc=affected(sb.slots)
+              if(!tc&&!st.fad.has(di))continue
               for(const cs of sb.cells.values()){if(cs.ps&&hit(cs.ps)){t._cf(st,cs,0);tc=true}if(cs.s&&hit(cs.s)){cs.s=null;tc=true}}
-              if(tc||ev.some(s=>sb.slots.has(s))){
+              if(tc){
                 if(d.contextLost){for(const s of sb.slots)t._ref(st,s,-1);sb.slots.clear();cut.draws[di].subtiles=[]}
                 else t._rSub(st,di,cut.draws[di],{enableFade:false},t.nowMs())
                 st.dir=st.full=true
@@ -305,7 +323,7 @@ class TileBindingResolver{
       if(sb){
         const d=cut.draws[di]
         if(flt&&(pS||!sb.culled)){
-          const ac={level:d.anchor[0]+lo,row:d.anchor[1],column:d.anchor[2]}
+          const ac=patchCell(sb,d.anchor,lo)
           if(!flt.some(s=>cellCovers(s,ac)||cellCovers(ac,s)))continue
         }
         if(t._rSub(st,di,d,o,now))++rb;continue
@@ -325,7 +343,7 @@ class TileBindingResolver{
   }
   matchesBindings(cut,keys,pins){
     const st=this.cuts.get(cut)
-    if(!st||st.af||st.ref.size!==keys.size)return false
+    if(!st||st.ref.size!==keys.size)return false
     for(const s of st.ref.keys()){
       const pin=pins.get(s.textureKey)
       if(s.state!=='resident'||!keys.has(s.textureKey)||!pin?.poolOwned||!pin.available||pin.handle!==s.handle)return false
@@ -334,14 +352,7 @@ class TileBindingResolver{
   }
   getBoundSlots(cut){
     const st=this.cuts.get(cut);if(!st)return[]
-    if(!st.af)return st.ref.keys()
-    const r=new Set(st.ref.keys())
-    if(st.af)for(const di of st.fad){
-      const sb=st.subs.get(di)
-      if(sb){for(const cs of sb.cells.values())if(cs.ps)r.add(cs.ps)}
-      else for(let q=0;q<4;++q)if(st.qs[di*4+q].ps)r.add(st.qs[di*4+q].ps)
-    }
-    return[...r]
+    return st.af?[...st.ref.keys()]:st.ref.keys()
   }
   releaseCut(cut){
     const st=this.cuts.get(cut);if(!st)return false

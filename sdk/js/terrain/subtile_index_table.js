@@ -1,5 +1,5 @@
 'use strict'
-const {subtileErrorEstimate} = require('./imagery_error')
+const {subtileErrorEstimate, feedbackValue} = require('./imagery_error')
 
 const DEFAULT_DIMENSION = 64, DESKTOP_MAX_SUBTILE_DEPTH = 5, MINI_MAX_SUBTILE_DEPTH = 3, EVEN_UV_PATTERNS = 4
 const PATTERN_CORNERS = Object.freeze([[0,0,1,0,0,1],[1,1,0,1,1,0],[0,1,0,0,1,1],[1,0,1,1,0,0]].map(c => Object.freeze(c)))
@@ -20,6 +20,54 @@ function latticeToUvCell(p, k, x, y) {
   if (p === 2) return [y, m - x]; if (p === 3) return [m - y, x]
   throw Error('Invalid pattern')
 }
+// A geometry metric groups the 4x4 bins by quadrant. Reuse the mapping
+// for each orientation and evaluate triangular boundary bins at three
+// vertices, in the same order as subtileBox.
+const cornerTables = PATTERN_CORNERS.map((_, p) => {
+  const bins = new Uint8Array(16)
+  for (let i = 0; i < bins.length; ++i) {
+    const [x, y] = latticeToUvCell(p, 2, i & 3, i >> 2)
+    bins[i] = (((x >> 1) + (y >> 1) * 2) * 4 + (x & 1) + 2 * (y & 1)) * 7
+  }
+  return {bins, cache:new WeakMap()}
+})
+
+function metricCorners(m, p) {
+  if (!m || !isEvenPattern(p)) return null
+  const {bins, cache} = cornerTables[p], prior = cache.get(m)
+  if (prior !== undefined) return prior
+  const i = bins[0], j = bins[2], k = bins[8]
+  if (!Number.isFinite(m[i]) || !Number.isFinite(m[j]) || !Number.isFinite(m[k])) {
+    cache.set(m, null)
+    return null
+  }
+  const c = new Float64Array(10)
+  for (let a = 0; a < 3; ++a) {
+    const center = m[i + a] + m[i + 3 + a]
+    const dx = m[j + a] + m[j + 3 + a] - center, dy = m[k + a] + m[k + 3 + a] - center
+    const v = center * .5 - .125 * dx - .125 * dy
+    c[a] = v; c[3 + a] = v + dx; c[6 + a] = v + dy
+  }
+  let pad = 0
+  for (let y = 0; y < 4; ++y) for (let x = 0; x + y < 4; ++x) {
+    const bin = bins[x + 4 * y], count = x + y === 3 ? 3 : 4
+    if (!Number.isFinite(m[bin])) continue
+    for (let a = 0; a < 3; ++a) {
+      const v = c[a], dx = (c[3 + a] - v) * .25, dy = (c[6 + a] - v) * .25
+      let lo = Infinity, hi = -Infinity
+      for (let pt = 0; pt < count; ++pt) {
+        const b = v + dx * (x + (pt & 1)) + dy * (y + (pt >> 1))
+        if (b < lo) lo = b
+        if (b > hi) hi = b
+      }
+      pad = Math.max(pad, lo - m[bin + a], m[bin + 3 + a] - hi)
+    }
+  }
+  c[9] = pad
+  cache.set(m, c)
+  return c
+}
+
 function patternContainsCell(p, k, c, r) {
   const g = 1 << k
   if (c < 0 || r < 0 || c >= g || r >= g) return false
@@ -64,11 +112,16 @@ function createSubtileIndexTable({dimension: d = DEFAULT_DIMENSION, maxDepth = D
   const levels = [null]; let totalBytes = 0
   for (let k = 1; k <= maxDepth; ++k) { const lv = buildLevel(d, k, rowStart); levels.push(lv); totalBytes += lv.bytes }
   const triangleCount = d * d, indexCount = triangleCount * 3, bytesPerLevel = indexCount * 2
-  const mk = (k, subCol, subRow, lx, ly, offset, count) => ({k, subCol, subRow, lx, ly, offset, byteOffset: offset * 2, count})
-  const getSlice = (p, k, c, r) => {
+  const mk = (k, subCol, subRow, lx, ly, offset, count, out = {}) => {
+    out.k = k; out.subCol = subCol; out.subRow = subRow; out.lx = lx; out.ly = ly
+    out.offset = offset; out.byteOffset = offset * 2; out.count = count; return out
+  }
+  const getSlice = (p, k, c, r, out) => {
     const lv = isEvenPattern(p) && levels[k]; if (!lv || c < 0 || r < 0 || c >= lv.grid || r >= lv.grid) return null
-    const [lx, ly] = uvCellToLattice(p, k, c, r); if (lx + ly >= lv.grid) return null
-    const i = ly * lv.grid + lx; return mk(k, c, r, lx, ly, lv.offsets[i], lv.counts[i])
+    const m = lv.grid - 1, lx = p === 0 ? c : p === 1 ? m - c : p === 2 ? m - r : r
+    const ly = p === 0 ? r : p === 1 ? m - r : p === 2 ? c : m - c
+    if (lx + ly >= lv.grid) return null
+    const i = ly * lv.grid + lx; return mk(k, c, r, lx, ly, lv.offsets[i], lv.counts[i], out)
   }
   const wholePatchSlice = (k = 1) => ({k, subCol: -1, subRow: -1, offset: 0, byteOffset: 0, count: indexCount, wholePatch: true})
   const listSlices = (p, k) => {
@@ -98,57 +151,103 @@ function subtileUvTransform(a, lo, t, o = new Float32Array(4)) {
   return o
 }
 const clampCell = (c, m) => { if (c.level <= m) return c; const s = 2 ** (c.level - m); return {level: m, row: Math.floor(c.row / s), column: Math.floor(c.column / s)} }
-const sameBind = (a, b) => (a.textureKey ?? a.texture) === (b.textureKey ?? b.texture) && (a.mix ?? 1) === (b.mix ?? 1) &&
-  ((a.mix ?? 1) >= 1 || (a.previousTextureKey ?? a.previousTexture) === (b.previousTextureKey ?? b.previousTexture))
+const sameBind = (a, b) => b && (a.textureKey ?? a.handle ?? a.texture) === (b.textureKey ?? b.handle ?? b.texture) &&
+  (a.mix ?? 1) === (b.mix ?? 1) && ((a.mix ?? 1) >= 1 ||
+  (a.previousTextureKey ?? a.previousHandle ?? a.previousTexture) === (b.previousTextureKey ?? b.previousHandle ?? b.previousTexture))
+
+function bindSubtile(b, cell, tile, anchor, lo, indices) {
+  const s = {k: b.k, subCol: b.subCol, subRow: b.subRow, offset: b.offset, byteOffset: b.byteOffset, count: b.count,
+    cell, mix: tile?.mix ?? 1, rect: subtileUvTransform(anchor, lo, tile || cell)}
+  if (b.wholePatch) s.wholePatch = true
+  if (indices) s.indices = indices
+  if (tile) {
+    s.tile = tile; s.texture = tile.handle ?? tile.texture
+    if (tile.textureKey !== undefined) s.textureKey = tile.textureKey
+    if (s.mix < 1) {
+      const previous = tile.previousHandle ?? tile.previousTexture
+      if (previous !== undefined) {
+        s.previousTexture = previous
+        s.previousRect = tile.previousTile ? subtileUvTransform(anchor, lo, tile.previousTile) : (tile.previousRect || s.rect)
+        if (tile.previousTextureKey !== undefined) s.previousTextureKey = tile.previousTextureKey
+      }
+    }
+  }
+  return s
+}
+
+// Selection and rendering must stop at the same dyadic level. Selection
+// can additionally prune occluded cells and request a uniform second pass.
+const depthLimit = (table, depth, maxLevel, anchor) =>
+  Math.max(1, Math.min(table.maxDepth, depth, maxLevel - anchor))
+const isLeaf = (k, maxK, unitError, target) => k >= maxK || unitError / (1 << k) <= target
+
+function* scanSubtileDemand(cut, patch, uniform = 0) {
+  const {table, levelOffset, source, projection, feedback, target, depth, stack, sample} = cut
+  const {draw, metric, corners, centerWeight, anchorLevel, maxLevel} = patch
+  const {slot, uvPattern: pattern, anchor} = draw
+  const limit = uniform ? Math.min(uniform, source.maximum_level) : source.maximum_level
+  const maxK = depthLimit(table, depth, limit, anchorLevel), scale = 2 ** anchorLevel
+  const items = []
+  for (let y = 1; y >= 0; --y) for (let x = 1; x >= 0; --x)
+    if (patternContainsCell(pattern, 1, x, y)) stack.push(1, x, y)
+  while (stack.length) {
+    const r = stack.pop(), c = stack.pop(), k = stack.pop()
+    if (++cut.steps % 12 === 0) yield
+    const visible = feedback ? feedbackValue(feedback, slot, k, c, r) : Infinity
+    if (!(visible > 0)) continue
+    subtileErrorEstimate(metric, pattern, k, c, r, draw.worldOrigin, projection, source.tile_size, corners, sample)
+    if (!sample.visible) continue
+    const error = Math.min(sample.unitError, 2 * visible)
+    if (!uniform) draw.imageryMask |= 1 << (((r >> (k - 1)) << 1) | (c >> (k - 1)))
+    if (anchorLevel + k >= uniform && isLeaf(k, maxK, error, target)) {
+      if (!(error > 0)) continue
+      const cell = clampCell(subtileCell(anchor, levelOffset, k, c, r), limit)
+      const rootError = error * scale
+      if (rootError > cut.worst) cut.worst = rootError
+      items.push({cell, rootError, centerWeight, maxLevel, pixels: feedbackValue(feedback, slot, k, c, r, true)})
+    } else for (let dy = 1; dy >= 0; --dy) for (let dx = 1; dx >= 0; --dx) {
+      const x = c * 2 + dx, y = r * 2 + dy
+      if (patternContainsCell(pattern, k + 1, x, y)) stack.push(k + 1, x, y)
+    }
+  }
+  return items
+}
 
 function emitSubtileSlices({
   table = getSubtileIndexTable(), pattern: p, anchor: a, levelOffset: lo = 0, maxImageryLevel: mx = 18,
   maxSubGridDepth: md = table.maxDepth, targetPixelError: err = 1.25, tileSize: ts = 256,
   evaluateCell, metric, origin, projection, corners, resolveResident: rr, emitDesired, coalesceWholePatch = true
-}) {
+}, previous = null) {
   if (!isEvenPattern(p)) throw Error('Invalid pattern')
-  const aL = a[0] + lo, maxK = Math.max(1, Math.min(table.maxDepth, md, Math.max(1, mx - aL)))
+  const aL = a[0] + lo, maxK = depthLimit(table, md, mx, aL)
   const desiredCells = emitDesired ? [] : null
-  const evFn = evaluateCell || ((k, c, r) => subtileErrorEstimate(metric, p, k, c, r, origin, projection, ts, corners))
+  const sample = evaluateCell ? null : {}
+  const evFn = evaluateCell || ((k, c, r) => subtileErrorEstimate(metric, p, k, c, r, origin, projection, ts, corners, sample))
   let culledCells = 0, coalescedNodes = 0, maxDepthReached = 0
-  const mkS = (b, cell, r, fadeFrom) => {
-    const s = {k: b.k, subCol: b.subCol, subRow: b.subRow, offset: b.offset, byteOffset: b.byteOffset, count: b.count,
-      cell: {level: cell.level, row: cell.row, column: cell.column}, mix: 1}
-    if (b.wholePatch) s.wholePatch = true
-    if (r) {
-      s.texture = r.handle ?? r.texture; s.rect = subtileUvTransform(a, lo, r); s.tile = r
-      if (r.textureKey !== undefined) s.textureKey = r.textureKey
-      const f = fadeFrom || r, m = f.mix ?? 1; s.mix = m
-      if (m < 1) {
-        const pt = f.previousHandle ?? f.previousTexture
-        if (pt !== undefined) {
-          s.previousTexture = pt
-          s.previousRect = f.previousTile ? subtileUvTransform(a, lo, f.previousTile) : (f.previousRect || s.rect)
-          if (f.previousTextureKey !== undefined) s.previousTextureKey = f.previousTextureKey
-        }
-      }
-    } else s.rect = subtileUvTransform(a, lo, clampCell(cell, mx))
-    return s
-  }
-  // Append children in draw order. A complete, uniform subtree can replace
-  // its suffix in place, without allocating intermediate arrays per cell.
-  const slices = []
+  // Coalesce complete sibling ranges before building UV transforms. A root
+  // fallback can cover hundreds of visible leaves with just one draw.
+  const leaves = [], stride = 5 // depth, column, row, requested cell, resident tile
   const canMerge = (start, maxLv) => {
-    const head = slices[start]
-    if (slices.length - start < 2 || !head.tile || !(head.tile.level <= maxLv)) return false
-    for (let i = start + 1; i < slices.length; ++i) if (!sameBind(head, slices[i])) return false
+    const head = leaves[start + 4]
+    if (leaves.length - start < 2 * stride || !head || !(head.level <= maxLv)) return false
+    for (let i = start + stride + 4; i < leaves.length; i += stride) if (!sameBind(head, leaves[i])) return false
     return true
   }
   function descend(k, c, r) {
-    const cell = subtileCell(a, lo, k, c, r), ev = evFn(k, c, r, cell)
+    // The resolver supplies prior slices only for the same anchor. A camera
+    // change can still expose, hide or split any cell, so always evaluate it.
+    const prev = previous?.[leaves.length / stride]
+    const cell = prev?.k === k && prev.subCol === c && prev.subRow === r && prev.cell?.level === aL + k
+      ? prev.cell : subtileCell(a, lo, k, c, r)
+    const ev = evFn(k, c, r, cell)
     if (!ev?.visible) { ++culledCells; return }
-    if (k >= maxK || cell.level >= mx || ev.unitError / (1 << k) <= err) {
+    if (isLeaf(k, maxK, ev.unitError, err)) {
       const t = clampCell(cell, mx); if (desiredCells) desiredCells.push(t)
       if (k > maxDepthReached) maxDepthReached = k
-      slices.push(mkS(table.getSlice(p, k, c, r), t, rr ? rr(t, t.level) : null))
+      leaves.push(k, c, r, t, rr ? rr(t, t.level) : null)
       return
     }
-    const start = slices.length, culledBefore = culledCells
+    const start = leaves.length, culledBefore = culledCells
     for (let dy = 0; dy < 2; ++dy) for (let dx = 0; dx < 2; ++dx) {
       const nc = c * 2 + dx, nr = r * 2 + dy
       if (!patternContainsCell(p, k + 1, nc, nr)) continue
@@ -156,23 +255,30 @@ function emitSubtileSlices({
     }
     if (rr && culledBefore === culledCells && canMerge(start, cell.level)) {
       ++coalescedNodes
-      const head = slices[start]
-      slices.length = start
-      slices.push(mkS(table.getSlice(p, k, c, r), clampCell(cell, mx), head.tile, head))
+      leaves.length = start + stride
+      leaves[start] = k; leaves[start + 1] = c; leaves[start + 2] = r; leaves[start + 3] = clampCell(cell, mx)
     }
   }
   for (let sr = 0; sr < 2; ++sr) for (let sc = 0; sc < 2; ++sc) {
     if (!patternContainsCell(p, 1, sc, sr)) continue
     descend(1, sc, sr)
   }
+  const slices = [], descriptor = {}
   if (coalesceWholePatch && rr && !culledCells && canMerge(0, aL)) {
     ++coalescedNodes
-    return {slices: [mkS(table.wholePatchSlice(1), clampCell({level: aL, row: a[1], column: a[2]}, mx), slices[0].tile, slices[0])],
-      desiredCells, culledCells, coalescedNodes, maxDepthReached}
+    slices.push(bindSubtile(table.wholePatchSlice(1), clampCell({level: aL, row: a[1], column: a[2]}, mx), leaves[4], a, lo))
+  } else for (let i = 0; i < leaves.length; i += stride) {
+    const cell = leaves[i + 3], tile = leaves[i + 4], old = previous?.[slices.length]
+    const b = table.getSlice(p, leaves[i], leaves[i + 1], leaves[i + 2], descriptor)
+    // Stable tile identity includes the resident handle. Fades have their
+    // own mutable uniforms and must never be carried over by texture key.
+    if (old?.cell === cell && tile?.mix === 1 && old.tile === tile && !old.indices &&
+        old.offset === b.offset && old.byteOffset === b.byteOffset && old.count === b.count) slices.push(old)
+    else slices.push(bindSubtile(b, desiredCells ? {...cell} : cell, tile, a, lo))
   }
   return {slices, desiredCells, culledCells, coalescedNodes, maxDepthReached}
 }
 
 module.exports = {DEFAULT_DIMENSION, DESKTOP_MAX_SUBTILE_DEPTH, MINI_MAX_SUBTILE_DEPTH, EVEN_UV_PATTERNS,
-  PATTERN_CORNERS, isEvenPattern, vertexIndex, uvCellToLattice, latticeToUvCell, patternContainsCell,
-  evenPatternUv, createSubtileIndexTable, getSubtileIndexTable, subtileCell, subtileUvTransform, emitSubtileSlices}
+  PATTERN_CORNERS, isEvenPattern, vertexIndex, uvCellToLattice, latticeToUvCell, metricCorners, patternContainsCell,
+  evenPatternUv, createSubtileIndexTable, getSubtileIndexTable, subtileCell, subtileUvTransform, bindSubtile, scanSubtileDemand, emitSubtileSlices}

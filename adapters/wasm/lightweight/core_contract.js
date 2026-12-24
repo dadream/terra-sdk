@@ -86,12 +86,12 @@ function releaseGeometryData() {
   const buffer = this.data.buffer
   if (buffer.byteLength) buffer.transfer(0)
 }
-function ownedGeometryPayload(payload) {
+function ownedGeometryPayload(payload, release = releaseGeometryData) {
   const {data} = payload, buffer = data.buffer
   // The uploader invokes release after the physical receipt. Return the
   // owned backing store promptly instead of retaining it until a GC.
   if (typeof buffer.transfer === 'function' && data.byteOffset === 0 && data.byteLength === buffer.byteLength)
-    Object.defineProperty(payload, 'release', {value:releaseGeometryData})
+    Object.defineProperty(payload, 'release', {value:release})
   return payload
 }
 function sharedSelection(patterns, maximumBytes) {
@@ -100,6 +100,63 @@ function sharedSelection(patterns, maximumBytes) {
   limit(maximumBytes, Number.MAX_SAFE_INTEGER, 'shared buffer credit')
   return patterns.slice()
 }
+
+// Both facades own the same logical jobs and capture references. The final
+// release is local to the facade that owns the native handle or worker ID.
+class CoreFacadeBase {
+  constructor({tasks, maximumControlJobs = 32, maximumGeometryJobs = 8192, maximumDraws = 8192}) {
+    Object.assign(this, {tasks,
+      maximumControlJobs: limit(maximumControlJobs, 256, 'control queue capacity'),
+      maximumGeometryJobs: limit(maximumGeometryJobs, 65536, 'geometry job capacity'),
+      maximumDraws: limit(maximumDraws, 131072, 'capture draw capacity'),
+      jobs: new Map(), geometryJobs: 0, serial: 0, captures: new Map(), leases: new WeakMap(),
+      captureListeners: new Set(), destroyed: false, closed: false, failure: null})
+    this.drained = new Promise((a, b) => { this.resolveDrained = a; this.rejectDrained = b })
+  }
+  trackJob(entry, lease) {
+    // A job only needs a pin, not a second public lease and its closures.
+    // Admit it after capacity checks and retain it through physical completion.
+    if (lease) {
+      entry.held = this.leaseState(lease)
+      ++entry.held.references
+    }
+    this.jobs.set(entry.id, entry)
+    if (!entry.control) ++this.geometryJobs
+    this.metrics.peakJobs = Math.max(this.metrics.peakJobs, this.jobs.size)
+    return new Promise((a, b) => { entry.resolve = a; entry.reject = b })
+  }
+  onCaptureRelease(fn) { this.captureListeners.add(fn); return () => this.captureListeners.delete(fn) }
+  makeLease(st) {
+    if (this.destroyed || st.closed) throw Error('Captured terrain is unavailable')
+    ++st.references
+    const {id, revision, drawTable} = st
+    const lease = drawTable === undefined ? {id, revision, draws: st.draws} :
+      {id, revision, drawTable, get draws() { return drawTable ? drawTable.materialize() : st.draws }}
+    lease.retain = () => this.makeLease(this.leaseState(lease))
+    lease.release = () => { if (this.leases.delete(lease)) this.releaseCapture(st) }
+    this.leases.set(lease, st)
+    return Object.freeze(lease)
+  }
+  releaseCapture(st) {
+    if (!st.closed && --st.references === 0) this.closeCapture(st)
+  }
+  leaseState(lease) {
+    if (this.nativeFailure) throw this.nativeFailure
+    const st = this.leases.get(lease)
+    if (this.destroyed || !st || st.closed) throw Error('Released or foreign capture lease')
+    return st
+  }
+  surfaceState(lease, slot) {
+    const st = this.leaseState(lease)
+    if (!st.slots.has(slot)) throw Error('Capture does not contain the requested surface')
+    return st
+  }
+  sharedBytes(selection, stats = this.lastCoreStats) {
+    const uv = (this.dimension + 1) * (this.dimension + 2) / 2 * 8, index = stats.sharedBytes - 8 * uv
+    return selection.reduce((s, p) => s + (p === 0xffffffff ? index : uv), 0)
+  }
+}
+
 function uvQuote(dimension, worker = false) {
   const bytes = (dimension + 1) * (dimension + 2) / 2 * 8
   return {bytes, workspaceBytes: bytes * (worker ? 2 : 1) + 256 * 8}
@@ -113,5 +170,5 @@ function fromWireError(value) {
     operation: value.operation, wasmMemoryBytes: value.wasmMemoryBytes})
 }
 
-module.exports = {WORKER_PROTOCOL, MAXIMUM_BATCH, MAXIMUM_RECORD_BATCH, TERRA_BATCH_ABI_VERSION, limit, capacity, exchangeRequest, geometryQuote, ownedGeometryPayload,
+module.exports = {CoreFacadeBase, WORKER_PROTOCOL, MAXIMUM_BATCH, MAXIMUM_RECORD_BATCH, TERRA_BATCH_ABI_VERSION, limit, capacity, exchangeRequest, geometryQuote, ownedGeometryPayload,
   sharedSelection, uvQuote, wireError, fromWireError, regularLayoutBudget, standardLayoutBytes, positionFields, shadedFields}

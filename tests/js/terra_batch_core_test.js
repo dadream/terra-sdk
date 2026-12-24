@@ -77,6 +77,8 @@ async function main() {
     assert(core.captureCut(complete.handle, 8).complete)
     const draw = core.readDraws(complete.handle).draws.find(row => row.valid)
     const before = core.sampleSurface(complete.handle, draw.slot, 0, 256)
+    const positions = new Float32Array(256 * 3)
+    core.copySamples(complete.handle, draw.slot, 0, 96, 'positions', positions)
     // Force actual memory.grow while the native snapshot owns its inputs.
     // Borrowed views detach; offsets/leases remain usable after reacquisition.
     const oldView = new Uint8Array(core.memory.buffer)
@@ -84,6 +86,15 @@ async function main() {
     assert.strictEqual(oldView.byteLength, 0)
     const after = core.sampleSurface(complete.handle, draw.slot, 0, 256)
     assert.deepStrictEqual(after, before)
+    core.copySamples(complete.handle, draw.slot, 96, 160, 'positions', positions)
+    assert.deepStrictEqual(positions, before.positions, 'Both sampling slices must use current Wasm memory')
+    const uv = new Float32Array(256 * 2)
+    if (after.uv) {
+      core.copySamples(complete.handle, draw.slot, 0, 256, 'uv', uv)
+      assert.deepStrictEqual(uv, after.uv)
+    } else {
+      assert.throws(() => core.copySamples(complete.handle, draw.slot, 0, 256, 'uv', uv), /Missing captured terrain uv/)
+    }
     assert.deepStrictEqual(core.evict([{level: draw.level, id: draw.id, node: true}]), [STATUS.invalid],
       'Permanent root coverage was evicted')
     core.releaseCut(complete.handle)

@@ -19,6 +19,10 @@ function headerObject(source) {
   else if (source) Object.keys(source).forEach(key => { result[key.toLowerCase()] = String(source[key]) })
   return result
 }
+function responseStatus(status) {
+  if (!Number.isInteger(status) || status < 100 || status > 599) throw Error('Invalid HTTP response status')
+  return status
+}
 // Mini Program does not require a DOM TextEncoder. Account UTF-8 before any
 // output allocation, including astral characters and unpaired surrogates.
 function utf8(text, maximum) {
@@ -44,7 +48,7 @@ function utf8(text, maximum) {
 }
 function normalizeResponse(status, data, rawHeaders, maximum) {
   responseLimit(maximum)
-  if (!Number.isInteger(status) || status < 100 || status > 599) throw Error('Invalid HTTP response status')
+  responseStatus(status)
   const headers = headerObject(rawHeaders), declared = contentLength(headers)
   if (declared !== null && declared > maximum) throw responseSizeError()
   // Cloud gateways may supply a parsed problem despite arraybuffer mode. Keep
@@ -64,4 +68,4 @@ function normalizeResponse(status, data, rawHeaders, maximum) {
   return {status, headers, data: bytes, byteLength: bytes.byteLength}
 }
 
-module.exports = {abortError, requestOptions, contentLength, headerObject, normalizeResponse}
+module.exports = {abortError, requestOptions, contentLength, headerObject, responseStatus, normalizeResponse}

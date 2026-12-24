@@ -4,39 +4,53 @@ const vert = '#version 300 es\nlayout(location=0)in vec3 pos;layout(location=1)i
 const frag = '#version 300 es\nprecision highp float;precision highp int;in vec2 coord;in float eye;uniform float texels,depthFactor;uniform uint first,grid;out uvec4 pixel;void main(){float r=gl_FragCoord.w;vec2 dx=(dFdx(coord*r)-coord*dFdx(r))/r,dy=(dFdy(coord*r)-coord*dFdy(r))/r;float a=dot(dx,dx),b=dot(dy,dy),c=dot(dx,dy),e=sqrt(.5*(a+b+length(vec2(a-b,2.*c))))/(abs(dx.x*dy.y-dx.y*dy.x)*texels);uint bx=min(grid-1u,uint(max(coord.x,0.)*float(grid))),by=min(grid-1u,uint(max(coord.y,0.)*float(grid))),t=first+by*grid+bx,h=packHalf2x16(vec2(e,0.))&65535u;if(unpackHalf2x16(h).x<e)++h;pixel=uvec4(t&255u,t>>8u,h&255u,h>>8u);gl_FragDepth=depthFactor>0.?clamp(log2(1.+eye)*depthFactor,0.,1.):gl_FragCoord.z;}'
 const halfVal = c => { const e = c >> 10, f = c & 1023; return e ? (1 + f / 1024) * 2 ** (e - 15) : f * 2 ** -24 }
 
-// Expand only covered samples. TypedArray.from with a mapper materializes
-// iterator values for the entire readback, including empty grid cells.
-function unpackFeedback(max, g) {
-  const b = g * g, h = g >> 1
-  const errors = new Float32Array(max.length / b * 4)
-  const subErrors = g > 2 ? new Float32Array(max.length) : undefined
-  for (let i = 0; i < max.length; ++i) {
-    if (!max[i]) continue
-    const v = halfVal(max[i])
-    if (!subErrors) { errors[i] = v; continue }
-    subErrors[i] = v
-    const j = i % b, q = Math.floor(i / b) * 4 + (j % g >= h ? 1 : 0) + (j >= b >> 1 ? 2 : 0)
-    if (v > errors[q]) errors[q] = v
+// Only the four cached quadrant bounds use capture slots. The fine grid
+// and coverage counts stay in submission order, including occluded draws.
+function unpackFeedback(max, g, subIndex) {
+  const b = g * g, slots = subIndex ? subIndex.length : max.length / b
+  const errors = new Float32Array(slots * 4), subErrors = g > 2 ? new Float32Array(max.length) : undefined
+  for (let sl = 0; sl < slots; ++sl) {
+    const id = subIndex ? subIndex[sl] : sl
+    if (id < 0) continue
+    for (let j = 0, i = id * b; j < b; ++j, ++i) {
+      if (!max[i]) continue
+      const v = halfVal(max[i]), q = sl * 4 + (j % g >= g / 2 ? 1 : 0) + (j >= b / 2 ? 2 : 0)
+      if (subErrors) subErrors[i] = v
+      if (v > errors[q]) errors[q] = v
+    }
   }
   return {errors, subErrors}
 }
 
-async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
+const drawable = d => d.visible && (d.indices || Array.isArray(d.subtiles))
+async function measureImagery(sc, cap, wk, ver, {cacheOnly = false, cacheQuadrants = true} = {}) {
   const pl = sc.pipeline, hal = pl.renderHAL, G = hal.gl, ep = hal.epoch, plan = pl.displayedCut, sp = plan && plan.spec
   if (!sp || sp.images !== sc.images || sc.previewVersion !== ver || hal.lost || sp.revision !== cap.revision || sp.viewVersion !== ver) return null
   const wait = () => new Promise(r => setTimeout(r, 4))
-  const turn = () => typeof scheduler !== 'undefined' ? scheduler.postTask(() => {}, {priority: 'background'}) : wait()
+  // This pass holds the upload slot. At rest it must run at the same
+  // priority as the terrain producer. Otherwise Direct can continuously
+  // refill the normal task queue while every texture waits for feedback.
+  const turn = () => typeof scheduler !== 'undefined' ? scheduler.postTask(() => {},
+    {priority: sc.interactionActive || sc.flightActive ? 'background' : 'user-visible'}) : wait()
   const cur = () => {
     wk.check()
     if (hal.epoch !== ep || hal.lost || pl.displayedCut !== plan || sc.images !== sp.images || sc.navigation.version !== ver || sc.previewVersion !== ver)
       throw Object.assign(Error('Stale'), {name: 'AbortError'})
   }
   const rows = plan.resolved, {width: w, height: h} = sc.view, pxB = w * h * 4
-  let slots = 0; for (const d of rows) slots = Math.max(slots, d.slot + 1)
-  if (!Number.isSafeInteger(slots) || slots <= 0 || slots * 4 >= 65536) return null
-  const g = slots * 256 < 65536 ? 16 : slots * 64 < 65536 ? 8 : slots * 16 < 65536 ? 4 : 2, b = g * g
-  const gpu = pxB * 3, ckB = Math.min(131072, pxB), outB = slots * (g > 2 ? (b + 4) * 4 : 16), cpu = outB + ckB + slots * b * 2
-  const res = g === 2 || cacheOnly ? await reuseDemand(sc, plan, slots, wk, cur) : null
+  let slots = 0, count = 0, cacheable = true
+  for (const d of rows) {
+    if (!Number.isInteger(d.slot) || d.slot < 0 || d.slot >= 131072) return null
+    slots = Math.max(slots, d.slot + 1)
+    if (drawable(d)) ++count
+    if (!d.indices || !d.cell) cacheable = false
+  }
+  // 16-bit tags reserve zero for uncovered pixels. Keep one signed index
+  // and four float bounds per slot, but pay for grids only on submitted draws.
+  if (!count || count * 4 >= 65536) return null
+  const g = count * 256 < 65536 ? 16 : count * 64 < 65536 ? 8 : count * 16 < 65536 ? 4 : 2, b = g * g, cells = count * b
+  const gpu = pxB * 3, ckB = Math.min(131072, pxB), outB = slots * 18 + cells * (g > 2 ? 8 : 4), cpu = outB + ckB + cells * 2
+  const res = cacheable && (g === 2 || cacheOnly) ? await reuseDemand(sc, plan, slots, wk, cur) : null
   try { cur() } catch (e) { if (res) res.release(); throw e }
   if (res) return res
   if (cacheOnly) return null
@@ -47,7 +61,22 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
   while (pl.gpuBytes + gpu > pl.maximumGpuBytes || hal.validating) {
     cur()
     if (pl.failure || performance.now() >= dl) return deny(hal.validating ? 'imageryFeedbackValidationTimeout' : 'imageryFeedbackRetirementTimeout')
-    if (hal.validating) { await wait(); continue }
+    if (hal.validating) {
+      // A sequence of texture uploads can consume every gap between
+      // polls. Seal the current group and reserve its next free slot for
+      // depth feedback. Keep waiting for the real fence and GL check.
+      const g = hal.uploadGroup
+      if (!g) { await wait(); continue }
+      if (g.hasBuffers) hal.interruptUploadGroup()
+      else hal.flushUploadGroup()
+      hal.feedbackWaiters = (hal.feedbackWaiters || 0) + 1
+      try {
+        while (hal.validating && !pl.failure && performance.now() < dl) { await wait(); cur() }
+      } finally {
+        if (!--hal.feedbackWaiters) pl.wake()
+      }
+      continue
+    }
     if (!pl.surfacePendingRetirements && !pl.surfaceRetirements?.length) {
       let need = pl.gpuBytes + gpu - pl.maximumGpuBytes, n = 0
       if (!pl.idleGpuAssets?.size) return deny('imageryFeedbackNoIdleCredit')
@@ -65,7 +94,7 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
   hal.validating = true; pl.gpuBytes += gpu; pl.gpuFeedbackBytes += gpu; pl.surfaceWorkBytes += cpu; pl.observeBytes()
   pl.surfaceMetrics.peakGpuBytes = Math.max(pl.surfaceMetrics.peakGpuBytes, pl.gpuBytes)
   pl.surfaceMetrics.peakSurfaceWorkBytes = Math.max(pl.surfaceMetrics.peakSurfaceWorkBytes, pl.surfaceWorkBytes)
-  let fb, col, dep, pk, vao, pg, fn, iss = false, ret = false, chk = false
+  let fb, col, dep, pk, vao, pg, fn, result, failure, iss = false, ret = false, chk = false
   async function drain() {
     if (!iss || hal.epoch !== ep || G.isContextLost()) return
     if (!fn) { fn = G.fenceSync(G.SYNC_GPU_COMMANDS_COMPLETE, 0); G.flush() }
@@ -98,15 +127,20 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
     G.bindVertexArray(vao); G.enableVertexAttribArray(0); G.enableVertexAttribArray(1)
     G.useProgram(pg); G.uniformMatrix4fv(L.projection, false, sc.frame.projection)
     G.uniform1f(L.depthFactor, sc.frame.logDepth); G.uniform1f(L.texels, 2 * sc.adapter.source.tile_size); G.uniform1ui(L.grid, g)
-    const org = new Float32Array(3), eye = sc.frame.eyeOrigin; let i = 0
+    const subIndex = new Int16Array(slots).fill(-1), org = new Float32Array(3), eye = sc.frame.eyeOrigin
+    let i = 0, next = 0
     while (i < rows.length) {
       cur(); G.bindFramebuffer(G.FRAMEBUFFER, fb); G.bindVertexArray(vao); G.useProgram(pg)
       G.viewport(0, 0, w, h); G.disable(G.BLEND); G.enable(G.CULL_FACE); G.cullFace(G.BACK); G.frontFace(G.CW)
       G.enable(G.DEPTH_TEST); G.depthMask(true); G.depthFunc(G.LEQUAL); const t0 = performance.now()
       do {
-        const d = rows[i++]; if (!d.visible || (!d.indices && !Array.isArray(d.subtiles))) continue
+        const d = rows[i++]; if (!drawable(d)) continue
+        if (subIndex[d.slot] < 0) {
+          if (next === count) throw Error('s')
+          subIndex[d.slot] = next++
+        }
         for (let a = 0; a < 3; ++a) org[a] = d.anchorOrigin[a] - eye[a]
-        G.uniform3fv(L.origin, org); G.uniform1ui(L.first, 1 + b * d.slot)
+        G.uniform3fv(L.origin, org); G.uniform1ui(L.first, 1 + b * subIndex[d.slot])
         G.bindBuffer(G.ARRAY_BUFFER, hal.resource(d.positions, 'buffer').native); G.vertexAttribPointer(0, 3, G.FLOAT, false, d.shaded ? 16 : 0, 0)
         G.bindBuffer(G.ARRAY_BUFFER, hal.resource(d.uv, 'buffer').native); G.vertexAttribPointer(1, 2, G.FLOAT, false, 0, 0)
         const dim = d.subtileDimension || 64
@@ -118,7 +152,7 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
     cur(); G.bindFramebuffer(G.FRAMEBUFFER, fb); G.bindBuffer(G.PIXEL_PACK_BUFFER, pk)
     G.readPixels(0, 0, w, h, G.RGBA_INTEGER, G.UNSIGNED_BYTE, 0); G.bindBuffer(G.PIXEL_PACK_BUFFER, null); G.bindFramebuffer(G.FRAMEBUFFER, null)
     await drain(); cur()
-    const max = new Uint16Array(slots * b), ck = new Uint8Array(ckB); let cov = 0
+    const max = new Uint16Array(cells), pixels = new Uint32Array(cells), ck = new Uint8Array(ckB); let cov = 0
     let slice = performance.now()
     for (let o = 0; o < pxB; o += ckB) {
       cur(); const n = Math.min(pxB - o, ckB)
@@ -126,18 +160,16 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
       for (let j = 0; j < n; j += 4) {
         const t = ck[j] + ck[j + 1] * 256; if (!t) continue
         const v = ck[j + 2] + ck[j + 3] * 256; if (t > max.length || !v || v >= 0x7c00) throw Error('s')
-        ++cov; if (v > max[t - 1]) max[t - 1] = v
+        ++cov; ++pixels[t - 1]; if (v > max[t - 1]) max[t - 1] = v
       }
       if (performance.now() - slice >= 1 && o + n < pxB) { await turn(); slice = performance.now() }
     }
     cur(); if (!cov || G.getError() !== G.NO_ERROR) throw Error('m')
     chk = true
-    const {errors, subErrors} = unpackFeedback(max, g)
-    await rememberDemand(sc, plan, slots, errors, wk, cur); cur(); ret = true
-    return {errors, subErrors, subGrid: g, release() { pl.surfaceWorkBytes -= outB; pl.wake() }}
+    const {errors, subErrors} = unpackFeedback(max, g, subIndex)
+    result = {errors, subErrors, pixels, subIndex, subGrid: g, release() { if (ret) { ret = false; pl.surfaceWorkBytes -= outB; pl.wake() } }}
   } catch (e) {
-    cur(); if (e.name === 'AbortError') throw e
-    pl.surfaceMetrics.imageryFeedbackFailures = (pl.surfaceMetrics.imageryFeedbackFailures || 0) + 1; return null
+    failure = e
   } finally {
     try { await drain() } finally {
       try {
@@ -147,8 +179,24 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false} = {}) {
           G.deleteRenderbuffer(col); G.deleteRenderbuffer(dep); G.useProgram(null); G.deleteProgram(pg)
           if (!chk) for (let i = 0; i < 8 && G.getError() !== G.NO_ERROR; ++i) {}
         }
+        ret = !!result
       } finally { hal.validating = false; pl.gpuBytes -= gpu; pl.gpuFeedbackBytes -= gpu; pl.surfaceWorkBytes -= cpu - (ret ? outB : 0); pl.wake() }
     }
   }
+  // Cache matching can yield. Release the GL slot and readback scratch
+  // first, keeping only the measured arrays charged to this operation.
+  if (result) {
+    try {
+      cur()
+      if (cacheable && (g === 2 || cacheQuadrants)) {
+        await rememberDemand(sc, plan, slots, result.errors, wk, cur)
+        cur()
+      }
+      return result
+    } catch (e) { result.release(); failure = e }
+  }
+  cur()
+  if (failure?.name === 'AbortError') throw failure
+  return deny('imageryFeedbackFailures')
 }
 module.exports = {measureImagery, unpackFeedback}

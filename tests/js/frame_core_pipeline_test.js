@@ -3,6 +3,8 @@
 const assert = require('assert')
 const {FramePipeline} = require('../../sdk/js/runtime/frame_pipeline')
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
+const {RequestQueue} = require('../../sdk/js/runtime/request_queue')
+const {TerrainFetchPool, TerrainWork} = require('../../sdk/js/terrain/terrain_navigation')
 const {isMissingTerrainRecord} = require('../../sdk/js/terrain/terrain_record')
 function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b }); return {promise, resolve, reject} }
 function observe(promise) {
@@ -12,7 +14,7 @@ function observe(promise) {
 }
 async function microtasks() { for (let i = 0; i < 20; ++i) await Promise.resolve() }
 
-function environment(maximumInputBytes = 256, {arenaBytes = 0, maximumCpuBytes} = {}) {
+function environment(maximumInputBytes = 256, {arenaBytes = 0, maximumCpuBytes, imageryConcurrentRequests} = {}) {
   const timers = new Map(), inputs = [], jobs = []; let serial = 0, stopping = false, closed = false
   const tasks = new TaskRunner({nowMs: () => 0,
     setTimer(fn) { const id = ++serial; timers.set(id, fn); return id }, clearTimer(id) { timers.delete(id) },
@@ -31,7 +33,7 @@ function environment(maximumInputBytes = 256, {arenaBytes = 0, maximumCpuBytes} 
     destroy() { stopping = true; if (!jobs.length) { closed = true; stopped.resolve() }; return stopped.promise },
     memoryBudget: () => ({maximumBytes: arenaBytes, highWaterBytes: Math.floor(arenaBytes / 2), released: closed}),
     stats: () => ({closed, jobs: jobs.length})}
-  const pipeline = new FramePipeline({tasks, core, maximumInputBytes, maximumCpuBytes, maximumConcurrentRequests: 2,
+  const pipeline = new FramePipeline({tasks, core, maximumInputBytes, maximumCpuBytes, maximumConcurrentRequests: 2, imageryConcurrentRequests,
     transport: {fetch(url) {
       const result = deferred(), input = {url, ...result, aborted: 0}; inputs.push(input)
       return {promise: result.promise, supportsPhysicalAbort: false, abort() { ++input.aborted; return false }}
@@ -236,6 +238,9 @@ async function v11HeadersNegativeCacheAndIsolatedPools() {
   assert.strictEqual(settled[1].missing, true); assert.strictEqual(settled[1].descendantTermination, false)
   assert.strictEqual(settled[3].status, 200); assert.strictEqual(settled[0].status, 200)
   assert.strictEqual(pipeline.stats().terrainCache.negativeEntries, 2)
+  assert.equal(pipeline.stats().terrainCache.workspaceBytes, 48, 'Retain raw bytes and worker copies after network completion')
+  for (const receipt of settled) { receipt.release(); receipt.release() }
+  assert.equal(pipeline.stats().terrainCache.workspaceBytes, 0)
 
   // Negative cache hit must not issue a second HTTP request and preserves descendantTermination.
   const hit1 = pipeline.fetchTerrainRecord({source: terrainSrc, key: '2/5/2/0/0', url: '/p/2', kind: 2, level: 5, id: [2, 0, 0]})
@@ -277,6 +282,102 @@ async function v11HeadersNegativeCacheAndIsolatedPools() {
   assert.strictEqual(pipeline.stats().cpuBytes, 0)
 }
 
+async function fundedPrefetch(mode) {
+  const env = environment(192), {pipeline:p, rows, inputs, jobs} = env
+  const pending = rows.map(row => p.fetchTerrainRecord(row))
+  assert.equal(p.stats().inputBytes, 192)
+  for (const r of inputs) r.resolve({status:200, headers:{}, data:new Uint8Array(32)})
+  const arrived = await Promise.all(pending.map(h => h.promise))
+  assert.equal(p.stats().inputBytes, 192, 'No gap before batch submission')
+  assert.equal(p.fetchTerrainRecord(rows[0]), null)
+  const job = p.exchangeCore({threshold:1}, arrived.map(({row,data}) => ({...row, data, prefetched:true})))
+  const result = observe(job.promise)
+  assert.equal(p.stats().terrainCache.workspaceBytes, 64, 'Copy credit must move to the queued core job')
+  if (mode === 'cancel') job.cancel()
+  await env.drain()
+  if (mode === 'cancel') {
+    assert.equal(result.error.name, 'AbortError')
+    assert.equal(jobs.length, 0)
+  } else {
+    assert.equal(jobs.length, 1)
+    assert.equal(p.stats().inputBytes, 192, 'A full batch must not wait for duplicate credit')
+    jobs[0].resolve({statuses:[0,0]})
+    await env.drain()
+    assert(result.settled && !result.error)
+  }
+  assert.equal(p.stats().inputBytes, 64)
+  const done = observe(p.destroy())
+  await env.drain()
+  assert(!done.settled, 'Raw leases are still owned by navigation')
+  arrived.forEach(x => x.release())
+  await env.drain()
+  assert(done.settled && !done.error)
+  assert.equal(p.stats().cpuBytes, 0)
+}
+
+async function previewsYieldToTerrainPrefetch() {
+  const env = environment(1024, {imageryConcurrentRequests:8}), {pipeline:p, inputs, rows} = env
+  const source = p.createSource('imagery')
+  p.terrainActive = true
+  const terrain = p.fetchTerrainRecord(rows[0])
+  const previews = Array.from({length:8}, (_, i) =>
+    p.requestImageInput({source, key:'p'+i, url:'/p'+i, maxBytes:16}, -1))
+  await env.drain()
+  assert.equal(p.terrainPhysicalInFlight, 1)
+  assert.equal(p.physicalInFlight, 2)
+  assert.deepStrictEqual(inputs.map(r => r.url), ['/root/0','/p0','/p1'])
+  const respond = r => r.resolve({status:200, headers:{}, data:new Uint8Array(4)})
+  respond(inputs[0])
+  await env.drain()
+  assert.equal(inputs.length, 9, 'The last terrain receipt should wake the remaining preview GETs')
+  inputs.slice(1).forEach(respond)
+  await env.drain()
+  for (const h of [terrain, ...previews]) (await h.promise).release()
+  await env.close()
+}
+
+async function interruptedTerrainWindow(mode) {
+  const {pipeline, rows, source, inputs, close} = environment(2048)
+  const previous = rows.map(row => pipeline.fetchTerrainRecord(row))
+  const receipts = previous.map(h => observe(h.promise))
+  previous.forEach(h => h.cancel())
+  await microtasks()
+  assert(receipts.every(r => r.error?.name === 'AbortError'))
+  assert.equal(pipeline.terrainPhysicalInFlight, 2, 'Physical slots outlive logical cancellation')
+  const work = new TerrainWork(), pool = new TerrainFetchPool(pipeline, source, row => row.url, work)
+  const q = new RequestQueue()
+  q.add({...rows[0], url:'/next', key:'next', priority:1, serial:1, queueIndex:-1})
+  pool.pump(q)
+  assert.equal(pool.inFlight.size, 0)
+  const waiting = observe(pool.waitOne())
+  pipeline.wake()
+  await microtasks()
+  assert.equal(waiting.settled, false, 'An unrelated queue pulse cannot release a transport slot')
+  assert.equal(pipeline.inputWaiters.size, 1)
+  if (mode === 'cancel') work.cancel()
+  if (mode === 'pose') pool.changeView()
+  await microtasks()
+  assert.equal(waiting.settled, mode !== 'continue')
+  const ok = {status:200, headers:{}, data:new Uint8Array(8)}
+  inputs[1].resolve(ok)
+  await microtasks()
+  assert.equal(pipeline.inputWaiters.size, 0)
+  if (mode === 'continue') {
+    assert.equal(inputs.length, 3, 'Use the first available slot without waiting for the slowest cancelled request')
+    assert.equal(pipeline.terrainPhysicalInFlight, 2)
+    assert.equal(inputs[2].url, '/next')
+    inputs[2].resolve(ok)
+    await microtasks()
+    assert.equal(pool.arrived.length, 1)
+  } else assert.equal(inputs.length, 2, 'Never start a superseded pose')
+  assert(waiting.settled && !waiting.error)
+  pool.cancel()
+  inputs[0].resolve(ok)
+  await microtasks()
+  assert(!pipeline.onInputCapacity(assert.fail), 'No wait without a producer')
+  await close()
+}
+
 async function main() {
   const limited = environment(256, {arenaBytes: 256, maximumCpuBytes: 320})
   assert.throws(() => limited.pipeline.exchangeCore({threshold: 1}, limited.rows), error => error.code === 'core_capacity')
@@ -287,6 +388,10 @@ async function main() {
   await limited.drain(); assert.strictEqual(limited.inputs.length, 0); await limited.close()
   await jointAdmissionAndPhysicalCancellation(); await nonAbortableInputs(); await missingRecordSemantics(); await unprovenCoreStop()
   await clearanceReceiptReuse()
+  await previewsYieldToTerrainPrefetch()
+  await fundedPrefetch('success')
+  await fundedPrefetch('cancel')
+  for (const mode of ['continue','pose','cancel']) await interruptedTerrainWindow(mode)
   await unprovenArenaRelease()
   await v11HeadersNegativeCacheAndIsolatedPools()
   console.log('FramePipeline core: joint input/transfer admission, protected record leases, physical cancellation, strict local NoData, isolated terrain pool, X-Terra-No-Descendants, 16K negative cache and 32-record batch passed')

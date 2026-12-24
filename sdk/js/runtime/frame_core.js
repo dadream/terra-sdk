@@ -26,7 +26,7 @@ const coreMethods={
     Object.assign(this,{core,maximumCoreJobs:Math.min(maximumCoreJobs,core&&core.maximumControlJobs||maximumCoreJobs),
       terrainConcurrentRequests:tc,imageryConcurrentRequests:ic,coreEntries:new Set(),coreQueue:new RequestQueue(),
       coreContinuationBytes:0,coreLogicalDemand:0,corePhysicalJobs:0,coreDrained:!core,coreStopFailure:null,
-      terrainFetches:new Set(),terrainPhysicalInFlight:0,terrainFetchBytes:0,terrainDrainWaiters:[],
+      terrainFetches:new Set(),terrainLeases:new WeakMap(),terrainPhysicalInFlight:0,terrainFetchBytes:0,terrainWindowBytes:0,terrainDrainWaiters:[],
       terrainNegative:new Map(),terrainNegativeCount:0,terrainNegativeHits:0,terrainHttp200:0,terrainHttp404:0})
     const mem=core?core.memoryBudget():{maximumBytes:0}
     if (!mem||!Number.isSafeInteger(mem.maximumBytes)||mem.maximumBytes<0||mem.released||
@@ -81,7 +81,12 @@ const coreMethods={
       })}
     }
     if (this.terrainPhysicalInFlight>=this.terrainConcurrentRequests) return null
-    const ws=prep.workspaceBytes
+    // A ready record can wait in the navigation batch while the next
+    // records are downloaded. Reserve the continuation now so a full
+    // worker batch cannot consume the space required to submit itself.
+    const limit=prep.options.maxBytes,ws=Math.max(prep.workspaceBytes,limit+this.core.recordWorkspaceBytes(limit))
+    if (!this.canReserveInputWorkspace(ws)) throw cap('Terrain record exceeds the input budget')
+    this.terrainWindowBytes=Math.max(this.terrainWindowBytes,ws*this.terrainConcurrentRequests)
     while (this.inputBytes()+ws>this.inputCapacity()&&this.canEvictLruFor(ws)) this.forget(this.evictionCandidate())
     if (this.inputBytes()+ws>this.inputCapacity()) return null
     const it={source:row.source,owner,row,workspaceBytes:ws,task:null,cancelled:false,settled:false,resolve:null,reject:null}
@@ -95,7 +100,17 @@ const coreMethods={
       let r=raw
       if (!err){try {r=normalizeResponse(raw.status,raw.data,raw.headers,prep.options.maxBytes)} catch (f){err=f}}
       if (!err&&!it.cancelled&&!this.destroyed&&owner.active) {
-        if (r.status===200){++this.terrainHttp200;it.resolve({row,status:200,data:r.data,missing:false,descendantTermination:false,headers:r.headers,release(){}})}
+        if (r.status===200){
+          const {data,byteLength:n}=r,lease={copy:n?this.core.recordWorkspaceBytes(n):0}
+          this.terrainLeases.set(data,lease)
+          this.coreContinuationBytes+=n+lease.copy;this.terrainFetchBytes+=n+lease.copy
+          ++this.terrainHttp200
+          it.resolve({row,status:200,data,missing:false,descendantTermination:false,headers:r.headers,release:()=>{
+            if (!this.terrainLeases.delete(data)) return
+            this.coreContinuationBytes-=n+lease.copy;this.terrainFetchBytes-=n+lease.copy
+            this.wake();this.finishDestroy()
+          }})
+        }
         else if (row.kind===2&&r.status===404&&isMissingTerrainRecord(r.data)) {
           ++this.terrainHttp404;const nd=noDesc(r.headers,r.data);this.setNegativeTerrain(row.source,row.key,nd)
           it.resolve({row,status:404,missing:true,descendantTermination:nd,headers:r.headers,release(){}})
@@ -155,6 +170,12 @@ const coreMethods={
     const e={request:{...req,camera:req.camera&&{...req.camera},budget:{...req.budget}},rows,continuation:cont,charge:0,
       priority:prio,serial:this.nextSerial(),queueIndex:-1,state:'queued',inputs:[],pending:0,error:null,job:null,cancelled:false,deferAdvance:defer}
     const promise=new Promise((a,b)=>{e.resolve=a;e.reject=b})
+    // Transfer each reserved copy once. The caller still owns the raw
+    // response until release(), including cancellation before admission.
+    for (const r of rows) if (r.prefetched&&r.bytes) {
+      const lease=this.terrainLeases.get(r.record.data)
+      if (lease) {e.charge+=lease.copy;this.terrainFetchBytes-=lease.copy;lease.copy=0}
+    }
     this.coreEntries.add(e);this.coreQueue.add(e);++this.coreLogicalDemand;this.wake()
     return {promise,cancel:()=>this.cancelCoreEntry(e),advance:()=>{
       if (!e.deferAdvance) return;e.deferAdvance=false;if (e.state==='ready'){this.coreQueue.add(e);this.wake()}
@@ -163,7 +184,7 @@ const coreMethods={
   coreCandidate() {
     const e=this.coreQueue.peek();if (!e) return null
     if (e.state==='ready') return {kind:'core-start',entry:e,bytes:0}
-    let bytes=e.continuation,reqs=0,miss=0
+    let bytes=e.continuation-e.charge,reqs=0,miss=0
     for (const r of e.rows) {
       if (r.prefetched) continue
       const inp=r.prepared.owner.entries.get(r.prepared.key)
@@ -176,7 +197,7 @@ const coreMethods={
   advanceCore(act) {
     const e=act.entry;this.coreQueue.remove(e)
     if (act.kind==='core-start'){this.startCoreEntry(e);return}
-    e.state='waitingInput';e.charge=e.continuation;this.coreContinuationBytes+=e.charge;this.observeBytes()
+    e.state='waitingInput';this.coreContinuationBytes+=e.continuation-e.charge;e.charge=e.continuation;this.observeBytes()
     try {
       for (const r of e.rows) {
         if (r.prefetched){e.inputs.push({prefetched:true,row:r});continue}

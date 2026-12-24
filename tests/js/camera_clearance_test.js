@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const {containsTerminalRegion, raiseEye, limitOrbitTilt, evaluatedCamera} = require('../../sdk/js/camera/camera_clearance')
 const {overlapsProjection} = require('../../sdk/js/terrain/terrain_scene')
 const {cameraSnapshot} = require('../../sdk/js/camera/terra_camera_snapshot')
+const {PlanarViewCamera} = require('../../sdk/js/camera/view_camera')
 const {LightweightViewerRuntime} = require('../../sdk/js/runtime/lightweight_viewer')
 
 const radius = 6378000
@@ -17,6 +18,35 @@ assert(!containsTerminalRegion(triangle,-70,20), 'Opposite cylinder face must no
 assert(!containsTerminalRegion({...triangle,maximumMeters:NaN},110,20))
 const pose={model:'orbit',longitudeDegrees:116.5623,latitudeDegrees:40.7486,
   targetHeightMeters:0,distance:14000,tiltRadians:0,yawRadians:0}
+{
+  const globe = Object.assign(Object.create(LightweightViewerRuntime.prototype), {manifest, camera: {...pose}})
+  const planar = Object.assign(new PlanarViewCamera(), {
+    manifest: {transform:'planar', radius:0, minimumU:-200, maximumU:200, minimumV:-90, maximumV:90},
+    options: {}, budget: {physicalWidth:880, physicalHeight:517}, fovRadians:viewport.fovRadians,
+    defaultTiltRadians:-Math.PI/4, refresh() {}, panGround() {return false}
+  })
+  const view = {rangeMeters:100, headingDegrees:540, tiltDegrees:0}
+  for (const camera of [globe, planar]) {
+    const flat = camera === planar
+    const target = x => flat ? {x, y:90} : {longitudeDegrees:x, latitudeDegrees:90}
+    const from = camera.normalizeView({...view, target:target(179)})
+    const to = camera.normalizeView({...view, target:{...target(-179), heightMeters:10}})
+    const midway = camera.interpolateView(from, to, .5, 0)
+    assert.deepEqual(midway.target, {...target(flat ? 0 : 180), heightMeters:5})
+    assert.equal(midway.headingDegrees, -180)
+    assert.throws(() => camera.normalizeView({...from, headingDegrees:NaN, tiltDegrees:90}),
+      flat ? /View tilt is outside/ : /View heading must be finite/)
+    if (flat) planar.reset()
+    camera.assignView(midway)
+    if (!flat) globe.camera = globe.requestedCamera
+    assert.deepEqual(camera.getView(), midway)
+  }
+  assert.throws(() => planar.normalizeView({schema:'terra.eye-view.v1'}), /schema is unsupported/)
+  planar.applyPanPixels(10, 0)
+  assert(planar.camera.x > 0)
+  planar.reset()
+  assert.deepEqual(planar.getView().target, {x:0, y:0, heightMeters:0})
+}
 for(const tilt of [0,-Math.PI/4,-80*Math.PI/180]){
   const camera={...pose,distance:100,tiltRadians:tilt,targetHeightMeters:1000}
   raiseEye(camera,radius,2500)

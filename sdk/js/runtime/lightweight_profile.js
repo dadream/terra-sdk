@@ -44,7 +44,10 @@ function lightweightProfile(name, options = {}) {
       ? (input >= 8 * MiB ? Math.floor(input / 3) : 0)
       : (input >= 8 * MiB ? Math.floor(input / 4) : 0)
   const maximumConcurrentDecodes = name === 'desktop' ? 6 : name === 'mobile' ? 3 : 2
-  const imageryConcurrentRequests = cap(options, 'maximumTextureRequests', name === 'desktop' ? 8 : name === 'mobile' ? 6 : 4)
+  // Wider HTTP/2 or sharded GET windows are opt-in. Physical requests still
+  // reserve the full encoded response workspace and share the same CPU cap.
+  const imageryConcurrentRequests = cap(options, 'maximumTextureRequests',
+    browserDesktop && options.maximumTextureRequests !== undefined ? 48 : name === 'desktop' ? 8 : name === 'mobile' ? 6 : 4)
   const terrainConcurrentRequests = cap(options, 'maximumTerrainRequests', name === 'desktop' ? 8 : name === 'mobile' ? 4 : 3)
   const maxHorizonFragments = cap(options, 'maxHorizonFragments', value.maxHorizonFragments)
   return {name, framebufferBytes, dpr: value.dpr, sse: value.sse, maxHorizonFragments,

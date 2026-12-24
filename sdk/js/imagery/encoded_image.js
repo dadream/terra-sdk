@@ -1,7 +1,7 @@
 'use strict'
 
 const inspected = new WeakMap()
-const crcTable = new Uint32Array(256)
+const crcTable = new Int32Array(256)
 for (let byte = 0; byte < 256; ++byte) {
   let crc = byte
   for (let bit = 0; bit < 8; ++bit) crc = crc & 1 ? 0xedb88320 ^ crc >>> 1 : crc >>> 1
@@ -56,6 +56,13 @@ function verifyOrientation(data, start, end) {
   }
 }
 
+// Keep the integer loop out of the generator's suspended state. The outer
+// iterator still bounds each chunk of inspection to at most 16 KiB.
+function crcSlice(data, first, last, crc) {
+  for (let i = first; i < last; ++i) crc = crcTable[(crc ^ data[i]) & 255] ^ crc >>> 8
+  return crc
+}
+
 function* png(data, limits) {
   let offset = 8, info = null, pixels = false, palette = false
   while (offset < data.length) {
@@ -63,10 +70,10 @@ function* png(data, limits) {
     const length = be32(data, offset), kind = text(data, offset + 4, 4), begin = offset + 8, end = begin + length
     requireBytes(data, begin, length + 4)
     if (!/^[A-Za-z]{4}$/.test(kind)) throw invalid('Invalid PNG chunk type')
-    let crc = 0xffffffff, work = 0
-    for (let index = offset + 4; index < end; ++index) {
-      crc = crcTable[(crc ^ data[index]) & 255] ^ crc >>> 8
-      if (++work === 16384) { work = 0; yield index + 1 }
+    let crc = -1
+    for (let index = offset + 4; index < end; index += 16384) {
+      crc = crcSlice(data, index, Math.min(end, index + 16384), crc)
+      if (index + 16384 <= end) yield index + 16384
     }
     if (((crc ^ 0xffffffff) >>> 0) !== be32(data, end)) throw invalid('PNG chunk checksum differs from its payload')
     if (!info && kind !== 'IHDR') throw invalid('PNG must start with IHDR')

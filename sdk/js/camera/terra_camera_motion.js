@@ -2,9 +2,11 @@ const {clamp, finiteNumber, invariant} = require('../core/viewer_common')
 
 const DEGREES_TO_RADIANS = Math.PI / 180
 const RADIANS_TO_DEGREES = 180 / Math.PI
-const ARC_PREPARATION_MS = 180
-const ARC_REVISIT_PREPARATION_MS = 240
-const ARC_IMAGERY_PREPARATION_MS = 600
+
+function cameraPose(start, coordinate, rangeMeters, headingDegrees, tiltDegrees) {
+  const [longitudeDegrees, latitudeDegrees, heightMeters] = coordinate
+  return {...start, target: {longitudeDegrees, latitudeDegrees, heightMeters}, rangeMeters, headingDegrees, tiltDegrees}
+}
 
 function wrapDegrees(value) {
   let result = value % 360
@@ -203,7 +205,7 @@ class TerraCameraMotionController {
       paused: Boolean(paused),
       reason: reason || ''
     })
-    if (this.onState) this.onState(this.state(), this.motion && this.motion.landing)
+    if (this.onState) this.onState(this.state())
   }
 
   schedule() {
@@ -238,7 +240,7 @@ class TerraCameraMotionController {
     this.schedule()
   }
 
-  start(mode, step, detail, landing) {
+  start(mode, step, detail) {
     invariant(!this.destroyed,
       'Camera motion controller is destroyed')
     this.stop('replaced')
@@ -251,8 +253,7 @@ class TerraCameraMotionController {
       previousAt: null,
       paused: false,
       pausedAt: null,
-      detail: detail || {},
-      landing
+      detail: detail || {}
     }
     if (mode === 'flying' && this.waitForFlightSurface) {
       const previousState = this.lastState
@@ -359,33 +360,12 @@ class TerraCameraMotionController {
 
     if (duration === 0) {
       this.stop('replaced')
-      this.camera.setView(Object.assign({}, start, {
-        target: {
-          longitudeDegrees: coordinate[0],
-          latitudeDegrees: coordinate[1],
-          heightMeters: coordinate[2]
-        },
-        rangeMeters: targetRange,
-        headingDegrees: targetHeading,
-        tiltDegrees: targetTilt
-      }))
+      this.camera.setView(cameraPose(start, coordinate, targetRange, targetHeading, targetTilt))
       this.publish('idle', 1, false, 'flying_complete',
         Object.assign({}, detail, { phase: 'complete' }))
       return
     }
 
-    const prepareArc = path === 'arc' && duration >= 1000
-    const landing = (typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB) &&
-      (prepareArc || path === 'direct' && duration >= 4000 && startHeight === targetRange && Math.abs(start.tiltDegrees - targetTilt) < 1e-10 &&
-      coordinate.every((value, index) => Math.abs(value - startCoordinate[index]) < 1e-10) &&
-      Math.abs(headingDelta) > 45) ? {
-        progress: prepareArc ? 1 - ARC_PREPARATION_MS / duration : Math.max(.25, 1 - 6000 / duration),
-        revisitProgress: prepareArc ? 1 - ARC_REVISIT_PREPARATION_MS / duration : undefined,
-        imageryProgress: prepareArc ? 1 - ARC_IMAGERY_PREPARATION_MS / duration : undefined,
-        prepareArc,
-        view: {...start, target: {longitudeDegrees: coordinate[0], latitudeDegrees: coordinate[1], heightMeters: coordinate[2]},
-          headingDegrees: targetHeading, rangeMeters: targetRange, tiltDegrees: targetTilt}
-      } : null
     this.start('flying', (elapsed) => {
       const linear = clamp(elapsed / duration, 0, 1)
       let target
@@ -429,22 +409,13 @@ class TerraCameraMotionController {
         heading = start.headingDegrees + headingDelta * t
         tilt = start.tiltDegrees + (targetTilt - start.tiltDegrees) * t
       }
-      this.camera.setView(Object.assign({}, start, {
-        target: {
-          longitudeDegrees: target[0],
-          latitudeDegrees: target[1],
-          heightMeters: target[2]
-        },
-        rangeMeters: height,
-        headingDegrees: heading,
-        tiltDegrees: tilt
-      }))
+      this.camera.setView(cameraPose(start, target, height, heading, tilt))
       return {
         progress: linear,
         complete: linear >= 1,
         detail: { phase }
       }
-    }, detail, landing)
+    }, detail)
   }
 
   startOrbit(value, options) {
@@ -466,16 +437,7 @@ class TerraCameraMotionController {
     let heading = start.headingDegrees
     this.start('orbiting', (elapsed, delta) => {
       heading = wrapDegrees(heading + direction * speed * delta / 1000)
-      this.camera.setView(Object.assign({}, start, {
-        target: {
-          longitudeDegrees: coordinate[0],
-          latitudeDegrees: coordinate[1],
-          heightMeters: coordinate[2]
-        },
-        rangeMeters: targetRange,
-        headingDegrees: heading,
-        tiltDegrees: targetTilt
-      }))
+      this.camera.setView(cameraPose(start, coordinate, targetRange, heading, targetTilt))
       return { progress: (elapsed * speed / 360000) % 1, complete: false }
     })
   }
@@ -506,16 +468,7 @@ class TerraCameraMotionController {
       const smoothing = 1 - Math.exp(-Math.max(delta, 1) / 250)
       heading = wrapDegrees(heading +
         wrapDegrees(desiredHeading - heading) * smoothing)
-      this.camera.setView(Object.assign({}, start, {
-        target: {
-          longitudeDegrees: target[0],
-          latitudeDegrees: target[1],
-          heightMeters: target[2]
-        },
-        rangeMeters: targetRange,
-        headingDegrees: heading,
-        tiltDegrees: targetTilt
-      }))
+      this.camera.setView(cameraPose(start, target, targetRange, heading, targetTilt))
       return { progress, complete: progress >= 1 }
     })
   }

@@ -129,6 +129,7 @@ function testResidencyIndexAndFinestResident() {
   assert.equal(pool.finestResident(leaf, 12).key, '10/320/1864')
   assert.equal(pool.finestResident(leaf, 8).key, '5/10/58')
   assert.equal(pool.finestResident(leaf, 4).key, '0/0/1')
+  assert.strictEqual(pool.finestResident(leaf, 0), pool.getResident(0, 0, 1, false))
   assert.equal(pool.finestResident({level: 16, row: 0, column: 0}), null)
 
   // Optional /children atlas support (effectiveLevel = level + 1)
@@ -377,6 +378,10 @@ function testCrossFadeAndZeroIdleCost() {
   resolver.resolveCut(cut, {nowMs: now, frameSerial: 6})
   assert.equal(s10.fadePinCount, 2, 'Chained fade must unpin overwritten previousSlot (L10) for q1')
   assert.equal(s12.fadePinCount, 1, 'Chained fade must pin new previousSlot (L12) for q1')
+  const {bindings, previous} = cut.draws[0]
+  const bound = Array.from(resolver.getBoundSlots(cut))
+  assert(bound.every(s => s.state === 'resident'))
+  assert.deepStrictEqual(new Set(bound.map(s => s.handle)), new Set([...bindings, ...previous].map(b => b.texture)))
 
   // releaseCut mid-fade must release ALL fade pins cleanly
   resolver.releaseCut(cut)
@@ -617,6 +622,77 @@ function testImageryPlannerAndCoherence() {
   pool.destroy()
 }
 
+function testSubtileFadeResidency() {
+  const pool = new ImageryResidencyPool({sourceToken: {}, maximumTextureBytes: 12 * TILE_BYTES})
+  const resolver = new TileBindingResolver({pool, fadeDurationMs: 150})
+  const add = (level, row, column, name) => pool.admitTile({level, row, column, handle: makeHandle(name)}).slot
+  const west = add(0, 0, 0, 'west'), east = add(0, 0, 1, 'east')
+  const cut = {draws: [0, 1].map(x => ({
+    anchor: [0, 0, x], uvPattern: 0, subtileCapable: true,
+    quadrantCells: [0, 1, 2, 3].map(q => ({level: 1, row: q >> 1, column: 2 * x + (q & 1)}))
+  }))}
+  const [left, right] = cut.draws
+  // The missing triangle corner has detail. The three drawn cells still
+  // start from the same root, then all three fade away from it together.
+  const corner = add(1, 1, 1, 'corner')
+  resolver.resolveCut(cut, {nowMs: 0})
+  const whole = right.subtiles
+  const detail = [add(1, 0, 0, 'a'), add(1, 0, 1, 'b'), add(1, 1, 0, 'c')]
+  resolver.resolveCut(cut, {nowMs: 10, force: true})
+  assert.strictEqual(right.subtiles, whole, 'Unchanged whole-patch binding was rebuilt')
+  assert.strictEqual(west.fadePinCount, 3)
+  const marks = [], mark = pool.markUsed.bind(pool)
+  pool.markUsed = (slot, frame) => { marks.push(slot); return mark(slot, frame) }
+  resolver.resolveCut(cut, {nowMs: 50, frameSerial: 2})
+  const expected = new Set([west, east, corner, ...detail])
+  assert.deepStrictEqual(new Set(marks), expected)
+  assert.strictEqual(marks.length, expected.size, 'The same old slot was scanned for each fading cell')
+  const pins = new Map([...resolver.getBoundSlots(cut)].map(s => [s.textureKey, {poolOwned: true, available: true, handle: s.handle}]))
+  const keys = new Set(pins.keys())
+  assert(resolver.matchesBindings(cut, keys, pins))
+  pins.get(west.textureKey).available = false
+  assert(!resolver.matchesBindings(cut, keys, pins), 'A retiring previous texture lost its ownership check')
+  pool.retireTile(west)
+  assert.strictEqual(cut.activeFadeCount, 0)
+  assert(left.subtiles.every(s => !s.previousTexture && s.mix === 1))
+  assert(!new Set(resolver.getBoundSlots(cut)).has(west))
+  const replacement = add(0, 0, 0, 'replacement')
+  pool.retireTile(detail[1])
+  assert.strictEqual(left.bindings[1].texture, replacement.handle)
+  assert.strictEqual(right.subtiles, whole)
+  pool.setEpoch(1)
+  assert.strictEqual([...resolver.getBoundSlots(cut)].length, 0)
+  assert(cut.draws.every(d => !d.subtiles.length))
+  resolver.destroy(); pool.destroy()
+}
+
+function testHighLevelSubtileIdentity() {
+  // Neighboring rightmost tiles must stay distinct across the exact-integer
+  // limit of the resolver's compact index, including a full root handoff.
+  for (const level of [24, 25, 28]) {
+    const pool = new ImageryResidencyPool({sourceToken: {}, maximumTextureBytes: 8 * TILE_BYTES})
+    const resolver = new TileBindingResolver({pool, adapter: {levelOffset: 0, source: {maximum_level: 28, tile_size: 256}}})
+    const x = 4 * 2 ** level - 2, y = 2 * 2 ** level - 2
+    const cells = [0, 1, 2, 3].map(q => ({level, row: y + (q >> 1), column: x + (q & 1)}))
+    const draw = {anchor: [level - 1, y / 2, x / 2], uvPattern: 0, subtileCapable: true, quadrantCells: cells}
+    const cut = {draws: [draw]}, root = makeHandle('root')
+    pool.admitTile({level: 0, row: 1, column: 3, handle: root})
+    const fine = cells.slice(0, 3).map((cell, i) => {
+      const handle = makeHandle('tile-' + i)
+      pool.admitTile({...cell, handle})
+      return handle
+    })
+    for (const maxLevel of [level, 0, level]) {
+      resolver.resolveCut(cut, {maxLevel, allowDowngrade: true, enableFade: false})
+      assert.deepStrictEqual(draw.subtiles.map(s => s.texture), maxLevel ? fine : [root])
+      assert.strictEqual([...resolver.getBoundSlots(cut)].length, maxLevel ? 4 : 1)
+    }
+    resolver.destroy(); pool.destroy()
+  }
+}
+
+testSubtileFadeResidency()
+testHighLevelSubtileIdentity()
 testDecodeBudget8Bit()
 testAdapterDyadicHelpers()
 testResidencyIndexAndFinestResident()

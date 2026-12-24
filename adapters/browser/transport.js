@@ -1,6 +1,6 @@
 'use strict'
 
-const {abortError, requestOptions, contentLength, headerObject, normalizeResponse} = require('../../sdk/js/transport/hal_response')
+const {abortError, requestOptions, contentLength, headerObject, responseStatus} = require('../../sdk/js/transport/hal_response')
 const {responseSizeError} = require('../../sdk/js/transport/response_limits')
 const {appendBodyChunk, getResponseHeaders} = require('./response_body')
 
@@ -64,25 +64,37 @@ function createDeadlineQueue(platform) {
   }
 }
 
-const VALID_CACHE_MODES = new Set(['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'])
+const VALID_CACHE_MODES = ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached']
 function resolveCacheMode(value, fallback = 'default') {
   if (value === undefined) return fallback
-  if (typeof value !== 'string' || !VALID_CACHE_MODES.has(value)) throw Error('Invalid fetch cache mode')
+  if (typeof value !== 'string' || !VALID_CACHE_MODES.includes(value)) throw Error('Invalid fetch cache mode')
   return value
 }
 
-function createBrowserTransport(platform, {shareDeadlines = false, cache, cacheMode} = {}) {
+function checkPlatform(platform) {
   for (const name of ['fetch', 'AbortController', 'setTimeout', 'clearTimeout'])
     if (!platform || typeof platform[name] !== 'function') throw Error('Browser transport needs ' + name)
-  const defaultCache = resolveCacheMode(cache !== undefined ? cache : cacheMode, 'default')
+}
+
+function createBrowserTransport(platform, {shareDeadlines = false, cache, cacheMode} = {}) {
+  checkPlatform(platform)
+  const defaultCache = resolveCacheMode(cache !== undefined ? cache : cacheMode)
   const deadlines = shareDeadlines ? createDeadlineQueue(platform) : null
+  return streamTransport(platform, deadlines, options => resolveCacheMode(
+    options && (options.cache !== undefined ? options.cache : options.cacheMode), defaultCache))
+}
+
+// The numeric worker downloads one Wasm file using the browser's default cache.
+function createBinaryTransport(platform) {
+  checkPlatform(platform)
+  return streamTransport(platform)
+}
+
+function streamTransport(platform, deadlines, cacheFor) {
   return {
     fetch(url, options) {
       const {maxBytes, timeoutMs, headers} = requestOptions(options)
-      const requestCache = resolveCacheMode(
-        options && (options.cache !== undefined ? options.cache : options.cacheMode),
-        defaultCache
-      )
+      const requestCache = cacheFor ? cacheFor(options) : 'default'
       const controller = new platform.AbortController()
       let reason = null, settled = false
       function abort(error) {
@@ -92,7 +104,12 @@ function createBrowserTransport(platform, {shareDeadlines = false, cache, cacheM
       const expire = () => abort(Object.assign(new Error('Request timed out'), {name: 'TimeoutError'}))
       const deadline = deadlines && deadlines.schedule(expire, timeoutMs)
       const timer = deadline ? null : platform.setTimeout(expire, timeoutMs)
-      const get = () => platform.fetch(url, {method: 'GET', headers, signal: controller.signal, cache: requestCache})
+      const get = () => {
+        const init = {method: 'GET', headers, signal: controller.signal, cache: requestCache}
+        // Fetch rejects this cache mode even for local URLs unless the request is same-origin.
+        if (requestCache === 'only-if-cached') init.mode = 'same-origin'
+        return platform.fetch(url, init)
+      }
       const promise = Promise.resolve().then(() => {
         if (reason) throw reason
         return getResponseHeaders(get, controller.signal)
@@ -118,7 +135,10 @@ function createBrowserTransport(platform, {shareDeadlines = false, cache, cacheM
             }
             if (count !== bytes.length) bytes = bytes.slice(0, count)
           }
-          return normalizeResponse(response.status, bytes, headers, maxBytes)
+          // The collector already owns an exact byte array and normalized headers.
+          const status = responseStatus(response.status)
+          if (bytes.byteLength > maxBytes) throw responseSizeError()
+          return {status, headers, data: bytes, byteLength: bytes.byteLength}
         } finally {
           // One cleanup boundary also covers header/reader/collector failures
           // before the first read; no failed preparation can strand a body.
@@ -138,4 +158,4 @@ function createBrowserTransport(platform, {shareDeadlines = false, cache, cacheM
     }
   }
 }
-module.exports = {createBrowserTransport}
+module.exports = {createBrowserTransport, createBinaryTransport}

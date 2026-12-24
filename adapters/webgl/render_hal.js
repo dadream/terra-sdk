@@ -9,7 +9,12 @@ const maxIdleVao = 512, ckChg = Symbol('u')
 const fault = (code, msg) => Object.assign(Error(msg), {code})
 const pos = (v, mx, l) => { if (!Number.isSafeInteger(v) || v < 1 || v > mx) throw Error('Invalid ' + l); return v }
 const fin = (a, n, l) => { if (!a || a.length !== n) throw Error('Invalid ' + l); for (let i = 0; i < n; ++i) if (!Number.isFinite(a[i])) throw Error('Nonfinite ' + l) }
-const updR = (v, o, r) => v[o] === r[0] && v[o + 1] === r[1] && v[o + 2] === r[2] && v[o + 3] === r[3] ? false : (v.set(r, o), true)
+const sameR = (v, o, r) => v[o] === r[0] && v[o + 1] === r[1] && v[o + 2] === r[2] && v[o + 3] === r[3]
+const updR = (v, o, r) => sameR(v, o, r) ? false : (v.set(r, o), true)
+const tileRect = (g, u, r, prev) => {
+  if (prev && sameR(prev, 0, r)) return prev
+  g.uniform4f(u, r[0], r[1], r[2], r[3]); return r
+}
 
 class WebGLRenderHAL {
   constructor(gl, {nowMs, maximumResources = 8192, maximumBatch = 32, maximumPolls = 8, maximumCompletions = 256} = {}) {
@@ -18,7 +23,7 @@ class WebGLRenderHAL {
       maximumPolls: pos(maximumPolls, 128, 'polls'), maximumCompletions: pos(maximumCompletions, 4096, 'completions'),
       preparedDraws: new WeakSet(), resources: new Map(), completions: new Set(), listeners: new Set(),
       programs: new Map(), subtileBuffers: new Map(), subtileIndexBytes: 0,
-      _rts: new Float32Array(16), _prts: new Float32Array(16), _tx: new Float32Array(4), _ox: new Float32Array(4), _orgU: new Float32Array(3), _bTex: new Array(8),
+      _rts: new Float32Array(16), _prts: new Float32Array(16), _orgU: new Float32Array(3), _bTex: new Array(8),
       epoch: 1, serial: 0, drawVersion: 0, drainVersion: 0, lost: false, destroyed: false,
       metrics: {uploads: 0, uploadFailures: 0, drawCalls: 0, subtileDrawCalls: 0, completionPolls: 0,
         blockingFinishes: 0, maximumFinishMs: 0, peakResources: 0, peakCompletions: 0, validationQueries: 0,
@@ -74,13 +79,20 @@ class WebGLRenderHAL {
   }
   canUpload(n = 1) {
     const g = this.uploadGroup
-    return (!this.validating || this.canJoinUploadGroup(n) && g.policy === this.uploadGrouping.select() && (!g.policy.interactive || this.nowMs() < g.collectUntil)) &&
+    return !this.feedbackWaiters && (!this.validating || this.canJoinUploadGroup(n) && g.policy === this.uploadGrouping.select() && this.nowMs() < g.collectUntil) &&
       Number.isInteger(n) && n > 0 && n <= this.maximumBatch && !this.destroyed && !this.lost &&
       (g && g.transferred || this.hasCompletionCredit()) && this.resources.size + n <= this.maximumResources
   }
   canJoinUploadGroup(n) { const g = this.uploadGroup; return !!g && !g.closed && g.count + n <= g.policy.maximumEntries }
   get collectingUploads() { return !!this.uploadGroup && !this.uploadGroup.sealed }
-  flushUploadGroup(more = false) { const g = this.uploadGroup; if (!g) return; if (!more) g.closed = true; this.sealUploadGroup(g) }
+  flushUploadGroup(more = false) {
+    const g = this.uploadGroup
+    if (!g) return
+    // An explicit flush after the last terrain upload must make forward
+    // progress even when more images arrive between the fence and validation.
+    if (!more || g.hasBuffers) g.closed = true
+    this.sealUploadGroup(g)
+  }
   interruptUploadGroup() { if (!this.uploadGroup) return; this.uploadGroup.interrupted = true; this.flushUploadGroup() }
   hasCompletionCredit() { const g = this.uploadGroup; return this.completions.size + (g && g.transferred && !g.sealed ? 1 : 0) < this.maximumCompletions }
   canRetire() { return !this.destroyed && (this.lost || this.hasCompletionCredit()) }
@@ -156,14 +168,18 @@ class WebGLRenderHAL {
   }
   groupUpload(n, hs, err, ep, pol) {
     let g = this.uploadGroup, ts
+    const buffers = hs.some(h => h.kind === 'buffer')
     if (!g) {
-      g = {epoch: ep, policy: pol, collectUntil: pol.interactive ? this.nowMs() + pol.delayMs : Infinity, count: 0, batches: [], error: null, timer: null, sealed: false, closed: false, drawVersion: this.drawVersion}
+      // A terrain cut is published as a unit. An improving image, however,
+      // must not wait for an open-ended sequence of later HTTP responses.
+      const delay = buffers ? pol.delayMs : pol.textureDelayMs ?? pol.delayMs
+      g = {epoch: ep, policy: pol, collectUntil: pol.interactive || !buffers && pol.textureDelayMs ? this.nowMs() + delay : Infinity, count: 0, batches: [], error: null, timer: null, sealed: false, closed: false, drawVersion: this.drawVersion}
       if (pol.interactive) { g.transferred = new Promise(r => { g.resolveTransfer = r }); ts = new Promise(r => { g.resolveTransferStarted = r }) }
-      this.uploadGroup = g; this.validating = true; g.timer = this.uploadGrouping.schedule(() => this.sealUploadGroup(g), pol.delayMs)
+      this.uploadGroup = g; this.validating = true; g.timer = this.uploadGrouping.schedule(() => this.sealUploadGroup(g), delay)
     }
     let resolve; const ready = new Promise(r => { resolve = r }), b = {handles: hs, resolve}
     g.batches.push(b); g.count += n; g.error = g.error || err; g.drawVersion = this.drawVersion
-    if (hs.some(h => h.kind === 'buffer')) g.hasBuffers = true
+    if (buffers) g.hasBuffers = true
     const tr = b.transferred = g.transferred || this.fence([])
     if (g.error || g.count === g.policy.maximumEntries) this.flushUploadGroup()
     return {ready, transferred: tr, transferStarted: ts, completion: ready.then(r => r.completion)}
@@ -267,10 +283,7 @@ class WebGLRenderHAL {
     if (this.gl.isContextLost()) { this.contextLost(); return }
     for (const c of this.completions) this.complete(c, 'finish-' + reason)
   }
-  setViewport(w, h) {
-    this.usable(); pos(w, 32768, 'w'); pos(h, 32768, 'h')
-    this.gl.viewport(0, 0, w, h)
-  }
+  setViewport(w, h) { this.usable(); this.gl.viewport(0, 0, pos(w, 32768, 'w'), pos(h, 32768, 'h')) }
   ensureSubtileIndexBuffer(k, d = DEFAULT_DIMENSION, tbl = null) {
     this.usable(); const key = d === DEFAULT_DIMENSION ? k : d + ':' + k; let e = this.subtileBuffers.get(key); if (e) return e
     const lv = (tbl || getSubtileIndexTable(Math.max(k, desktopWeb ? DESKTOP_MAX_SUBTILE_DEPTH : MINI_MAX_SUBTILE_DEPTH), d)).levels[k]
@@ -343,13 +356,13 @@ class WebGLRenderHAL {
       if (!this.environmentPass) this.environmentPass = new ViewerEnvironment(g)
       this.environmentPass.background(frame); if (cull !== 'none') g.enable(g.CULL_FACE)
     }
-    const rts = this._rts, prts = this._prts, tx = this._tx, ox = this._ox, bTex = this._bTex; bTex.fill(undefined)
-    const scO = desktopWeb && typeof g.uniform3f === 'function', orgU = desktopWeb && !scO ? this._orgU : null
+    const rts = this._rts, prts = this._prts, bTex = this._bTex; bTex.fill(undefined)
     const sunV = sh ? (frame.environment ? sunDirection(frame.environment) : [0, 0, 1]) : null
-    let actP = null, lastD, bArr, lastM, lastEl = null, txV = false, oxV = false, defV = false
+    let actP, mode, unit, lastD, bArr, lastM, lastEl, txV, oxV, defV = false
     const act = sub => {
-      const p = this.surfaceProgram(sh, logDepth > 0, hc, sub); if (actP === p) return p
-      actP = p; lastD = null; lastM = undefined; lastEl = null; txV = oxV = false
+      if (mode === sub) return actP
+      const p = actP = this.surfaceProgram(sh, logDepth > 0, hc, sub)
+      mode = sub; lastD = lastEl = txV = oxV = null; lastM = undefined
       g.useProgram(p.program); g.uniformMatrix4fv(p.uniforms.projection, false, projection)
       if (hc) { g.uniform1f(p.uniforms.radius, frame.radius || 0); g.uniform1f(p.uniforms.mode, hm ? 1 : 0) }
       if (sh) {
@@ -358,69 +371,61 @@ class WebGLRenderHAL {
       }
       if (logDepth > 0) g.uniform1f(p.uniforms.log_depth, logDepth)
       if (!desktopWeb || !p.samplersAssigned) {
-        if (sub) { g.uniform1i(p.uniforms.texture0, 0); g.uniform1i(p.uniforms.old0, 1) }
-        else for (let i = 0; i < 4; ++i) { g.uniform1i(p.uniforms['texture' + i], i); g.uniform1i(p.uniforms['old' + i], i + 4) }
+        for (let i = 0, n = sub ? 1 : 4; i < n; ++i) { g.uniform1i(p.uniforms['texture' + i], i); g.uniform1i(p.uniforms['old' + i], i + n) }
         if (desktopWeb) p.samplersAssigned = true
       }
       return p
     }
     const resN = (h, k) => this.resource(h, k).native
-    const bT = (u, h) => { if (bTex[u] !== h) { g.activeTexture(g.TEXTURE0 + u); g.bindTexture(g.TEXTURE_2D, resN(h, 'texture')); bTex[u] = h } }
-    const setO = (p, d) => {
-      if (desktopWeb ? hm : sh) g.uniform3fv(p.uniforms.world, d.worldOrigin)
-      const o = d.origin, pv = desktopWeb && lastD && lastD.origin
-      if (!pv || !Object.is(o[0], pv[0]) || !Object.is(o[1], pv[1]) || !Object.is(o[2], pv[2])) {
-        if (scO) g.uniform3f(p.uniforms.origin, o[0], o[1], o[2])
-        else { if (orgU) orgU.set(o); g.uniform3fv(p.uniforms.origin, orgU || o) }
-      }
+    const attribute = (loc, h, count, type = g.FLOAT, stride = 0) => {
+      g.bindBuffer(g.ARRAY_BUFFER, resN(h, 'buffer'))
+      if (!lastD) g.enableVertexAttribArray(loc)
+      g.vertexAttribPointer(loc, count, type, false, stride, 0)
+    }
+    const bT = (u, h) => {
+      if (bTex[u] === h) return
+      if (unit !== u) { g.activeTexture(g.TEXTURE0 + u); unit = u }
+      g.bindTexture(g.TEXTURE_2D, resN(h, 'texture')); bTex[u] = h
     }
     try {
       for (let di = 0; di < draws.length; ++di) {
-        const d = draws[di]
-        if (Array.isArray(d.subtiles)) {
-          if (!d.subtiles.length) continue
-          const p = act(true); defV = true
+        const d = draws[di], sub = Array.isArray(d.subtiles)
+        if (sub && !d.subtiles.length) continue
+        const p = act(sub), m = !sub && this.vertexArrays && this.vertexArrays.draws.get(d)
+        if (m && m.shaded === sh) { g.bindVertexArray(m.vao); bArr = m }
+        else {
+          defV = true
           if (bArr) { g.bindVertexArray(null); lastD = null; bArr = null; lastEl = null }
-          g.bindBuffer(g.ARRAY_BUFFER, resN(d.positions, 'buffer'))
-          if (!lastD) g.enableVertexAttribArray(p.attributes.position)
-          g.vertexAttribPointer(p.attributes.position, 3, g.FLOAT, false, sh ? 16 : 0, 0)
+          attribute(p.attributes.position, d.positions, 3, g.FLOAT, sh ? 16 : 0)
           if (sh) { if (!lastD) g.enableVertexAttribArray(p.attributes.normal); g.vertexAttribPointer(p.attributes.normal, 4, g.BYTE, true, 16, 12) }
-          if (!lastD || d.uv !== lastD.uv) {
-            g.bindBuffer(g.ARRAY_BUFFER, resN(d.uv, 'buffer'))
-            if (!lastD) g.enableVertexAttribArray(p.attributes.uv); g.vertexAttribPointer(p.attributes.uv, 2, g.FLOAT, false, 0, 0)
-          }
-          setO(p, d); const dm = d.subtileDimension || DEFAULT_DIMENSION, dM = d.mix ?? 1
+          if (!lastD || d.uv !== lastD.uv) attribute(p.attributes.uv, d.uv, 2)
+          if (!sub && (!lastD || d.cell !== lastD.cell || d.cellType !== lastD.cellType))
+            attribute(p.attributes.cell, d.cell, 2, d.cellType === 'uint8' ? g.UNSIGNED_BYTE : g.FLOAT)
+          if (!sub && (!lastD || d.indices !== lastD.indices)) g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, resN(d.indices, 'buffer'))
+        }
+        if (desktopWeb ? hm : sh) g.uniform3fv(p.uniforms.world, d.worldOrigin)
+        const o = d.origin, pv = desktopWeb && lastD && lastD.origin, mx = d.mix ?? 1
+        if (!pv || !Object.is(o[0], pv[0]) || !Object.is(o[1], pv[1]) || !Object.is(o[2], pv[2])) {
+          this._orgU.set(o); g.uniform3fv(p.uniforms.origin, this._orgU)
+        }
+        if (sub) {
+          const dm = d.subtileDimension || DEFAULT_DIMENSION
           for (let i = 0; i < d.subtiles.length; ++i) {
-            const s = d.subtiles[i]
-            const el = s.indices ? resN(s.indices, 'buffer') : this.ensureSubtileIndexBuffer(s.k, dm).native
+            const s = d.subtiles[i], el = s.indices ? resN(s.indices, 'buffer') : this.ensureSubtileIndexBuffer(s.k, dm).native
             if (lastEl !== el) { g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, el); lastEl = el }
             bT(0, s.texture)
-            // Copy the first transform even when the shader uniform is invalid.
-            if (updR(tx, 0, s.rect) || !txV) { g.uniform4fv(p.uniforms.tile_xform, tx); txV = true }
-            const sm = s.mix ?? dM; if (sm !== lastM) { g.uniform1f(p.uniforms.mix, sm); lastM = sm }
+            txV = tileRect(g, p.uniforms.tile_xform, s.rect, txV)
+            const sm = s.mix ?? mx; if (sm !== lastM) { g.uniform1f(p.uniforms.mix, sm); lastM = sm }
             if (!desktopWeb || !oxV || sm < 1) {
               bT(1, s.previousTexture || s.texture)
-              if (updR(ox, 0, s.previousRect || s.rect) || !oxV) { g.uniform4fv(p.uniforms.old_xform, ox); oxV = true }
+              oxV = tileRect(g, p.uniforms.old_xform, s.previousRect || s.rect, oxV)
             }
             g.drawElements(g.TRIANGLES, s.count, g.UNSIGNED_SHORT, s.byteOffset ?? s.offset * 2)
             ++this.metrics.drawCalls; ++this.metrics.subtileDrawCalls
           }
           lastD = d; continue
         }
-        const p = act(false), m = this.vertexArrays && this.vertexArrays.draws.get(d)
-        if (m && m.shaded === sh) { g.bindVertexArray(m.vao); bArr = m }
-        else {
-          if (bArr) { g.bindVertexArray(null); lastD = null; bArr = null }
-          defV = true
-          for (const [nm, h, sz] of [['position', d.positions, 3], ['uv', d.uv, 2], ['cell', d.cell, 2]]) {
-            if (lastD && (nm === 'uv' && d.uv === lastD.uv || nm === 'cell' && d.cell === lastD.cell && d.cellType === lastD.cellType)) continue
-            g.bindBuffer(g.ARRAY_BUFFER, this.resources.get(h).native); if (!lastD) g.enableVertexAttribArray(p.attributes[nm])
-            g.vertexAttribPointer(p.attributes[nm], sz, nm === 'cell' && d.cellType === 'uint8' ? g.UNSIGNED_BYTE : g.FLOAT, false, nm === 'position' && sh ? 16 : 0, 0)
-          }
-          if (sh) { g.bindBuffer(g.ARRAY_BUFFER, this.resources.get(d.positions).native); g.enableVertexAttribArray(p.attributes.normal); g.vertexAttribPointer(p.attributes.normal, 4, g.BYTE, true, 16, 12) }
-          if (!lastD || d.indices !== lastD.indices) g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, this.resources.get(d.indices).native)
-        }
-        setO(p, d); const mx = d.mix === undefined ? 1 : d.mix; if (mx !== lastM) { g.uniform1f(p.uniforms.mix, mx); lastM = mx }
+        if (mx !== lastM) { g.uniform1f(p.uniforms.mix, mx); lastM = mx }
         let rC = !lastD, pC = !lastD; const bs = d.bindings, bP = !desktopWeb || !lastD || mx < 1
         for (let i = 0; i < 4; ++i) {
           const cur = bs[i]; bT(i, cur.texture); if (updR(rts, i * 4, cur.rect)) rC = true
@@ -432,6 +437,7 @@ class WebGLRenderHAL {
     } finally { if (bArr) g.bindVertexArray(null); if (defV && g.disableVertexAttribArray) for (let i = 0; i < 4; ++i) g.disableVertexAttribArray(i) }
     this.metrics.lastSubtileDrawCalls = this.metrics.subtileDrawCalls - beforeSubtiles
     if (this.environmentPass) this.environmentPass.overlays(frame)
+    if (desktopWeb) this.blending = frame.blendEnd > frame.time
     return this.finishDraw()
   }
   finishDraw() {

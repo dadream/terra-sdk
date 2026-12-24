@@ -3,7 +3,8 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const {createBrowserTransport} = require('../../adapters/browser/transport')
+const {createBrowserTransport, createBinaryTransport} = require('../../adapters/browser/transport')
+const {loadTerrainWasm} = require('../../adapters/browser/lightweight_worker')
 const {createBrowserImageDecoder, browserDecodeConcurrency} = require('../../adapters/browser/image_decode')
 const visibleDemand = require('../../adapters/webgl/visible_imagery_demand')
 const {inspectEncodedImage} = require('../../sdk/js/imagery/encoded_image')
@@ -110,9 +111,54 @@ async function testTransportHttpCache() {
   calls[5].resolve(okResponse(new Uint8Array([8])))
   await coldOverride.promise
 
+  const cached = createBrowserTransport(host, {cacheMode: 'only-if-cached'})
+  const cachedReq = cached.fetch('/terrain.wasm', {maxBytes: 64})
+  await flush()
+  assert.strictEqual(calls[6].options.cache, 'only-if-cached')
+  assert.strictEqual(calls[6].options.mode, 'same-origin')
+  calls[6].resolve(okResponse(new Uint8Array([9])))
+  await cachedReq.promise
+  const cdn = cached.fetch('https://tiles.example.org/a.jpg', {maxBytes: 64, cache: 'default'})
+  await flush()
+  assert.strictEqual(calls[7].options.mode, undefined, 'A cache override must preserve normal cross-origin GETs')
+  calls[7].resolve(okResponse(new Uint8Array([10])))
+  await cdn.promise
+
   assert.throws(() => transport.fetch('/bad', {maxBytes: 64, cache: 'invalid-mode'}), /cache mode/i)
   assert.throws(() => createBrowserTransport(host, {cache: 'bogus'}), /cache mode/i)
   assert.strictEqual(timers.size, 0)
+}
+
+async function testWorkerDownload() {
+  const {host, timers, calls} = browserHost()
+  const transport = createBinaryTransport(host)
+  const limit = 180 * 1024
+  const storage = new Uint8Array(limit + 2)
+  storage[1] = 42
+  const loaded = loadTerrainWasm(transport, '/terrain.wasm')
+  await flush()
+  assert.strictEqual(calls[0].options.cache, 'default')
+  assert.strictEqual(calls[0].options.method, 'GET')
+  const response = okResponse(storage.subarray(1, limit + 1))
+  response.headers['Content-Length'] = '512' // Compressed length is a hint.
+  calls[0].resolve(response)
+  const bytes = await loaded
+  storage[1] = 0
+  assert.strictEqual(bytes[0], 42)
+  assert.strictEqual(bytes.buffer.byteLength, limit)
+  assert.strictEqual(timers.size, 0)
+  for (const [response, expected] of [
+    [okResponse(storage), {code: 'response_too_large'}],
+    [{status: 200, headers: {'Content-Length': String(limit + 1)}}, {code: 'response_too_large'}],
+    [{status: 600}, /Invalid HTTP response status/],
+    [{status: 404}, /Terrain Wasm returned HTTP 404/]
+  ]) {
+    const request = loadTerrainWasm(transport, '/terrain.wasm')
+    await flush()
+    calls[calls.length - 1].resolve(response)
+    await assert.rejects(request, expected)
+    assert.strictEqual(timers.size, 0)
+  }
 }
 
 async function testParallelImageDecode() {
@@ -209,6 +255,7 @@ async function testParallelImageDecode() {
 
 async function main() {
   await testTransportHttpCache()
+  await testWorkerDownload()
   await testParallelImageDecode()
   assert.strictEqual(visibleDemand.composeImagery, undefined, 'composeImagery must be deleted in M2')
   assert.strictEqual(typeof visibleDemand.measureImagery, 'function', 'measureImagery must remain exported')

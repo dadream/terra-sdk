@@ -61,7 +61,7 @@ class BrowserTaskRunner extends TaskRunner {
     try { validate() }
     finally {
       const elapsed = this.nowMs() - started
-      this.recordAtomic(elapsed, 'interactive-validation')
+      this.recordAtomic(elapsed, this.workPriority || this.isPreviewActive() ? 'interactive-validation' : 'upload-validation')
       if (frame !== null) this.frameWorkMs += elapsed
       this.running = false
       this.wake()
@@ -72,7 +72,10 @@ class BrowserTaskRunner extends TaskRunner {
     const preview = !this.workPriority && this.isPreviewActive()
     const moving = this.workPriority || preview
     const frame = this.currentWorkFrame(moving)
-    if (frame === null) return super.turn()
+    // A full idle slice can span the point at which the browser needs to
+    // finish incremental marking. Give it a task boundary during bulk loads.
+    // Nested setTimeout is clamped, so keep the portable fallback unchanged.
+    if (frame === null) return super.turn(this.platform.loadingSliceMs)
     const total = this.platform.frameWorkBudgetMs ?? Infinity
     const start = this.nowMs()
     // The host may already have spent time on the display frame before any
@@ -140,6 +143,8 @@ function createBrowserTaskRunner(canvas, options = {}) {
   return new BrowserTaskRunner({
     nowMs: () => view.performance.now(),
     displayTime: timeline ? () => timeline.currentTime : null,
+    loadingSliceMs: frameWorkBudgetMs && typeof view.scheduler?.postTask === 'function' && view.AbortController
+      ? Math.min(limits.maximumSliceMs ?? 2.5, .8) : undefined,
     scheduleFrame: callback => view.requestAnimationFrame(callback),
     cancelFrame: handle => view.cancelAnimationFrame(handle),
     frameWorkBudgetMs, idleWorkBudgetMs,

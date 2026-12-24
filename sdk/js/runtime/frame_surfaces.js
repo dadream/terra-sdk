@@ -7,22 +7,23 @@ const{imageLimits}=require('../imagery/image_decode_budget')
 const{rgbaBytes}=require('../imagery/texture_bytes')
 
 const RB=8,FADE_MS=150,BUFS=['positions','uv','cell','indices']
-const sharedB=new WeakSet(),sRows=new WeakMap()
+const sRows=new WeakMap()
 const df=typeof TERRA_DESKTOP_WEB==='undefined'||TERRA_DESKTOP_WEB
 
 const covers=(s,f,rt,st)=>!s.viewRestricted||s.viewVersion===f.viewVersion||(f.reusesProjection&&f.reusesProjection(s,st))
-const surfaceBinding=(texture,rect)=>{const b=_fr({texture,rect:_fr(rect)});sharedB.add(b);return b}
+const surfaceBinding=(texture,rect)=>_fr({texture,rect:_fr(rect)})
 const surfaceBuffer=v=>{const p=_fr(v);sRows.set(p,null);return p}
 const surfaceImage=v=>{const r=v.imageRequest;_fr(r.limits);_fr(r);sRows.set(v,null);return _fr(v)}
-const snapB=b=>sharedB.has(b)?b:_fr({...b,rect:_fr(Array.from(b.rect))})
+const snapV=v=>_ia(v)&&Object.isFrozen(v)?v:_fr(Array.from(v))
 const resEnt=(e,ep)=>e&&e.available&&e.state==='resident'&&e.epoch===ep
 const capErr=m=>_oa(Error(m),{code:'gpu_capacity',retryable:true})
 const named=v=>typeof v==='string'&&v.length>0&&v.length<=1024
 const skey=(s,n)=>s.id+'/'+n
 const upW=d=>d.kind==='texture'?(d.mipmaps?4:2)*_mx(1,Math.ceil(((d.width||256)*(d.height||256))/65536)):1
 
+const noImage={ir:null,isig:null,iwb:0,inp:null}
 const mkImg=(p,v,ws)=>{
-  if(!v.imageRequest)return{ir:null,isig:null,iwb:0,inp:null}
+  if(!v.imageRequest)return noImage
   if(!p.imageDecoder||(v.kind!==undefined&&v.kind!=='texture'))throw Error('ImageDecodeHAL required')
   const inp=p.prepareInput(v.imageRequest),lim=imageLimits(v.imageRequest.limits)
   if(lim.maximumBytes!==inp.options.maxBytes||lim.expectedWidth!==v.width||lim.expectedHeight!==v.height)throw Error('Texture limits mismatch')
@@ -31,10 +32,10 @@ const mkImg=(p,v,ws)=>{
   const ir=_fr({...v.imageRequest,...inp.options,limits:lim})
   return{ir,isig:[ir.source.id,ir.key,inp.signature,lim],iwb,inp}
 }
-const addEnt=(p,row,prio)=>{
-  const e={...row,serial:p.nextSerial(),priority:prio,queueIndex:-1,state:'queued',pins:new Set(),
+const addEnt=(p,descriptor,signature,prio,serial=p.nextSerial())=>{
+  const e={descriptor,signature,serial,priority:prio,queueIndex:-1,state:'queued',pins:new Set(),
     epoch:p.surfaceEpoch,handle:null,payload:null,producer:null,workspace:0,available:false,uploadPending:false}
-  p.gpuEntries.set(row.descriptor.identity,e);++p._sv;return e
+  p.gpuEntries.set(descriptor.identity,e);++p._sv;return e
 }
 
 const surfaceMethods={
@@ -104,12 +105,11 @@ const surfaceMethods={
     const ser=t.nextSerial(),id='pool/'+skey(psrc,d.key)+'#'+ser
     const fd=_fr({...d,kind:'texture',bytes,mipmaps:mip,imageRequest:ir,imageSource:isrc,imageWorkBytes:iwb,nestedImageBytes:nb,workspaceBytes:ws,identity:id})
     let pr,pj;const promise=new Promise((y,n)=>{pr=y;pj=n})
-    const e={descriptor:fd,signature:null,serial:ser,priority:prio,queueIndex:-1,state:'queued',pins:new Set(),
-      epoch:t.surfaceEpoch,handle:null,payload:null,producer:null,workspace:0,available:false,uploadPending:false,
-      poolOwned:true,_pa:true,_ps:psrc,_pr:pr,_pj:pj,_prr:null}
+    const e=addEnt(t,fd,null,prio,ser)
+    e.poolOwned=e._pa=true;e._ps=psrc;e._pr=pr;e._pj=pj;e._prr=null
     t.gpuBytes+=bytes;t.gpuTextureBytes+=bytes;t.poolTextureBytes+=bytes
     t.surfaceMetrics.peakGpuBytes=_mx(t.surfaceMetrics.peakGpuBytes,t.gpuBytes)
-    t.gpuEntries.set(id,e);t._pte.add(e);++t._sv;t._pw.add(e);t.wake()
+    t._pte.add(e);t._pw.add(e);t.wake()
     return{promise,cancel:()=>t._cpt(e),setPriority:v=>{
       if(!_if(v))throw Error('Invalid priority')
       if(!e._pa||e.state==='released')return
@@ -127,8 +127,7 @@ const surfaceMethods={
     if(this.destroyed)this._fsd();this.wake();this.finishDestroy()
   },
   retirePoolTexture(h,b){
-    if(!h)return _pr()
-    const e=this.poolTextureByHandle.get(h);if(!e)return _pr()
+    const e=h&&this.poolTextureByHandle.get(h);if(!e)return _pr()
     if(b!==undefined&&b!==e.descriptor.bytes)throw Error('Pool byte mismatch')
     e._pa=false
     if(e.state==='released'||this.surfaceLost||e.epoch!==this.surfaceEpoch){this.poolTextureByHandle.delete(h);return _pr()}
@@ -149,6 +148,15 @@ const surfaceMethods={
     for(const w of this._ssw)err?w.reject(err):w.resolve()
     this._ssw.clear()
   },
+  _planWork(plan,field,steps,label,ready){
+    const job=plan[field]=this.tasks.runBackground(steps,label);++this.surfacePlanning
+    const done=(ok,e)=>{
+      --this.surfacePlanning;if(plan[field]===job)plan[field]=null
+      try{if(ok)ready?.();else this._fsp(plan,e)}
+      finally{this._clp(plan);if(ok||ready)this.wake();this.finishDestroy()}
+    }
+    job.promise.then(()=>done(true),e=>done(false,e))
+  },
   stageCut(spec,{root=false,priority:prio=0}={}){
     const p=this
     if(p.destroyed||!p.renderHAL)throw Error('Surface unavailable')
@@ -165,14 +173,14 @@ const surfaceMethods={
     const plan={spec,root,priority:prio,state:'planning',rows:[],draws:[],bytes:0,textureBytes:0,pending:0,_ap:0,
       cpuAssets:p.borrowCpuAssets(spec.cpuAssets||[]),_al:0,pinnedByName:new Map(),releaseCalled:false,_rc:false,version:-1}
     plan.promise=new Promise((y,n)=>{plan.resolve=y;plan.reject=n})
-    p.surfacePlans.add(plan);p.surfaceStage=plan;++p.surfacePlanning
-    plan.task=p.tasks.runBackground((function*(){
+    p.surfacePlans.add(plan);p.surfaceStage=plan
+    p._planWork(plan,'task',(function*(){
       const seen=new Map();let rr=0
       for(const v of spec.resources){
-        if(!v||!named(v.key)||seen.has(v.key)||!['buffer','texture'].includes(v.kind)||
+        if(!v||!named(v.key)||seen.has(v.key)||v.kind!=='buffer'&&v.kind!=='texture'||
             !_is(v.bytes)||v.bytes<1||v.bytes>p.maximumSurfaceGpuBytes||
             (typeof v.prepare!=='function')===!v.imageRequest)throw Error('Invalid resource producer')
-        if(v.kind==='buffer'&&!['vertex','index'].includes(v.target))throw Error('Invalid buffer target')
+        if(v.kind==='buffer'&&v.target!=='vertex'&&v.target!=='index')throw Error('Invalid buffer target')
         if(v.kind==='texture'&&(!_ii(v.width)||!_ii(v.height)||v.width<1||v.height<1||
             v.bytes!==rgbaBytes(v.width,v.height,v.mipmaps)))throw Error('Invalid texture shape')
         const ws=v.workspaceBytes===undefined?v.bytes*2:v.workspaceBytes,nb=v.nestedImageBytes||0
@@ -199,31 +207,27 @@ const surfaceMethods={
         if(ch!==row||!resEnt(ex,p.surfaceEpoch)||++rr===RB){rr=0;yield}
       }
       if(rr)yield
-      const snapBs=vals=>{
-        for(const b of vals){
-          const pb=spec.dynamicBindings&&b&&(p.poolTextureByHandle.has(b.handle||b.texture)||typeof spec.fallbackBinding==='function')
-          if(!b||(!seen.has(b.texture)&&!pb)||!b.rect||b.rect.length!==4)throw Error('Undeclared texture')
-        }
-        return _fr(vals.map(snapB))
+      const snap=b=>{
+        const pb=spec.dynamicBindings&&b&&(p.poolTextureByHandle.has(b.handle||b.texture)||typeof spec.fallbackBinding==='function')
+        if(!b||(!seen.has(b.texture)&&!pb)||!b.rect||b.rect.length!==4)throw Error('Undeclared texture')
+        return _fr({...b,rect:snapV(b.rect)})
       }
+      const snapBs=v=>_fr([snap(v[0]),snap(v[1]),snap(v[2]),snap(v[3])])
       for(const d of spec.draws){
         for(const n of BUFS)if(!d||!seen.has(d[n]))throw Error('Undeclared buffer')
         const{bindings:vals,previous:prev}=d
         if(!_ia(vals)||vals.length!==4||(prev&&(!_ia(prev)||prev.length!==4)))throw Error('Four bindings required')
-        plan.draws.push(_fr({...d,origin:_fr(Array.from(d.origin||[])),bindings:snapBs(vals),previous:prev&&snapBs(prev)}))
+        plan.draws.push(_fr({...d,origin:snapV(d.origin||[]),bindings:snapBs(vals),previous:prev&&snapBs(prev)}))
         yield
       }
       plan.resourceNames=seen;plan.state='waiting';p._asp(plan)
     })(),'surface-plan')
-    plan.task.promise.then(()=>{--p.surfacePlanning;plan.task=null;p.wake();p.finishDestroy()},err=>{
-      --p.surfacePlanning;plan.task=null;if(plan.state!=='cancelled')p._fsp(plan,err);p._clp(plan);p.finishDestroy()
-    })
     return{promise:plan.promise,cancel:()=>{if(plan!==p.displayedCut&&plan!==p.rootCut)p.cancelSurfacePlan(plan)}}
   },
   _asp(plan){
     if(plan.audit||plan.state!=='waiting'||this.destroyed||this.surfaceLost)return
-    const p=this,ver=p._sv;++p.surfacePlanning
-    plan.audit=p.tasks.runBackground((function*(){
+    const p=this,ver=p._sv
+    p._planWork(plan,'audit',(function*(){
       const rt=plan.root?p.rootCut:p.rootForImages(plan.spec.images),dsp=p.displayedCut,ho=rt&&rt===p._rr
       let bytes=rt?rt.bytes:0,tex=rt?rt.textureBytes:0,cnt=rt?rt.rows.length:0
       const dc=!ho&&dsp&&dsp!==rt?dsp.admission.coverage:null
@@ -296,9 +300,6 @@ const surfaceMethods={
       plan.admission={eviction:ev,missingBytes:mB,missingTextures:mT,missingCount:mC,retiring:ret,coverage:{bytes,textures:tex,count:cnt},overflow:ov}
       plan.version=ver
     })(),'surface-audit')
-    plan.audit.promise.then(()=>{--p.surfacePlanning;plan.audit=null;p.wake();p.finishDestroy()},err=>{
-      --p.surfacePlanning;plan.audit=null;if(plan.state!=='cancelled')p._fsp(plan,err);p._clp(plan);p.finishDestroy()
-    })
   },
   surfaceAction(){
     const t=this
@@ -307,14 +308,16 @@ const surfaceMethods={
     if(t.surfaceUploads.length&&t.renderHAL.canUpload())return{kind:'surface-upload'}
     const q0=t.surfaceWork.peek(),q1=t._pw.peek()
     if(df&&t.renderHAL.collectingUploads&&!q0&&!t.surfaceUploads.length&&((!q1&&!t.surfacePreparing)||(t.surfaceStage?.state==='preparing'&&!t.surfaceStage._ap)))return{kind:'surface-validate-uploads'}
-    for(const q of[q0,q1])if(q){
-      const c=t._spc(q),capacity=t.inputCapacity()
-      // Root imagery is part of the terrain handoff. Keep the terrain
-      // reserve only if one complete image (including its decoder) fits.
-      const reserve=q.poolOwned&&t.terrainActive?_mn(6*1024*1024,capacity>>2):0
-      const cap=c!==null&&c+t.decoderBaseBytes>capacity-reserve?capacity:capacity-reserve
-      if(c!==null&&t.inputBytes()+c<=cap)return{kind:'surface-prepare',entry:q}
-      if(c!==null&&t.inputBytes()-t.surfaceWorkBytes+c>cap){
+    for(let i=0;i<2;++i){
+      const q=i?q1:q0;if(!q)continue
+      const c=t._spc(q);if(c===null)continue
+      const capacity=t.inputCapacity()
+      // A checkpoint may prepare geometry while the next terrain records
+      // arrive. Protect the free part of that window even during GPU stalls.
+      const reserve=t.terrainActive?_mn(q.poolOwned?6*1024*1024:_mx(0,t.terrainWindowBytes-t.terrainFetchBytes),capacity>>2):0
+      const cap=c+t.decoderBaseBytes>capacity-reserve?capacity:capacity-reserve
+      if(t.inputBytes()+c<=cap)return{kind:'surface-prepare',entry:q}
+      if(t.inputBytes()-t.surfaceWorkBytes+c>cap){
         if(t.canEvictLruFor(c,false))return{kind:'evict',entry:t.evictionCandidate()}
         const ce=t.idleCpuEviction();if(ce)return ce
         if(t.idleGpuAssets&&t.inputCapacity()<t.maximumInputBytes&&!t.surfacePendingRetirements&&!t.surfaceRetirements.length)
@@ -343,7 +346,6 @@ const surfaceMethods={
       return{kind:'surface-pressure'}
     return null
   },
-  _aig(e){this.idleGpuAssets.add(e)},
   _rig(e){return!!this.idleGpuAssets?.delete(e)},
   advanceSurface(a){
     const t=this,k=a.kind
@@ -365,12 +367,12 @@ const surfaceMethods={
     plan.state='admitting';plan._ub=plan.admission.missingBytes;plan._ut=plan.admission.missingTextures
     p.gpuTextureBytes+=plan._ut;p.gpuBytes+=plan._ub
     p.surfaceMetrics.peakGpuGeometryBytes=_mx(p.surfaceMetrics.peakGpuGeometryBytes,p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes)
-    p.surfaceMetrics.peakGpuBytes=_mx(p.surfaceMetrics.peakGpuBytes,p.gpuBytes);++p.surfacePlanning
-    plan.task=p.tasks.runBackground((function*(){
+    p.surfaceMetrics.peakGpuBytes=_mx(p.surfaceMetrics.peakGpuBytes,p.gpuBytes)
+    p._planWork(plan,'task',(function*(){
       let rr=0
       for(const row of plan.rows){
         let e=p.gpuEntries.get(row.descriptor.identity),res=resEnt(e,p.surfaceEpoch)
-        if(!e){e=addEnt(p,row,plan.priority);plan._ub-=row.descriptor.bytes;if(row.descriptor.kind==='texture')plan._ut-=row.descriptor.bytes}
+        if(!e){e=addEnt(p,row.descriptor,row.signature,plan.priority);plan._ub-=row.descriptor.bytes;if(row.descriptor.kind==='texture')plan._ut-=row.descriptor.bytes}
         if(p._rig(e))++p.surfaceMetrics[e.descriptor.kind==='texture'?'textureCacheHits':'geometryCacheHits']
         p._pse(plan,e,row)
         if(!df||!res||++rr===RB){rr=0;yield}
@@ -379,9 +381,6 @@ const surfaceMethods={
       if(!plan.pending){p._rd(plan);return}
       for(const e of plan.pinnedByName.values()){if(e.state==='queued'&&e.queueIndex<0)p.surfaceWork.add(e);yield}
     })(),'surface-pin')
-    plan.task.promise.then(()=>{--p.surfacePlanning;plan.task=null;p.wake();p.finishDestroy()},err=>{
-      --p.surfacePlanning;plan.task=null;if(plan.state!=='cancelled')p._fsp(plan,err);p._clp(plan);p.finishDestroy()
-    })
   },
   _pse(plan,e,row){
     const n=row.descriptor.key;if(plan.pinnedByName.has(n))return
@@ -501,11 +500,11 @@ const surfaceMethods={
     }
     if(batch.ready)batch.ready.then(inst);else inst(batch)
     if(df&&batch.transferStarted)batch.transferStarted.then(()=>{t.wake();t._sp()})
-    if(df&&batch.transferred)batch.transferred.then(()=>{for(const e of es)t._rsw(e);t.wake()})
-    batch.completion.then(()=>{
+    if(df&&batch.transferred)batch.transferred.then(r=>{for(const e of es)t._rsw(e,r);t.wake()})
+    batch.completion.then(r=>{
       --t.surfacePendingUploads
       for(const e of es){
-        e.uploadPending=false;t._rsw(e)
+        e.uploadPending=false;t._rsw(e,e.available?r:null)
         if(!e.handle||t.surfaceLost||e.epoch!==t.surfaceEpoch)t._dse(e)
         else if(e.state!=='retiring'&&e.state!=='retireQueued'){
           e.state='resident'
@@ -516,9 +515,12 @@ const surfaceMethods={
     },err=>{--t.surfacePendingUploads;t.failure=err;t.finishDestroy()})
     t._sp()
   },
-  _rsw(e){
+  _rsw(e,r){
     this.surfaceWorkBytes-=e.workspace;e.workspace=0
-    if(e.payload?.release)e.payload.release();e.payload=null
+    if(e.metric&&r?.reason==='fence'&&r.epoch===e.epoch&&e.epoch===this.surfaceEpoch&&
+        !this.destroyed&&!this.surfaceLost&&e.payloadPlan?.state==='preparing')e.payload?.release?.(true)
+    else e.payload?.release?.()
+    e.payload=null
     if(e.payloadPlan){const pl=e.payloadPlan;e.payloadPlan=null;--pl._al;this._clp(pl)}
   },
   _dse(e){
@@ -579,11 +581,11 @@ const surfaceMethods={
   _rd(plan){
     const p=this
     if(plan.resolveTask||plan.state!=='preparing')return
-    plan.resolved=[];plan.visible=[];++p.surfacePlanning
-    plan.resolveTask=p.tasks.runBackground((function*(){
+    plan.resolved=[];plan.visible=[]
+    p._planWork(plan,'resolveTask',(function*(){
       const res=n=>{const e=plan.pinnedByName.get(n);if(!e||!e.available||!e.pins.has(plan))throw Error('Cut lost GPU resource');return e}
       const uPos=df?(n,h)=>plan.pinnedByName.get(n)?.handle===h:null
-      const dyn=!!plan.spec.dynamicBindings,rBs=new WeakMap()
+      const dyn=!!plan.spec.dynamicBindings
       const liveP=h=>{const e=h&&p.poolTextureByHandle.get(h);return!!(e&&e.available&&e.epoch===p.surfaceEpoch)}
       const resB=(b,d,q)=>{
         if(dyn){
@@ -595,18 +597,14 @@ const surfaceMethods={
           }
           if(ph)throw Error('Cut lost GPU resource')
         }
-        if(!sharedB.has(b))return _fr({...b,texture:res(b.texture).handle})
-        let v=rBs.get(b)
-        if(!v){v=_fr({texture:res(b.texture).handle,rect:b.rect});rBs.set(b,v)}
-        return v
+        return _fr({...b,texture:res(b.texture).handle})
       }
-      const mkBs=(vs,d)=>_fr(vs.map((b,q)=>resB(b,d,q)))
+      const mkBs=(v,d)=>{const bs=[resB(v[0],d,0),resB(v[1],d,1),resB(v[2],d,2),resB(v[3],d,3)];return dyn?bs:_fr(bs)}
       for(const d of plan.draws){
-        const pos=res(d.positions),bounds=plan.spec.fragmentBounds&&plan.spec.fragmentBounds(pos.metric,d.origin),vals=d.bindings
-        const cur=dyn?Array.from(mkBs(vals,d)):mkBs(vals,d)
+        const pos=res(d.positions),bounds=plan.spec.fragmentBounds&&plan.spec.fragmentBounds(pos.metric,d.origin)
         const out={...d,bounds,positionsKey:d.positions,positions:pos.handle,uv:res(d.uv).handle,cell:res(d.cell).handle,
-          indices:res(d.indices).handle,anchorOrigin:d.origin,origin:df?d.origin.slice():new Float64Array(d.origin),
-          bindings:cur,previous:dyn?null:(d.previous&&mkBs(d.previous,d))}
+          indices:res(d.indices).handle,anchorOrigin:d.origin,origin:new Float64Array(d.origin),
+          bindings:mkBs(d.bindings,d),previous:dyn?null:(d.previous&&mkBs(d.previous,d))}
         if(dyn&&_ia(d.subtiles))out.subtiles=d.subtiles.map(s=>{
           const b=liveP(s.texture)?{...s}:typeof plan.spec.fallbackSubtile==='function'?plan.spec.fallbackSubtile(d,s):null
           if(!b||!liveP(b.texture))throw Error('Cut lost GPU resource')
@@ -616,10 +614,9 @@ const surfaceMethods={
         if(p.renderHAL.prepareDraw&&p.renderHAL.prepareDraw(out,d.positions,uPos))plan.ownsDrawState=true
         plan.resolved.push(out);yield
       }
-    })(),'surface-resolve')
-    plan.resolveTask.promise.then(()=>{if(plan.state==='preparing'){plan.state='ready';p.notifySurface('ready')}},
-      err=>{if(plan.state!=='cancelled')p._fsp(plan,err)}).finally(()=>{
-      --p.surfacePlanning;plan.resolveTask=null;p._clp(plan);p.wake();p.finishDestroy()
+    })(),'surface-resolve',()=>{
+      plan.draws=null
+      if(plan.state==='preparing'){plan.state='ready';p.notifySurface('ready')}
     })
   },
   renderFrame(f){
@@ -650,7 +647,9 @@ const surfaceMethods={
     let visible=0
     for(let i=0;i<nx.resolved.length;++i){
       const d=nx.resolved[i]
-      if(!nx.root&&f.visible&&!f.visible(d)&&!d.baseRing)continue
+      // Keep the complete horizon resident. Only the current camera and
+      // the actual mesh bounds can reject a ring draw, never its old flag.
+      if(!nx.root&&(d.baseRing?f.intersectsBounds&&!f.intersectsBounds(d.bounds):f.visible&&!f.visible(d)))continue
       for(let a=0;a<3;++a)d.origin[a]=d.anchorOrigin[a]-(f.eyeOrigin?f.eyeOrigin[a]:0)
       if(nx.spec.fade&&d.previous)d.mix=mix
       draws[visible++]=d
@@ -707,7 +706,7 @@ const surfaceMethods={
           if(ret&&e.available&&(!isrc||p.sources.has(isrc))&&p.sources.has(pl.spec.source)&&!p.destroyed&&!p.surfaceLost&&
               (e.descriptor.kind!=='buffer'||p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes<=_mn(p.maximumGeometryBytes,12*1048576))){
             e.cacheOwner=pl.spec.source;if(e.descriptor.prepare!==null)e.descriptor={...e.descriptor,prepare:null}
-            p._aig(e);++p._sv
+            p.idleGpuAssets.add(e);++p._sv
           }else p._rse(e)
         }
         yield

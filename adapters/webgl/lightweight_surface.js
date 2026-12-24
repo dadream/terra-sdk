@@ -76,13 +76,17 @@ void main(){
     for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
       const sh = gl.createShader(type); if (!sh) throw Error('Shader allocation failed')
       shaders.push(sh); gl.shaderSource(sh, src); gl.compileShader(sh)
-      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(sh))
     }
     program = gl.createProgram(); if (!program) throw Error('Program allocation failed')
     for (const sh of shaders) gl.attachShader(program, sh)
     if (options.locations) for (const [nm, idx] of Object.entries(options.locations)) if (!sub || nm !== 'cell') gl.bindAttribLocation(program, idx, 'a_' + nm)
     gl.linkProgram(program)
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program))
+    // Link queues both stages before the first synchronous status query.
+    // A failed compile also fails the link. Preserve its specific diagnostic.
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      for (const sh of shaders) if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(sh))
+      throw Error(gl.getProgramInfoLog(program))
+    }
     const uNames = ['projection', 'origin', 'mix', 'log_depth', 'sun', 'fog', 'light',
       ...(hc ? ['world', 'radius', 'mode'] : []),
       ...(sub ? ['tile_xform', 'old_xform', 'texture0', 'old0'] : ['rect[0]', 'old_rect[0]', 'texture0', 'texture1', 'texture2', 'texture3', 'old0', 'old1', 'old2', 'old3'])]

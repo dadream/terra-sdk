@@ -30,8 +30,12 @@ function* geometryMetric(lay, packed) {
 
 function fragmentBounds(m, o) {
   if (!m) return null
-  const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
-  for (let i = 0; i < m.length; i += F) for (let a = 0; a < 3; ++a) { b[a] = Math.min(b[a], o[a] + m[i + a]); b[a + 3] = Math.max(b[a + 3], o[a] + m[i + a + 3]) }
+  const b = []
+  for (let a = 0; a < 3; ++a) {
+    let lo = Infinity, hi = -Infinity
+    for (let i = a; i < m.length; i += F) { lo = Math.min(lo, m[i]); hi = Math.max(hi, m[i + 3]) }
+    b[a] = o[a] + lo; b[a + 3] = o[a] + hi
+  }
   return b.every(Number.isFinite) ? b : null
 }
 
@@ -57,7 +61,10 @@ function frustumSides(mat) {
 
 const frustumVisibility = (mat, sides = frustumSides(mat)) => b => {
   if (!b) return true
-  for (const p of sides) if (p[7] + p[0] * b[p[4]] + p[1] * b[p[5]] + p[2] * b[p[6]] < 0) return false
+  for (let i = 0; i < sides.length; ++i) {
+    const p = sides[i]
+    if (p[7] + p[0] * b[p[4]] + p[1] * b[p[5]] + p[2] * b[p[6]] < 0) return false
+  }
   return true
 }
 
@@ -92,9 +99,10 @@ function subtileBox(m, pat, k, sc, sr, cn = null, box = []) {
   box[0] = box[1] = box[2] = Infinity
   box[3] = box[4] = box[5] = -Infinity
   box[6] = 0
-  const sh = Math.max(0, k - 2), bx0 = k === 1 ? sc * 2 : sc >> sh, by0 = k === 1 ? sr * 2 : sr >> sh, sp = k === 1 ? 2 : 1
-  for (let dy = 0; dy < sp; ++dy) for (let dx = 0; dx < sp; ++dx) {
-    const bx = bx0 + dx, by = by0 + dy, i = (((bx >> 1) + (by >> 1) * 2) * B + (bx & 1) + 2 * (by & 1)) * F
+  // The four bins of a quadrant are contiguous. A finer cell only touches one.
+  const sh = Math.max(0, k - 2), bx = sc >> sh, by = sr >> sh
+  const start = (k === 1 ? (sc + 2 * sr) * B : ((bx >> 1) + (by >> 1) * 2) * B + (bx & 1) + 2 * (by & 1)) * F
+  for (let i = start, end = start + (k === 1 ? B : 1) * F; i < end; i += F) {
     if (!Number.isFinite(m[i])) continue
     for (let a = 0; a < 3; ++a) { if (m[i + a] < box[a]) box[a] = m[i + a]; if (m[i + 3 + a] > box[3 + a]) box[3 + a] = m[i + 3 + a] }
     if (m[i + 6] > box[6]) box[6] = m[i + 6]
@@ -121,15 +129,44 @@ function subtileBox(m, pat, k, sc, sr, cn = null, box = []) {
 // Only the numeric result leaves this synchronous calculation. Direct callers
 // of subtileBox still receive independent bounds.
 const scratchBox = new Float64Array(7)
-function subtileErrorEstimate(m, pat, k, sc, sr, o, pr, ts, cn = null) {
-  if (!m || !pr) return {visible: true, unitError: Infinity}
-  const box = subtileBox(m, pat, k, sc, sr, cn, scratchBox); if (!box) return {visible: false, unitError: 0}
-  for (const p of pr.sides) if (p[3] + p[0] * (o[0] + box[p[4]]) + p[1] * (o[1] + box[p[5]]) + p[2] * (o[2] + box[p[6]]) < -1) return {visible: false, unitError: 0}
+function subtileErrorEstimate(m, pat, k, sc, sr, o, pr, ts, cn = null, out = {}) {
+  if (!m || !pr) { out.visible = true; out.unitError = Infinity; return out }
+  out.visible = false; out.unitError = 0
+  const box = subtileBox(m, pat, k, sc, sr, cn, scratchBox); if (!box) return out
+  for (let i = 0; i < pr.sides.length; ++i) {
+    const p = pr.sides[i]
+    if (p[3] + p[0] * (o[0] + box[p[4]]) + p[1] * (o[1] + box[p[5]]) + p[2] * (o[2] + box[p[6]]) < -1) return out
+  }
   const v = pr.snapshot.viewMatrix; let mn = -v[11], mx = -v[11]
   for (let j = 0; j < 3; ++j) { const z = -v[8 + j]; mn += z * (o[j] + box[(z < 0 ? 3 : 0) + j]); mx += z * (o[j] + box[(z < 0 ? 0 : 3) + j]) }
-  if (mx < pr.snapshot.nearPlane) return {visible: false, unitError: 0}
-  return {visible: true, unitError: box[6] * pr.focal * pr.diagonal / (Math.max(pr.snapshot.nearPlane, mn) * ts)}
+  if (mx < pr.snapshot.nearPlane) return out
+  out.visible = true
+  out.unitError = box[6] * pr.focal * pr.diagonal / (Math.max(pr.snapshot.nearPlane, mn) * ts)
+  return out
 }
 
-module.exports = {geometryMetric, prepareImageryProjection, projectedTexelBound, fragmentBounds, retainedFragmentBounds,
+// The depth pass records a sparse grid per visible draw. A coarser cell
+// inherits the worst sample and the sum of its covered pixels. Children
+// of one sample share its area, never its error budget.
+function feedbackValue(fb, slot, depth, column, row, area = false) {
+  const data = area ? fb?.pixels : fb.subErrors || fb.errors
+  if (!data) return 0
+  const size = fb.subGrid || (fb.subErrors ? 4 : 2)
+  if (fb.subIndex && (area || fb.subErrors)) {
+    slot = fb.subIndex[slot]
+    if (!(slot >= 0)) return 0
+  }
+  const bits = size === 16 ? 4 : size === 8 ? 3 : size === 4 ? 2 : 1
+  const offset = slot * size * size, delta = depth - bits
+  if (delta >= 0) return data[offset + (row >> delta) * size + (column >> delta)] / (area ? 4 ** delta : 1)
+  const step = 1 << -delta, start = offset + (row * size + column) * step
+  let value = 0
+  for (let y = 0; y < step; ++y) for (let x = 0; x < step; ++x) {
+    const sample = data[start + y * size + x]
+    value = area ? value + sample : Math.max(value, sample)
+  }
+  return value
+}
+
+module.exports = {geometryMetric, prepareImageryProjection, projectedTexelBound, feedbackValue, fragmentBounds, retainedFragmentBounds,
   frustumVisibility, metricBytes, extractPatchCorners, subtileBox, subtileErrorEstimate}

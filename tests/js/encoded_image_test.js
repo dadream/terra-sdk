@@ -85,6 +85,13 @@ async function main() {
   const hugeChunk = png(); hugeChunk.writeUInt32BE(0xffffffff, 33); rejects(hugeChunk, 'invalid_image')
   const invalidBits = png(); invalidBits[24] = 3; rejects(invalidBits, 'invalid_image')
   const corruptPayload = png(); corruptPayload[41] ^= 1; rejects(corruptPayload, 'invalid_image')
+  for (const n of [16383, 16384, 16385, 32768]) {
+    const payload = Buffer.alloc(n - 4, 0xe7)
+    const bytes = png(16, 8, [pngChunk('iTXt', payload)])
+    assert.equal(inspect(bytes).info.width, 16)
+    bytes[41 + payload.length - 1] ^= 1
+    rejects(bytes, 'invalid_image')
+  }
 
   assert.strictEqual(inspect(jpeg()).info.width, 16)
   assert.strictEqual(inspect(jpeg({progressive: true})).info.height, 8)

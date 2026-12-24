@@ -50,9 +50,89 @@ const runtime = {
   frameClock: {pendingState: () => ({})}, getView() {}, getTerrainState() {}
 }
 const groundWithImageryPending = sceneState(LightweightViewerRuntime.prototype.status.call(runtime))
+{
+  let diagnostic
+  const viewer = Object.assign(Object.create(LightweightViewerRuntime.prototype), runtime, {
+    scene:{...runtime.scene, navigation:{...runtime.scene.navigation}},
+    options:{onDiagnostic(kind, detail) { diagnostic = {kind, ...detail} }},
+    syncRegionalWarming() {}, publishState() {}
+  })
+  const error = Object.assign(Error('Tile failed ?tk=private&z=9'), {code:'image_http'})
+  viewer.scene.imageryFailure = {version:4, images:viewer.scene.images, error}
+  viewer.setStatus({phase:'imagery-limited', error})
+  assert.deepStrictEqual(diagnostic, {kind:'imagery-limited', code:'image_http', message:'Tile failed ?tk=[redacted]&z=9'})
+  assert.strictEqual(viewer.status().resources.reason, diagnostic.message)
+  assert.strictEqual(viewer.status().error, null)
+  const terrain = Error('Terrain failed token=private')
+  viewer.scene.navigation.error = terrain
+  viewer.setStatus({phase:'failed', error:terrain})
+  assert.strictEqual(sceneState(viewer.status()).error, 'Terrain failed token=[redacted]')
+  assert.strictEqual(viewer.status().resources.reason, 'Terrain failed token=[redacted]')
+  assert.strictEqual(error.message, 'Tile failed ?tk=private&z=9')
+  assert.strictEqual(terrain.message, 'Terrain failed token=private')
+}
+{
+  const jobs = new Map()
+  let submitted = 0
+  const viewer = Object.assign(Object.create(LightweightViewerRuntime.prototype), {
+    scene:{pipeline:{fading:true}}, hal:{validating:true, onValidationDraw() {}},
+    frameClock:{invalidate() { ++submitted }, enqueueWork(key, fn, ms) {
+      assert(ms > 0 && ms <= 17)
+      jobs.set(key, fn)
+    }}
+  })
+  viewer.requestPresentation(null, true)
+  viewer.requestPresentation(null, true)
+  assert.equal(jobs.size, 1)
+  assert.equal(submitted, 0)
+  viewer.requestPresentation()
+  assert.equal(submitted, 1, 'Input and completed work must bypass a waiting fade')
+  jobs.get('blend')()
+  assert.equal(submitted, 2)
+  viewer.scene.pipeline.fading = false
+  jobs.get('blend')()
+  assert.equal(submitted, 2, 'A finished transition must not redraw')
+  viewer.scene.flightActive = true
+  viewer.requestPresentation(null, true)
+  assert.equal(submitted, 3, 'A flight keeps its display cadence')
+  // A pending transfer or pixel readback has no draw validation hook.
+  jobs.clear()
+  viewer.hal.onValidationDraw = null
+  viewer.scene.flightActive = false
+  Object.assign(viewer.scene.pipeline, {fading:true, gpuFeedbackBytes:1024})
+  viewer.requestPresentation(null, true)
+  assert.equal(submitted, 3)
+  assert.equal(jobs.size, 1)
+  viewer.requestPresentation()
+  assert.equal(submitted, 4, 'Input during a readback bypasses a queued fade')
+  viewer.scene.pipeline.gpuFeedbackBytes = 0
+  viewer.requestPresentation(null, true)
+  assert.equal(submitted, 4, 'Waiting for a texture fence uses the same delay')
+  viewer.hal.validating = false
+  viewer.requestPresentation(null, true)
+  assert.equal(submitted, 5, 'Normal fades resume after the pack buffer is released')
+}
 assert.strictEqual(groundWithImageryPending.terrain.targetMet, true)
 assert.strictEqual(groundWithImageryPending.imagery.targetMet, false)
 assert.strictEqual(groundWithImageryPending.ready, false)
+{
+  const viewer = {...runtime, scene:{...runtime.scene, pipeline:{
+    ...runtime.scene.pipeline, inputCounts:() => ({active:2, queued:1}), physicalInFlight:4,
+    queue:[{}], imageryInputs:new Array(6), decodeQueue:[], imageQueue:[]
+  }}}
+  const counts = () => LightweightViewerRuntime.prototype.status.call(viewer).renderer.textures
+  assert.deepStrictEqual(counts(), {active:2, queued:6, pendingResources:0})
+  viewer.scene.pipeline.terrainPhysicalInFlight = 2
+  assert.equal(counts().active, 4, 'Terrain prefetch is counted by its owner outside the ordinary GET counter')
+  viewer.scene.pipeline.terrainPhysicalInFlight = 0
+  viewer.scene.regionalWarmingQueued = 18
+  viewer.scene.pipeline.decodeQueue.push({})
+  assert.equal(counts().queued, 7, 'Future warming work must not mask foreground GETs or decodes')
+  viewer.scene.regionalWarmingActive = 2
+  viewer.scene.pipeline.physicalInFlight = 3
+  viewer.scene.pipeline.imageryInputs.length = 0
+  assert.deepStrictEqual(counts(), {active:0, queued:0, pendingResources:0}, 'One active and one queued warm tile')
+}
 runtime.scene.previewVersion = null
 assert.strictEqual(sceneState(LightweightViewerRuntime.prototype.status.call(runtime)).coverage.current,false,
   'An old projection was reported as current at a new preview')
@@ -285,7 +365,8 @@ async function testResidentTerrainLanding() {
     pipeline:{core:{onCaptureRelease:() => () => {}}, onSurfaceChange:() => () => {}}
   })
   navigation.root = {}
-  navigation.converge = async ({threshold}) => {
+  navigation.converge = async ({threshold}, version) => {
+    navigation.displayVersion = version
     navigation.displayError = Math.fround(threshold)
     return true
   }
@@ -318,7 +399,12 @@ async function testResidentTerrainLanding() {
     pipeline:{interactionActive:false, fading:false, surfacePendingUploads:0, surfaceLost:false,
       displayedCut:{spec:{images:scene.images, viewVersion:1, achievedError:threshold, imageryError:1.0, imageryCoherence:{coherent:true}}}},
     setRegionalWarmingReady(ready) { warmStates.push(ready) },
-    setView(_input, _thr, budget) { viewBudgets.push(budget) }
+    manifest:scene.manifest, maxHorizonFragments:150, adapter:scene.adapter,
+    setView(input, thr, budget) { TerrainScene.prototype.selectTerrain.call(this, input, thr, budget) }
+  }
+  runtimeScene.navigation.setView = (_, __, {horizonBaseRing, maxHorizonFragments, continuous, terminalCurvatureOnly}) => {
+    assert.equal(terminalCurvatureOnly, true)
+    viewBudgets.push({horizonBaseRing, maxHorizonFragments, ...(continuous ? {continuous} : {})})
   }
   const viewer = Object.assign(Object.create(LightweightViewerRuntime.prototype), {
     scene:runtimeScene, options:{}, profile:{name:'desktop', maxHorizonFragments:150}, manifest:scene.manifest,

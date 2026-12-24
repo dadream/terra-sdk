@@ -92,15 +92,28 @@ async function exercise(facade, tasks, worker) {
   }
   const patterns = [0, 1, 2, 3, 4, 5, 6, 7, 0xffffffff], quote = facade.sharedQuote(patterns)
   const arrays = new Map((await facade.sharedBuffers(patterns, quote.workspaceBytes).promise).map(row => [row.pattern, row.data]))
+  const bytes = [...arrays.values()].reduce((sum, view) => sum + view.byteLength, 0)
+  assert.deepStrictEqual(quote, {bytes, workspaceBytes: bytes * (worker ? 2 : 1)})
+  const short = () => facade.sharedBuffers(patterns, quote.workspaceBytes - 1)
+  if (worker) assert.throws(short, error => error.code === 'core_capacity')
+  else await assert.rejects(short().promise, error => error.code === 'core_capacity')
   const layouts = new Map()
   for (const draw of capture.draws) if (!layouts.has(draw.uvPattern))
     layouts.set(draw.uvPattern, await tasks.runBackground(quadrantLayoutSteps(arrays.get(draw.uvPattern), arrays.get(0xffffffff))).promise)
   const draws = capture.draws, held = capture.retain(); capture.release()
   assert.throws(() => facade.prepareGeometry(capture, draws[0].slot, layouts.get(draws[0].uvPattern)), /Released/)
-  const geometry = []
-  for (let first = 0; first < draws.length; first += 4) {
-    const jobs = draws.slice(first, first + 4).map(draw => facade.prepareGeometry(held, draw.slot, layouts.get(draw.uvPattern)))
-    if (first + 4 >= draws.length) held.release()
+  assert.throws(() => facade.sampleUV(held, -1), /requested surface/)
+  assert.throws(() => facade.sampleUV({...held}, draws[0].slot), /foreign capture/)
+  const geometry = [], batch = limits.maximumGeometryJobs
+  for (let first = 0; first < draws.length; first += batch) {
+    const jobs = draws.slice(first, first + batch).map(draw => facade.prepareGeometry(held, draw.slot, layouts.get(draw.uvPattern)))
+    // Rejected work must not pin a capture. Accepted jobs outlive the last external lease.
+    if (jobs.length === batch) assert.throws(() => facade.queryHeight(held, 0, 0), error => error.code === 'core_capacity')
+    if (first + batch >= draws.length) {
+      held.release(); held.release()
+      assert.throws(() => held.retain(), /Released/)
+      assert.strictEqual(facade.stats().captures, 1)
+    }
     geometry.push(...(await Promise.all(jobs.map(job => job.promise))).map(value => value.data))
   }
   assert.strictEqual(facade.stats().captures, 0)

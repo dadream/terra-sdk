@@ -270,7 +270,7 @@ class TerraViewer {
         verticalFovRadians: this.runtime.fovRadians,
         waitForFlightSurface: (typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB) &&
           this.runtime.waitForInitialFlightSurface && (ready => this.runtime.waitForInitialFlightSurface(ready)),
-        onState: (state, landing) => {
+        onState: state => {
           // The rejected wait never acquired interaction quality. Keep
           // terrain retry ownership with the current navigation state.
           if (!state.waitingForSurface && state.reason !== 'surface_failed') {
@@ -278,8 +278,6 @@ class TerraViewer {
             // the local cut and its horizon ring active during the motion.
             this.fixedPivot = state.path === 'direct' && state.surfaceDistanceMeters < 1
             this.setQualityActivity('motion', !state.paused && state.mode !== 'idle' && state.mode)
-            if ((typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB) && this.runtime.updateFlightLanding)
-              this.runtime.updateFlightLanding(state, landing)
           }
           this.events.emit('cameramotion', state)
         }

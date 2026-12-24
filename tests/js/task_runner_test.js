@@ -3,6 +3,29 @@ const {TaskRunner}=require('../../sdk/js/runtime/task_runner')
 const {createBrowserTaskRunner}=require('../../adapters/browser/task_runner')
 const {createMiniProgramTaskRunner}=require('../../adapters/miniprogram/task_runner')
 
+async function verifyLoadingTurns() {
+  const queue = []
+  let time = 0
+  const view = {
+    performance:{now:() => time}, AbortController,
+    scheduler:{postTask(callback) { queue.push(callback); return Promise.resolve() }},
+    requestAnimationFrame:assert.fail, cancelAnimationFrame:assert.fail,
+    setTimeout:assert.fail, clearTimeout:assert.fail
+  }
+  const runner = createBrowserTaskRunner({ownerDocument:{defaultView:view}},{frameWorkBudgetMs:12})
+  const task = runner.runBackground((function* () {
+    for (let i = 0; i < 6; ++i) { time += .5; yield }
+    time += 3
+  })(), 'bulk-load')
+  queue.shift()()
+  assert.equal(runner.stats().steps,2)
+  while (queue.length) queue.shift()()
+  await task.promise
+  assert.equal(runner.stats().overruns,1, 'The shorter turn must preserve the atomic-step gate')
+  assert.equal(runner.stats().lifetimeMaximumAtomicMs,3)
+  await runner.destroy()
+}
+
 async function verifyBrowserFlightTurns() {
   let serial = 0, time = 8
   const timeline = {currentTime: time}, frames = new Map(), timers = new Map()
@@ -160,6 +183,7 @@ async function main(){
   await mini.destroy();assert.strictEqual(frames.size,0);assert.strictEqual(mini.stats().pendingTasks,0)
   assert.throws(()=>createMiniProgramTaskRunner({}),/canvas frame clock/)
   await verifyBrowserFlightTurns()
+  await verifyLoadingTurns()
   console.log('TaskRunner: bounded fair turns, stopped/backward clocks, reentrant destroy, yielding cleanup and atomic overrun telemetry passed')
 }
 main().catch(error=>{console.error(error);process.exitCode=1})

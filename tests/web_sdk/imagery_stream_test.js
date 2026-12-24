@@ -2,9 +2,56 @@
 
 const assert = require('node:assert/strict')
 const {enableImageryStream, imageryStream, route} = require('../../adapters/browser/imagery_stream')
-const {ImageryStreamQueue, zoomFootprint} = require('../../sdk/js/imagery/imagery_stream_queue')
+const {ImageryStreamQueue} = require('../../sdk/js/imagery/imagery_stream_queue')
+const {zoomFootprint, retainsZoom, planPreview} = require('../../sdk/js/imagery/imagery_planner')
 const {TerrainWork} = require('../../sdk/js/terrain/terrain_navigation')
+const {TerrainScene} = require('../../sdk/js/terrain/terrain_scene')
 const {contentType, pathsFor, endpoint} = require('../../scripts/workstation_imagery')
+
+async function browserBoundary() {
+  const {moduleGraph} = require('../../scripts/sdk_modules')
+  const {browser, worker} = require('../../scripts/stage_lightweight_sdk')
+  const siteAdapter = 'adapters/browser/imagery_stream.js'
+  const root = require('node:path').resolve(__dirname, '../..')
+  assert(!moduleGraph(root, {...browser, ...worker}).has(siteAdapter))
+
+  // Load the stand-alone site script. Its presence alone must not affect SDK consumers.
+  const host = {URL, location:new URL('http://localhost:18766'), setTimeout, clearTimeout, AbortController}
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(root + '/' + siteAdapter, 'utf8'), {self:host})
+  const configureImageTransport = host.TerraWorkstationImagery
+  assert.equal(typeof configureImageTransport, 'function')
+  const {TerraViewer} = require('../../adapters/browser/lightweight_viewer')
+  const {LightweightViewerRuntime} = require('../../sdk/js/runtime/lightweight_viewer')
+  const create = LightweightViewerRuntime.create
+  const canvas = {ownerDocument:{defaultView:host, baseURI:host.location.href}}
+  async function probe(options, advertised = true) {
+    host.fetch = async (_, init) => {
+      assert.equal(init.method, 'GET')
+      assert.equal(init.cache, options.cacheMode || 'default')
+      return new Response(null, {headers:advertised ? {'X-Terra-Imagery-Stream':'1'} : {}})
+    }
+    // Stop before creating any renderer, worker or real network request.
+    let transport
+    LightweightViewerRuntime.create = (_, platform) => {
+      transport = platform.imageTransport
+      throw Error('transport captured')
+    }
+    await assert.rejects(TerraViewer.create({mode:'globe', canvas, ...options}), /transport captured/)
+    const url = (options.serviceOrigin || host.location.origin) + route + '0/0/0.jpg'
+    await transport.fetch(url, {maxBytes:8}).promise
+    return !!transport.fetchBatch
+  }
+  try {
+    assert(!await probe({}))
+    assert(!await probe({configureImageTransport}, false))
+    assert(!await probe({configureImageTransport, cacheMode:'no-store'}))
+    assert(!await probe({configureImageTransport, maximumTextureRequests:48}))
+    assert(!await probe({configureImageTransport, profile:'mobile'}))
+    assert(await probe({configureImageTransport}))
+    assert(await probe({configureImageTransport, serviceOrigin:'http://127.0.0.1',
+      fetchTextures:(...args) => host.fetch(...args)}))
+  } finally { LightweightViewerRuntime.create = create }
+}
 
 function record(index, status, bytes) {
   const out = Buffer.alloc(16 + bytes.length)
@@ -78,7 +125,7 @@ async function framing() {
 
 async function carryAcrossCuts() {
   const source = {}, work = new TerrainWork(), requests = [], errors = []
-  const owner = {transport:{canBatch: () => true}, entries:new Map([['cached', true]])}
+  const owner = {transport:{canBatch: url => url !== '/other'}, entries:new Map([['cached', true]])}
   const p = {sources:new Map([[source, owner]]), requestImageBatch(src, specs, emit) {
     assert.equal(src, source)
     const h = {emit, specs}
@@ -89,11 +136,11 @@ async function carryAcrossCuts() {
   const stream = new ImageryStreamQueue(p, source, work)
   const attach = q => stream.attach(q, t => t, (t, code) => errors.push([t.key, code]), () => {})
   const tiles = Array.from({length:15}, (_, i) => ({key:String(i)}))
-  const first = [...tiles, {key:'cached'}]
+  const other = {key:'ordinary', url:'/other'}, first = [other, ...tiles, {key:'cached'}]
   attach(first)
-  assert.deepEqual(first, [{key:'cached'}])
+  assert.deepEqual(first, [other, {key:'cached'}])
   requests[0].emit(0, 200)
-  assert.equal(first[1], tiles[0])
+  assert.equal(first[2], tiles[0])
   stream.detach()
   const next = [{key:'1', wave:1}, {key:'2'}, {key:'3'}, {key:'new'}]
   const current = attach(next)
@@ -123,6 +170,13 @@ function forecast() {
   const view = {width:1700, height:937, verticalFov:Math.PI / 6, yaw:0, tilt:0, latitude:36,
     longitude:179.9999, range:7400}
   const before = {camera:{...view, range:45000}, error:.9, level:12}
+  assert(retainsZoom(view, {...view, longitude:-179.999}, 6378137))
+  assert(retainsZoom(view, {...view, latitude:view.latitude - .005}, 6378137))
+  assert(retainsZoom(view, {...view, tilt:-.2, yaw:.1}, 6378137, true))
+  assert(!retainsZoom(view, {...view, tilt:-1}, 6378137, true))
+  assert(!retainsZoom(view, {...view, tilt:-.2, range:7300}, 6378137, true))
+  for (const change of [{latitude:view.latitude + .02}, {range:7500}, {yaw:.1}, {tilt:-1}, {width:300}, {targetHeight:120}])
+    assert(!retainsZoom(view, {...view, ...change}, 6378137))
   const grid = {maximum_level:17, level_zero_rows:1, level_zero_columns:2}
   const project = changes => zoomFootprint({...view, ...changes}, before, 6378137, grid, 1.25)
   const tiles = project({})
@@ -130,15 +184,278 @@ function forecast() {
   assert(tiles.every(t => t.level === 15 && t.column >= 0 && t.column < 65536))
   assert(tiles.some(t => t.column === 65535) && tiles.some(t => t.column === 0))
   assert.equal(new Set(tiles.map(t => t.key)).size, tiles.length)
+  const nearer = zoomFootprint({...view, range:2500}, {camera:view, error:.8, level:15}, 6378137, grid, 1.25)
+  assert(nearer.length > 12 && nearer.every(t => t.level === 16))
+  const slanted = {...view, tilt:Math.PI / 9, range:18000}
+  const center = zoomFootprint({...slanted,range:8900}, {camera:slanted,error:.9,level:14}, 6378137, grid, 1.25)
+  assert(center.length >= 12 && center.length < tiles.length)
+  assert(center.every(t => t.level === 15 && t.column >= 0 && t.column < 65536))
+  assert.deepEqual(zoomFootprint({...slanted,range:8900,yaw:1}, {camera:slanted,error:.9,level:14}, 6378137, grid, 1.25), [])
+  const tilt = (yaw, latitude = 36, range = 7400) => zoomFootprint({...view, range, latitude, yaw, tilt:-1.36},
+    {camera:view, error:1, level:15}, 6378137, grid, 1.25)
+  const band = tilt(0), south = (90 - view.latitude) * 65536 / 180
+  assert(band.length >= 12 && band.length <= 160)
+  assert(band.every(t => t.level === 16 && t.row > south && t.column >= 0 && t.column < 131072))
+  assert(tilt(Math.PI).every(t => t.row < south))
+  assert(tilt(Math.PI / 2)[0].column < 131071)
+  const width = (band, key) => new Set(band.map(t => t[key])).size
+  const rotated = tilt(Math.PI / 2)
+  assert(width(rotated, 'row') > width(rotated, 'column') && width(band, 'row') < width(band, 'column'),
+    'The near band follows screen orientation across the date line')
+  assert.equal(new Set(rotated.map(t => t.key)).size, rotated.length)
+  const mixed = zoomFootprint({...view, tilt:-1.14, yaw:.5, range:8900},
+    {camera:{...view, range:18000, tilt:-.35}, error:.85, level:14}, 6378137, grid, 1.25)
+  assert(mixed.length >= 12 && mixed.every(t => t.level === 15 && t.weight > 0))
+  assert(mixed.every((t,i) => !i || mixed[i - 1].weight >= t.weight))
+  const first = {uniformViews:[{camera:{...view, range:18000, tilt:-.35}, error:.85, level:14}],
+    finestResident:() => ({effectiveLevel:14}), hasResident:() => false}
+  const pivot = {...view, tilt:-.8, yaw:.4, range:8900}
+  const rotating = v => planPreview(v, 6378137, grid, 1.25, null, first, new Set(), true)
+  const lead = rotating(pivot)
+  assert.equal(lead.tiles.length, 8)
+  assert(lead.tiles.every(t => t.level === 15), 'Prefer actual detail when all parents are resident')
+  const outer = zoomFootprint(pivot, first.uniformViews[0], 6378137, grid, 1.25, null, true)[10]
+  const pending = new Set([outer.key, lead.tiles[0].key, '15/1/1'])
+  const revised = planPreview(pivot, 6378137, grid, 1.25, null, first, new Set(), true, null, pending)
+  assert.deepEqual(revised.tiles, [...lead.tiles, outer], 'Keep only in-flight leaves still inside the near band')
+  const ahead = planPreview(pivot, 6378137, grid, 1.25, null, first, new Set(), true,
+    {...pivot, tilt:-.7, yaw:.35})
+  assert.deepEqual(ahead, rotating({...pivot, tilt:pivot.tilt - pivot.verticalFov / 2, yaw:pivot.yaw + pivot.verticalFov / 4}))
+  const pitchAhead = (v, changes) => planPreview(v, 6378137, grid, 1.25, null, first, new Set(), true,
+    {...v, tilt:v.tilt + .10, ...changes})
+  assert.deepEqual(pitchAhead(pivot), rotating({...pivot, tilt:pivot.tilt - pivot.verticalFov}))
+  assert.deepEqual(pitchAhead(pivot, {latitude:pivot.latitude - .001}), rotating({...pivot, tilt:pivot.tilt - pivot.verticalFov / 2}))
+  const steep = {...pivot, tilt:-1.3}
+  assert.deepEqual(pitchAhead(steep, {yaw:steep.yaw-.05}), rotating({...steep, tilt:-1.4, yaw:steep.yaw+.05}),
+    'Stop extrapolating the heading when the predicted pitch reaches its limit')
+  assert(!rotating({...pivot, tilt:-.42}), 'A small turn should not reissue the zoom center')
+  assert.deepEqual(tilt(0, 89), [])
+  assert.deepEqual(tilt(0, 36, 16000), [])
+  const overHill = span => zoomFootprint({...view, tilt:-1.36}, {camera:view, error:1, level:15},
+    6378137, grid, 1.25, {sample:() => ({minimum:300, maximum:500, span})})
+  assert(overHill(1000)[0].row > band[0].row, 'Elevation shifts a low-angle foreground toward the eye')
+  assert.deepEqual(overHill(90000), band, 'Ignore coarse regional bounds')
   for (const change of [{tilt:-.5}, {yaw:.2}, {model:1}, {latitude:89}, {range:30000}, {width:800}])
     assert.deepEqual(project(change), [])
 }
 
+async function getPreview(previousProxy = false) {
+  const source = {}, work = new TerrainWork(), tasks = [], released = [], ready = []
+  const owner = {transport:{}, entries:new Map()}
+  if (previousProxy) owner.transport.canBatch = url => url.startsWith(route)
+  const tileSpec = t => ({key:t.key, source, url:'/normal/' + t.key})
+  const p = {sources:new Map([[source, owner]]), imageryConcurrentRequests:2, requestImageInput(spec, priority) {
+    assert.equal(spec.source, source)
+    const h = {key:spec.key, priority, setPriority(p) {this.priority = p}}
+    if (owner.entries.has(spec.key)) return {...h, cancel() {}, promise:Promise.resolve({status:200, release() {}})}
+    h.promise = new Promise((resolve, reject) => {
+      h.finish = (status = 200) => resolve({status, release:() => released.push(spec.key)})
+      h.cancel = () => reject(Error('cancelled'))
+    })
+    tasks.push(h)
+    return h
+  }}
+  const s = new ImageryStreamQueue(p, source, work)
+  const q = Array.from({length:30}, (_, i) => ({key:String(i)}))
+  const cached = ['a','b','c','d'].map(key => ({key}))
+  for (const t of cached) owner.entries.set(t.key, true)
+  q.unshift(cached[0], cached[1])
+  q.splice(4, 0, cached[2], cached[3])
+  s.prefetch(q, tileSpec, tile => ready.push(tile.key))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(ready, ['a','b'], 'A pan can bind cached zoom inputs without a network request')
+  assert.deepEqual(tasks.map(t => t.key), ['0', '1'])
+  assert.equal(q.length, 34)
+  tasks[0].finish()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(released, ['0'])
+  assert.deepEqual(ready, ['a','b','0','c','d'])
+  assert.equal(s.handles.size, 2)
+  assert.deepEqual(tasks.map(t => t.key), ['0', '1', '2'])
+  assert.equal(tasks[2].priority, -1)
+  const incoming = [cached[0], {key:'2',priority:40}, {key:'1',priority:39}, {key:'3',priority:38}]
+  const next = s.attach(incoming, tileSpec, assert.fail, () => {})
+  assert.equal(tasks[1].priority, 39)
+  assert.equal(tasks[2].priority, 40)
+  assert.deepEqual(tasks.map(t => t.key), ['0','1','2'])
+  tasks[2].finish()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(incoming.shift().key, '2')
+  next.pull()
+  assert.deepEqual(incoming.map(t => t.key), ['a'], 'Measured admissions still consume cached inputs')
+  assert.deepEqual(tasks.map(t => t.key), ['0','1','2','3'])
+  s.detach()
+  const newest = [{key:'3',priority:5}]
+  s.attach(newest, tileSpec, assert.fail, () => {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(s.handles.size, 1, 'The superseded GET must be cancelled')
+  assert.equal(tasks[3].priority, 5)
+  s.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(work.handles.size + s.handles.size, 0)
+  assert(work.cancelled)
+  assert.deepEqual(ready, ['a','b','0','c','d'], 'Demand adoption must stop unmeasured admissions')
+
+  p.imageryConcurrentRequests = 8
+  p.terrainActive = true
+  p.physicalInFlight = 4
+  const preview = new TerrainWork(), limited = new ImageryStreamQueue(p, source, preview)
+  limited.prefetch(q, tileSpec, assert.fail)
+  assert.equal(limited.handles.size, 8, 'Queue preview work for the pipeline to pace')
+  const nextOwner = new TerrainWork()
+  nextOwner.handles.add(preview)
+  limited.work = nextOwner
+  limited.attach(q.slice(), tileSpec, assert.fail, () => {})
+  assert.equal(limited.handles.size, 8, 'Once measured all requested slots can be used')
+  limited.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert(!nextOwner.cancelled && preview.cancelled)
+  assert.equal(limited.handles.size + preview.handles.size + nextOwner.handles.size, 0)
+  assert.equal(limited.pending.size, 0)
+
+  // Source replacement can cancel work after HTTP delivery and before
+  // TerrainWork.wait() dispatches the GET continuation.
+  const stale = new ImageryStreamQueue(p, source, nextOwner), replies = [], late = [{key:'x'}, {key:'y'}]
+  stale.attach(late, tileSpec, t => replies.push(t.key), () => replies.push('signal'))
+  tasks.at(-2).finish(404)
+  tasks.at(-1).finish()
+  nextOwner.cancel()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(replies, [])
+  assert.deepEqual(late, [])
+  assert.deepEqual(released.slice(-2), ['x','y'])
+  assert.equal(stale.pending.size + stale.handles.size + nextOwner.handles.size, 0)
+  stale.close()
+
+  // After orbit release every speculative slot may be on the wrong side.
+  // Aborting that entire window must refill it even with no common key.
+  p.imageryConcurrentRequests = 2
+  const turn = new ImageryStreamQueue(p, source, new TerrainWork())
+  turn.prefetch([{key:'near-a'}, {key:'near-b'}], tileSpec, assert.fail)
+  const received = []
+  turn.prefetch([{key:'new-a'}, {key:'new-b'}], tileSpec, t => received.push(t.key))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(tasks.slice(-2).map(t => t.key), ['new-a','new-b'])
+  tasks.at(-1).finish()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(received, ['new-b'])
+  turn.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(turn.handles.size + turn.work.handles.size, 0)
+}
+
+async function centerPreview() {
+  const source = {}, owner = {transport:{}, entries:new Map()}, requests = [], admitted = []
+  const view = {width:1700, height:937, verticalFov:Math.PI / 6, yaw:0, tilt:-.35, latitude:36,
+    longitude:117, range:8900}
+  const pool = {sourceToken:source, maximumTextureBytes:100, gpuTextureBytes:40, hasResident:() => false,
+    uniformViews:[{camera:{...view, range:18000}, error:.9, level:14}]}
+  let frames = 0
+  const scene = {preferVisible:true, interactionActive:true, images:source, imageryPool:pool,
+    imageryJobs:new Set(), view, targetPixelError:1.25, manifest:{radius:6378137}, _mt:new Set(),
+    adapter:{global:true, source:{maximum_level:17, level_zero_rows:1, level_zero_columns:2}},
+    pipeline:{sources:new Map([[source, owner]]), imageryConcurrentRequests:8, terrainActive:true, physicalInFlight:5,
+      requestImageInput(spec) {
+        const h = {key:spec.key, setPriority(p) { this.priority = p }}
+        h.promise = new Promise((resolve, reject) => {
+          h.finish = () => resolve({status:200, release() {}})
+          h.cancel = () => { h.cancelled = true; reject(Error('cancelled')) }
+        })
+        requests.push(h)
+        return h
+      }},
+    _texFor:tile => ({imageRequest:tile}), scheduleFrame:() => ++frames,
+    async _admit(p, tile, priority, work, options) {
+      admitted.push({p, tile, priority, work, options})
+      return {admitted:true}
+    }}
+  const resolve = scene._texFor
+  for (const failAt of [2, 9]) {
+    let calls = 0
+    scene._texFor = tile => {
+      if (++calls === failAt) throw Error('Cell outside the configured URL template')
+      return resolve(tile)
+    }
+    TerrainScene.prototype.previewZoom.call(scene)
+    if (failAt > 8) requests.shift().finish()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls, failAt)
+    assert.equal(scene._zoom, null)
+    assert(requests.length && requests.every(h => h.cancelled), 'A resolver failure must close every outstanding GET')
+    assert.equal(scene.imageryJobs.size, 0)
+    assert.equal(frames, 0)
+    requests.length = admitted.length = 0
+  }
+  scene._texFor = resolve
+  TerrainScene.prototype.previewZoom.call(scene)
+  assert.equal(requests.length, 8)
+  scene.pipeline.physicalInFlight = owner.physical = 1
+  for (let i = 0; i < 33; ++i) {
+    requests[i].finish()
+    await new Promise(resolve => setImmediate(resolve))
+    if (i === 0) assert.equal(requests.length, 9, 'An idle network can serve the second preview cohort')
+  }
+  assert.equal(admitted.length, 32)
+  assert.equal(frames, 32)
+  assert(admitted.every(x => x.options.noEvict && x.tile.level === 15 && x.p === pool))
+  requests[33].finish()
+  TerrainScene.prototype._stopZoom.call(scene)
+  await new Promise(resolve => setImmediate(resolve))
+  assert(admitted[0].work.cancelled)
+  assert.equal(scene.imageryJobs.size, 0)
+  assert.equal(frames, 32)
+  const previous = pool.uniformViews[0] = {camera:{...view, range:7400, tilt:0}, error:1, level:15}
+  scene.view = {...previous.camera, tilt:-1.36}
+  const band = zoomFootprint(scene.view, previous, scene.manifest.radius, scene.adapter.source, 1.25)
+  assert(band.length >= 44)
+  const hits = new Set(band.slice(0, 32).map(r => r.key))
+  pool.hasResident = (z,y,x) => hits.has(z+'/'+y+'/'+x)
+  const count = requests.length
+  TerrainScene.prototype.previewZoom.call(scene)
+  assert.equal(requests.length, count, 'A resident foreground must not fund speculative edge GETs')
+  for (const r of band.slice(12)) hits.delete(r.key)
+  pool.finestResident = () => ({effectiveLevel:15})
+  TerrainScene.prototype.previewZoom.call(scene)
+  assert.equal(requests.length, count, 'Defer uncertain edge detail on a warm return until the depth pass')
+  hits.clear()
+  pool.finestResident = () => ({effectiveLevel:12})
+  TerrainScene.prototype.previewZoom.call(scene, true)
+  assert.equal(requests.length, count + 8)
+  const turn = scene._zoom.stream
+  assert(requests.slice(count).every(h => h.key.startsWith('15/')))
+  assert(turn.current.waiting.size > 8 && turn.current.waiting.size <= 16,
+    'Refill moving coverage from the next shared parents without increasing physical GET concurrency')
+  const first = turn.current
+  requests[count].finish()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(turn.left, 31)
+  scene.view = {...scene.view, tilt:-1.38}
+  TerrainScene.prototype.previewZoom.call(scene, true)
+  assert.equal(turn.current, first, 'Small angular steps must not churn in-flight requests')
+  scene._zoom.view = {...scene.view, tilt:-1.15}
+  TerrainScene.prototype.previewZoom.call(scene, true)
+  assert.notEqual(turn.current, first)
+  assert.equal(scene._zoom.stream, turn)
+  TerrainScene.prototype.previewZoom.call(scene)
+  assert.equal(turn.left, 31, 'Replanning must preserve the admission limit across the gesture')
+  assert(requests.slice(count + 1).every(h => !h.cancelled && h.priority === 0),
+    'A released pivot should keep and promote shared parents')
+  assert.equal(scene._zoom.stream, turn, 'Release keeps common requests and revises the remaining window')
+  assert(!scene._zoom.turning)
+  TerrainScene.prototype._stopZoom.call(scene)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(turn.handles.size + turn.work.handles.size, 0)
+}
+
 async function main() {
+  await browserBoundary()
   await negotiation()
   forecast()
   await framing()
   await carryAcrossCuts()
+  await getPreview()
+  await getPreview(true)
+  await centerPreview()
   console.log('Imagery stream framing, cut replacement, cancellation and GET recovery passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

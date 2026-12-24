@@ -1,6 +1,6 @@
 'use strict'
 
-const GROUP_QUIET_MS = 34, ACTIVE_QUIET_MS = 6, END_GUARD_MS = 1.25, FRAME_MS = 1000 / 60
+const GROUP_QUIET_MS = 34, ACTIVE_QUIET_MS = 6, FRAME_MS = 1000 / 60
 
 // The browser's animation timestamp can advance before its previous draw
 // has been presented. Keep the blocking GL query out of the presentation
@@ -17,15 +17,19 @@ async function validateFencedUpload(tasks, check) {
 
 async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedGroup, quietGroup = true) {
   const drainVersion = hal.drainVersion
-  let probe = null, checked, waitMs = 0, inMotion = false, obs = null, obsStart, probeFrame, period = FRAME_MS
+  let probe = null, checked, waitMs = 0, inMotion = false, obs = null, obsStart, probeFrame, period = FRAME_MS, idleDeadline, finalProbe
+  const margin = () => Math.min(ACTIVE_QUIET_MS, period * .36)
   const active = () => !checked && !tasks.destroyed && !hal.lost && hal.epoch === epoch && hal.drainVersion === drainVersion
   const validate = () => { if (!checked) { try { checked = {result: check()} } catch (error) { checked = {error} } } return checked }
   const discard = () => { if (probe && hal.completions.has(probe)) hal.complete(probe, 'draw-probe-discarded'); probe = null; inMotion = false; probeFrame = undefined }
   const startProbe = (motion = false, frame) => { discard(); if (!hal.canRetire()) return; version = hal.drawVersion; probe = hal.startFence([]); inMotion = motion; probeFrame = frame }
-  // An idle texture batch can outlive the next gesture's first draw.
-  // Use the frame budget for that receipt as well as for geometry.
-  const canMotion = age => active() && (!interruptedGroup || !quietGroup || interruptedGroup()) && tasks.runUploadValidation &&
-    (tasks.workPriority || tasks.isPreviewActive?.()) && age < GROUP_QUIET_MS && (!probe || probe.mode === 'sync')
+  // A terrain transfer can finish during an unrelated texture fade.
+  // Use the same fresh draw receipt for both, otherwise the terrain cut
+  // waits for every visible tile's fade to finish before it can advance.
+  const canBlend = () => !interruptedGroup || hal.blending && !tasks.workPriority && !tasks.isPreviewActive?.()
+  const canMotion = age => active() && (canBlend() || !quietGroup || interruptedGroup()) && tasks.runUploadValidation &&
+    (tasks.workPriority || tasks.isPreviewActive?.() || canBlend() && tasks.platform.displayTime) &&
+    age < GROUP_QUIET_MS && (!probe || probe.mode === 'sync')
 
   function onFrame(at) {
     obs = null; const prev = obsStart; obsStart = undefined
@@ -39,12 +43,41 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     startProbe()
   }
   function onDraw() {
-    if (interruptedGroup && quietGroup) return
-    if (!canMotion(tasks.nowMs() - hal.lastDrawAt)) drawSubmitted()
+    if (!canMotion(tasks.nowMs() - hal.lastDrawAt)) {
+      if (!quietGroup || canBlend()) drawSubmitted()
+      return
+    }
+    if (probe && hal.completions.has(probe)) return
+    // Queue a receipt with the draw, never poll or query GL here. During
+    // input, skip frames too late for both the post-draw and end margins.
+    const frame = tasks.platform.displayTime?.()
+    if ((tasks.workPriority || tasks.isPreviewActive?.()) &&
+        (!Number.isFinite(frame) || hal.lastDrawAt < frame || hal.lastDrawAt - frame >= period - 2 * margin())) return
+    startProbe(true, !quietGroup && interruptedGroup?.() || !tasks.workPriority && !tasks.isPreviewActive?.() ? frame : undefined)
   }
   function pending() {
     if (!active()) return false
-    if (!interruptedGroup && !tasks.workPriority) {
+    // A signaled transfer does not cover compositor work which can start
+    // just after vsync. Keep both ends of a live display frame clear. Bound
+    // clock-based deferral independently from the required fence lifetime.
+    const now = tasks.nowMs(), frame = tasks.platform.displayTime?.()
+    if (Number.isFinite(frame)) {
+      const elapsed = now - frame, slack = margin()
+      if (idleDeadline === undefined) idleDeadline = now + GROUP_QUIET_MS
+      // A current-frame probe can finish after a long compositor pass.
+      // Use that receipt while there is still one atomic step of headroom.
+      const tail = !tasks.workPriority && probeFrame === frame && probe?.mode === 'sync' ? Math.min(2.5, slack) : slack
+      // A timer firing exactly at the margin can round down when the
+      // callback timestamp is subtracted. Avoid a spurious extra timer.
+      // After the deadline, still avoid the *start* of the next frame.
+      // One extra leading margin is bounded even on a suspended timeline.
+      if (elapsed >= 0 && elapsed < period && (elapsed + .001 < slack && now < idleDeadline + period ||
+          elapsed >= period - tail && now < idleDeadline)) {
+        waitMs = Math.max(1, (elapsed < slack ? 0 : period) + slack - elapsed)
+        return true
+      }
+    }
+    if ((!interruptedGroup || quietGroup && interruptedGroup()) && !tasks.workPriority) {
       // Texture-only transfers can complete during a fade. Give the draw
       // time to retire before issuing the final synchronous GL error query.
       const age = tasks.nowMs() - hal.lastDrawAt
@@ -57,21 +90,31 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     const idleGeometry = interruptedGroup && quietGroup && !interruptedGroup()
     if (idleGeometry && tasks.nowMs() - hal.lastDrawAt < GROUP_QUIET_MS) return true
     if (!probe && version === hal.drawVersion) {
-      // Even the first texture pair can contend with compositor work
-      // submitted after the transfer fence. Probe once more on idle WebGL2.
-      if (!idleGeometry && (interruptedGroup || tasks.workPriority)) return false
+      // A suspended frame clock cannot announce a new presentation.
+      if (!idleGeometry && (interruptedGroup || tasks.workPriority) &&
+          !(now >= frame && now - frame < period)) return false
       // The transfer fence can predate work submitted by the compositor.
       // Probe again after the quiet period before synchronously checking GL.
       if (hal.completions.size) hal.poll()
       if (!active() || !hal.canRetire()) return false
-      startProbe()
+      startProbe(false, frame)
       return true
     }
     if (probe || hal.completions.size) hal.poll()
     if (!active()) return false
+    // An idle probe issued on the previous vsync can already be signalled
+    // when this frame's compositor pass starts. Cover that pass as well.
+    if (probe?.mode === 'sync' && !finalProbe &&
+        Number.isFinite(frame) && frame !== probeFrame && !hal.completions.has(probe)) {
+      // Deadline expiry ends timer deferral. Take one last current receipt
+      // instead of synchronously joining a new compositor pass.
+      finalProbe = now >= idleDeadline
+      startProbe(false, frame)
+      return true
+    }
     if (version !== hal.drawVersion) {
       if (probe?.mode === 'sync' && hal.completions.has(probe)) return true
-      startProbe()
+      startProbe(false, frame)
     }
     return !probe || (probe.mode === 'sync' && hal.completions.has(probe))
   }
@@ -81,15 +124,38 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     const plat = tasks.platform
     if (plat.scheduleFrame && plat.cancelFrame) {
       if (obs === null) obs = plat.scheduleFrame(onFrame)
-      if (!Number.isFinite(obsStart)) { waitMs = ACTIVE_QUIET_MS; return null }
+      // A receipt can arrive early enough to probe this very display frame.
+      // Starting only on the next RAF forfeits that interval on every drag.
+      if (!Number.isFinite(obsStart)) {
+        const start = plat.displayTime?.()
+        if (!Number.isFinite(start) || now < start || now - start > ACTIVE_QUIET_MS || drawAge > ACTIVE_QUIET_MS) {
+          waitMs = ACTIVE_QUIET_MS; return null
+        }
+        obsStart = start
+      }
     }
     const start = obsStart ?? plat.displayTime?.(), dispAge = Number.isFinite(start) ? Math.max(0, now - start) : drawAge
-    const quiet = Math.min(ACTIVE_QUIET_MS, period / 2), guard = Math.min(END_GUARD_MS, period / 8)
-    const intInter = !quietGroup && interruptedGroup?.(), frame = intInter ? start : undefined
+    const quiet = margin()
+    const intInter = !quietGroup && interruptedGroup?.()
+    const blending = canBlend() && !tasks.workPriority && !tasks.isPreviewActive?.()
+    const frame = intInter || blending ? start : undefined
     const earliest = intInter || inMotion && version === hal.drawVersion ? quiet : quiet / 2
-    if (Number.isFinite(obsStart) && dispAge >= period - guard) { waitMs = Math.max(2, period - dispAge + earliest); return null }
-    if (Math.min(drawAge, dispAge) < earliest) { waitMs = earliest - Math.min(drawAge, dispAge); return null }
-    if (inMotion && version === hal.drawVersion) {
+    const fade = blending && inMotion
+    // An unchanged draw can also retire in the interval yielded by the
+    // fade. Its presentation exclusion ends 1.5 periods after submission,
+    // often just beyond the normal six-ms margin on that second frame.
+    const tail = fade && version === hal.drawVersion && (hal.lastDrawAt >= start || drawAge >= 1.5 * period)
+      ? Math.min(2.5, quiet) : quiet
+    if (Number.isFinite(obsStart) && dispAge >= period - tail) { waitMs = Math.max(2, period - dispAge + earliest); return null }
+    const afterDraw = fade ? quiet / 3 : earliest
+    if (dispAge < earliest || drawAge < afterDraw) {
+      waitMs = Math.max(earliest - dispAge, afterDraw - drawAge); return null
+    }
+    // A signalled draw receipt can predate this frame's compositor work.
+    // Cover that work with a new, empty fence as soon as the frame opens.
+    // The presentation delay still applies to the synchronous check.
+    const refresh = fade && version === hal.drawVersion && probeFrame !== frame
+    if (!refresh && inMotion && version === hal.drawVersion) {
       waitMs = presentationDelay(drawAge, period)
       if (waitMs > 0) return null
     }
@@ -97,7 +163,7 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     tasks.runUploadValidation(() => {
       if (probe) hal.poll()
       if (!active() || (probe && probe.mode !== 'sync')) { fb = true; return }
-      if (probe && hal.completions.has(probe)) return
+      if (!refresh && probe && hal.completions.has(probe)) return
       if (!inMotion || version !== hal.drawVersion || probeFrame !== frame) { startProbe(true, frame); if (probe && probe.mode !== 'sync') fb = true }
       else validate()
     })
@@ -106,16 +172,18 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
   try {
     if (active()) hal.onValidationDraw = onDraw
     if (version === 0 && active() && !tasks.workPriority && tasks.platform.scheduleFrame && tasks.platform.cancelFrame) {
-      // A transfer fence covers this context only. At cold start Chromium
-      // may still be presenting the initial canvas on the compositor.
+      // The first RAF precedes presentation of the newly sized canvas.
+      // Wait across that presentation before the final GL probe, with a
+      // timeout for hidden or suspended documents.
       const platform = tasks.platform
       await new Promise(resolve => {
-        const frame = platform.scheduleFrame(() => {
-          platform.clearTimer(timer)
-          // The callback runs before the compositor presents. No lastDrawAt
-          // exists yet to keep the first error query out of that interval.
-          if (active() && hal.drawVersion === 0) platform.setTimer(resolve, ACTIVE_QUIET_MS)
-          else resolve()
+        const done = () => { platform.clearTimer(timer); resolve() }
+        let frame = platform.scheduleFrame(at => {
+          if (active() && !hal.drawVersion) frame = platform.scheduleFrame(next => {
+            if (next > at) period = Math.min(FRAME_MS, next - at)
+            done()
+          })
+          else done()
         })
         const timer = platform.setTimer(() => { platform.cancelFrame(frame); resolve() }, 34)
       })

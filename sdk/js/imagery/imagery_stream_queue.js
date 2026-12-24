@@ -1,32 +1,5 @@
 'use strict'
 
-// For a short, nearly vertical zoom, scale the previous *measured* texel
-// error and intersect the new footprint with the geographic grid. This is
-// only an encoded input hint. Never issue GPU work or settle from a guess.
-function zoomFootprint(view, previous, radius, grid, target) {
-  if (!previous || !previous.error || !radius || view.model || view.range <= 0 || view.range > 70000) return []
-  const before = previous.camera, ratio = before.range / view.range
-  if (ratio < 4 || ratio > 12 || before.width !== view.width || before.height !== view.height ||
-      before.verticalFov !== view.verticalFov || Math.abs(view.latitude) > 80 ||
-      Math.max(Math.abs(view.tilt), Math.abs(view.yaw), Math.abs(before.tilt)) > .05) return []
-  const level = previous.level + Math.ceil(Math.log2(ratio * previous.error / target))
-  if (level <= previous.level || level > grid.maximum_level) return []
-  const rows = grid.level_zero_rows * 2 ** level, cols = grid.level_zero_columns * 2 ** level
-  const half = Math.tan(view.verticalFov / 2) * view.range / radius * 180 / Math.PI
-  const centerR = (90 - view.latitude) * rows / 180, centerC = (180 + view.longitude) * cols / 360
-  const h = half * rows / 180, w = half * view.width / view.height / Math.cos(view.latitude * Math.PI / 180) * cols / 360
-  const first = Math.floor(centerR - h), last = Math.floor(centerR + h)
-  const left = Math.floor(centerC - w), right = Math.floor(centerC + w)
-  if (first < 0 || last >= rows || right - left >= cols || (last - first + 1) * (right - left + 1) > 160) return []
-  const tiles = []
-  for (let row = first; row <= last; ++row) for (let x = left; x <= right; ++x) {
-    const column = (x + cols) % cols
-    tiles.push({level, row, column, key: level + '/' + row + '/' + column,
-      distance: (x + .5 - centerC) ** 2 + (row + .5 - centerR) ** 2})
-  }
-  return tiles.sort((a, b) => a.distance - b.distance)
-}
-
 // One camera selection can publish several increasingly accurate terrain
 // cuts. Carry their common requests across cuts, but never across views.
 class ImageryStreamQueue {
@@ -45,27 +18,132 @@ class ImageryStreamQueue {
     if (this.current?.waiting.size) return true
     // Validate EOF after the last record, but do not hold a complete
     // measured view open for an unrelated tail from a previous estimate.
-    for (const remaining of this.handles.values()) if (!remaining.size) return true
+    for (const remaining of this.handles.values()) if (remaining.size === 0) return true
     return false
   }
 
   close() {
     this.detach()
+    if (this.previewOwner) {
+      this.work.handles.delete(this.previewOwner)
+      this.previewOwner.cancel()
+      if (this.previewOwner === this.work) return
+    }
     for (const h of this.handles.keys()) h.cancel()
+  }
+
+  // The view owns the prediction. A regular GET uses the same input key as
+  // a later admission, so it can join the transfer or hit its encoded bytes.
+  prefetch(queue, resolve, ready, failed, turning = false) {
+    // Never block GET refills on an admission queue for a provisional view.
+    this.previewOwner = this.work
+    // A custom tile resolver can reject a speculative, off-screen cell.
+    // Cancel the whole prediction, including GETs started before the error.
+    // The regular, measured path still propagates its own resolver errors.
+    const stop = () => { this.close(); failed?.() }
+    try {
+      const next = queue.slice()
+      if (this.turning) {
+        // A shared parent just outside the revised near band can still
+        // serve several children. Let the measured view decide its fate.
+        for (const key of this.pending) {
+          const tile = this.current?.waiting.get(key)
+          if (tile?.count && !next.some(t => t.key === key)) next.push(tile)
+        }
+        // A released pivot has a fixed footprint. Its requests may now
+        // use the normal window, below measured detail and above warming.
+        if (!turning) for (const t of next) t.priority = 0
+      }
+      this.turning = turning
+      if (this.left === undefined) this.left = Math.min(32, this.pipeline.imageryConcurrentRequests * 4)
+      const dest = this.attach(next, resolve)
+      if (dest.pull) {
+        dest.ready = tile => { if (this.left > 0) { --this.left; ready(tile) } }
+        dest.stop = stop
+      }
+      else this.detach()
+    } catch { stop() }
+  }
+
+  // Keep the socket window independent of GPU preparation. A newer cut
+  // adopts common inputs without waiting for a slow offscreen response.
+  singles(owner, dest, resolve) {
+    this.getOnly = true
+    const p = this.pipeline, limit = p.imageryConcurrentRequests, {queue, waiting} = dest
+    const order = queue.splice(0)
+    for (const tile of order) waiting.set(tile.key, tile)
+    for (const [h, key] of this.handles) {
+      const tile = waiting.get(key)
+      if (tile) h.setPriority(tile.priority ?? -1)
+      else h.cancel()
+    }
+    let i = 0
+    dest.pull = () => {
+      while (!this.work.cancelled && i < order.length && this.handles.size < limit && queue.length < limit) {
+        const tile = order[i++], key = tile.key
+        if (this.pending.has(key) || !waiting.has(key)) continue
+        const spec = resolve(tile)
+        if (this.work.cancelled) return
+        let h
+        // A pan after a zoom can reuse an encoded center before the new
+        // terrain is ready. Join its existing input lease on a preview.
+        if (!dest.signal || !owner.entries.has(spec.key)) {
+          try { h = p.requestImageInput(spec, tile.priority ?? -1) }
+          catch (e) { if (e.code !== 'input_capacity') throw e }
+        }
+        if (!h) { waiting.delete(key); if (dest.signal) queue.push(tile); continue }
+        this.pending.add(key)
+        this.handles.set(h, key)
+        const finish = lease => {
+          this.handles.delete(h)
+          this.pending.delete(key)
+          lease?.release()
+          if (this.work.cancelled) return
+          const current = this.current, r = current?.waiting.get(key)
+          if (r) current.waiting.delete(key)
+          if (current && !current.signal) {
+            // A fresh footprint may share no tiles with the old one. The
+            // cancelled handles still release slots for the new window.
+            try {
+              if (r && lease?.status === 200) current.ready?.(r)
+              current.pull()
+            } catch { current.stop() }
+            return
+          }
+          if (r) {
+            if (lease && lease.status !== 200) current.failed(r, lease.status)
+            else current.queue.push(r)
+          }
+          current?.signal?.()
+        }
+        this.work.wait(h).then(finish, () => finish())
+      }
+    }
+    dest.pull()
+    return dest
   }
 
   attach(queue, resolve, failed, signal) {
     const p = this.pipeline, source = this.source, owner = p.sources.get(source)
     const current = this.current = {waiting: new Map(), queue, failed, signal}
+    if (this.getOnly || !owner.transport.canBatch) return this.singles(owner, current, resolve)
     const tiles = [], requests = [], local = []
+    let unsupported = false
     for (const tile of queue) {
       if (this.pending.has(tile.key)) {
         current.waiting.set(tile.key, tile)
         continue
       }
       const spec = resolve(tile)
-      if (this.disabled || owner.entries.has(spec.key) || !owner.transport.canBatch(spec.url)) local.push(tile)
-      else { tiles.push(tile); requests.push(spec) }
+      if (this.disabled || owner.entries.has(spec.key)) local.push(tile)
+      else if (owner.transport.canBatch(spec.url)) { tiles.push(tile); requests.push(spec) }
+      else { unsupported = true; local.push(tile) }
+    }
+    // A transport can outlive its source. A previous source's capability
+    // must not disable ordinary GET scheduling for this view's other URLs.
+    if (unsupported && !tiles.length && !this.handles.size) {
+      this.getOnly = true
+      return this.singles(owner, current, resolve)
     }
     // Leave small sets on the normal GET path. The pipeline may decline a
     // stream under input pressure without changing the precision target.
@@ -116,4 +194,4 @@ class ImageryStreamQueue {
   }
 }
 
-module.exports = {ImageryStreamQueue, zoomFootprint}
+module.exports = {ImageryStreamQueue}

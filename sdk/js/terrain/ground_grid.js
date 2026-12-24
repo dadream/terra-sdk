@@ -8,6 +8,31 @@ const wrap = x => ((x + 180) % 360 + 360) % 360 - 180
 class GroundGrid {
   constructor(scene) { this.scene = scene; this.work = null; this.pending = null; this.grid = null; this.serial = 0 }
   cancel(clear = true) { ++this.serial; if (this.work) this.work.cancel(); if (clear) this.grid = null }
+  describe(reference, longitude, latitude, sample) {
+    const {manifest} = this.scene, draw = this.scene.capturedDraw(reference, sample.slot)
+    const value = {datasetId:manifest.datasetId, contentRevision:manifest.contentRevision, longitude, latitude,
+      status:'approximate', heightMeters:sample.heightMeters, maximumMeters:draw.maximum, minimumMeters:draw.minimum,
+      dataLevel:draw.dataLevel, geometryLevel:draw.level, sampleSpacingMeters:draw.sampleSpacingMeters, revision:reference.revision}
+    value.envelope = groundEnvelope(manifest, [longitude, latitude], value)
+    return value
+  }
+  async query(lon, lat, {signal} = {}) {
+    const scene = this.scene, capture = scene.groundCapture()
+    if (!capture || scene.closed)
+      return {status:'pending', heightMeters:null, envelope:groundEnvelope(scene.manifest, [lon, lat])}
+    const reference = capture.retain()
+    let cancel
+    try {
+      const job = scene.pipeline.core.queryHeight(reference, lon, lat)
+      cancel = () => job.cancel()
+      if (signal) { signal.addEventListener('abort', cancel); if (signal.aborted) cancel() }
+      const sample = await job.promise
+      return sample ? this.describe(reference, lon, lat, sample) : {status:'unavailable', heightMeters:null}
+    } finally {
+      if (signal && cancel) signal.removeEventListener('abort', cancel)
+      reference.release()
+    }
+  }
   update(camera) {
     this.cancel(false)
     if (!this.scene.manifest.radius || camera.range > 50000 || this.scene.closed) { this.grid = null; return }
@@ -28,9 +53,7 @@ class GroundGrid {
           const sample = await work.wait(scene.pipeline.core.queryHeight(reference, lon, lat))
           if (!sample) continue
           grid.values[i] = sample.heightMeters
-          const draw = scene.capturedDraw(reference, sample.slot)
-          const bounds = groundEnvelope(scene.manifest, [lon, lat], {longitude: lon, latitude: lat, datasetId: scene.manifest.datasetId,
-            contentRevision: scene.manifest.contentRevision, dataLevel: draw.dataLevel, maximumMeters: draw.maximum, heightMeters: sample.heightMeters})
+          const bounds = this.describe(reference, lon, lat, sample).envelope
           if (bounds.status === 'bounded') grid.ceilings[i] = bounds.upperMeters
         }
         if (serial === this.serial && !scene.closed) this.grid = grid

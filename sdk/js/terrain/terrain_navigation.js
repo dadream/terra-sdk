@@ -53,7 +53,16 @@ class TerrainFetchPool {
     }
   }
   async waitOne() {
-    if (this.arrived.length||this.error||this.cancelled||!this.inFlight.size) return
+    // A new pose can wait on a physical cancellation or an intermediate
+    // upload. Stepping an idle core cannot release either kind of credit.
+    while (this.queue?.length&&!this.inFlight.size&&!this.arrived.length&&!this.cancelled&&!this.error) {
+      this.pump(this.queue)
+      if (this.inFlight.size||!this.queue.length) break
+      const off=this.pipeline.onInputCapacity?.(()=>this.notify())
+      if (!off) return
+      try {await new Promise(r=>this.waiters.push(r))} finally {off()}
+    }
+    if (!this.queue||this.arrived.length||this.error||this.cancelled||!this.inFlight.size) return
     await new Promise(r=>{this.waiters.push(r)})
     if (!this.cancelled&&!this.error&&this.inFlight.size) await Promise.resolve()
   }
@@ -132,9 +141,16 @@ class TerrainNavigation {
     this.view={camera:{...camera},threshold,budget:b,reuseDetailCut,coveredPreview,rememberView}
     ++this.version
     if (continuous&&ok&&this._ac&&this.work&&!this.work.cancelled&&this.phase==='refining'&&!this.paused&&!this.lost&&!this.restore) {
-      this._tu=true;this._ap?.changeView();return
+      this._tu=true;this._ap?.changeView()
+      if (!this.pipeline.interactionActive) this.cancelSupersededPresentation()
+      return
     }
     this.invalidate()
+  }
+  cancelSupersededPresentation() {
+    // A continuous update shares terrain GETs with its predecessor, but
+    // waiting for that pose to be displayed must never hold the stopped view.
+    if (this._tu && this.presentation && !this.presentation.cancelled) this.presentation.cancel()
   }
   findResidentView(cam,thr) {
     if (this.closed||this.lost||!this.root) return null
@@ -185,7 +201,7 @@ class TerrainNavigation {
           if (ok==='needs-input'){work.check();this.recentViews=this.recentViews.filter(e=>e!==ret);this.requested=true;break}
           if (ok==='projected'||!ok) break
           const fv=this.view
-          if (fv.rememberView&&et<=fv.threshold&&this.version===(this._ct?this.displayVersion:cver)&&this.displayError<=Math.fround(fv.threshold)) {
+          if (fv.rememberView&&this.version===this.displayVersion&&this.displayError<=Math.fround(fv.threshold)) {
             this.recentViews=this.recentViews.filter(e=>!sameCamera(fv.camera,e.camera))
             this.recentViews.unshift({camera:fv.camera,threshold:this.displayError,evictions:this.metrics.evictions})
             this.recentViews.length=Math.min(this.recentViews.length,2)
@@ -195,6 +211,7 @@ class TerrainNavigation {
         if (this._tu) this.requested=true
         if (!this.requested&&this.phase==='refining') this.state('settled')
       } catch (err){
+        if (this._tu&&!this.closed&&!this.paused&&!this.lost){this.requested=true;continue}
         if (err.name!=='AbortError'&&err.code!=='terrain_stalled') this.state(err.retryable?'limited':'failed',err)
         else if (!this.closed&&!this.paused&&!this.lost) {
           // A superseded pose already has a successor. An aborted dependency
@@ -250,7 +267,7 @@ class TerrainNavigation {
     }
     return {current:cur,queue:q,capacity:cap,rootsReady:roots.size*2===this.rootFragments}
   }
-  async publishCut(work,req,ver,root,view,opt) {
+  async publishCut(work,req,ver,root,view,opt,overlap=false) {
     const ser=this.releaseSerial,r=await this.exchange(work,{...req,advance:false,discover:false,capture:true}),cap=r.capture
     if (!cap&&r.captureLimited&&r.stats.captures>=3) {
       if (opt) return {status:'skipped'}
@@ -263,14 +280,27 @@ class TerrainNavigation {
       this.state('limited',Object.assign(Error('Complete terrain capture unavailable'),{code:'core_capacity',retryable:true}))
       return {status:'limited'}
     }
+    const receipt=this.presentCapture(work,ver,root,view,opt,r)
+    return overlap?{receipt}:receipt
+  }
+  async presentCapture(work,ver,root,view,opt,r) {
+    const cap=r.capture
+    let presentation
     try {
       work.check()
+      if (!root && this._ac) {
+        if (this._tu && !this.pipeline.interactionActive) return {status:opt?'skipped':'retry'}
+        // The single outstanding checkpoint has separate cancellation
+        // from the input pool, including waits before and after stageCut.
+        presentation=this.presentation=new TerrainWork()
+        work.handles.add(presentation)
+      }
       const n=captureDraws(cap).length
       if (!n||root&&n!==this.rootFragments) throw Error('Incomplete terrain root coverage')
       this.preparedVersion=ver
       const err=root?null:r.state.feasibleThreshold
       let ok
-      try {ok=await this.publish(cap,root,work,ver,err)}
+      try {ok=await this.publish(cap,root,presentation||work,ver,err);presentation?.check()}
       catch (e){
         work.check()
         if (e.name==='AbortError'&&(opt||this._tu||ver!==this.version)) return {status:opt?'skipped':'retry'}
@@ -283,7 +313,10 @@ class TerrainNavigation {
       else {if (this.display) this.display.release();this.display=held;this.displayVersion=ver;this.displayCamera=view.camera;this.displayError=err}
       ++this.metrics.captures;if (opt) ++this.metrics.checkpointsPublished
       return {status:'published',revision:r.state.revision,error:err}
-    } finally {cap.release()}
+    } finally {
+      if (presentation) {work.handles.delete(presentation);this.presentation=null}
+      cap.release()
+    }
   }
   async converge(view,ver,work,root,resOnly=false) {
     const mk=v=>({threshold:v.threshold,requestBatches:4,advanceToSnapshot:!root,combineResidentCheckpoints:resOnly,
@@ -291,13 +324,18 @@ class TerrainNavigation {
     let req=mk(view)
     const pool=typeof this.pipeline.fetchTerrainRecord==='function'?new TerrainFetchPool(this.pipeline,this.source,this.recordUrl,work):null
     if (!root&&!resOnly){this._ac=true;this._ap=pool}
-    let stalled=false,capStall=false,topo=0,batches=0,lastRev=0,lastErr=null,lastCpMs=-1
-    let cur,started
+    let stalled=false,capStall=false,topo=0,batches=0,lastRev=0,lastErr=null,lastCpMs=-1,cpDuration=0
+    let cur,started,checkpoint
     const now=()=>this.pipeline.tasks?.nowMs?.()??0
     const sync=async()=>{
       if (root||resOnly||!this._tu) return false
+      if (checkpoint) await checkpoint
+      if (pool?.error) throw pool.error
       this._tu=false;this._ct=true
       const l=this.view,et=Math.max(view.threshold,l.threshold),b={...l.budget},av=this.nativeMeshBudget
+      // An interrupted presentation belongs to the previous camera. On
+      // release, allow the stopped view its own first checkpoint immediately.
+      if (l.rememberView&&!this.pipeline.interactionActive&&this.displayVersion!==this.version) lastCpMs=-1
       view={...l,threshold:et};ver=this.version
       if (av) b.meshBytes=Math.min(av,b.meshBytes||av)
       if (b.imageryAnchorSpan) b.imageryAnchorSpan*=et/l.threshold
@@ -305,15 +343,31 @@ class TerrainNavigation {
       topo+=cur.state.topologyChanges||0;stalled=capStall=false;return true
     }
     const emitCp=async(waitingForData=false)=>{
+      if (checkpoint) return
+      if (pool?.error) throw pool.error
       // An existing cut can cover a short burst of local refinement. Let
       // ready inputs advance before rebuilding an intermediate GPU surface.
       // Publish immediately before waiting on a slow terrain request.
       if (this.display&&pool&&!this._ct&&lastCpMs<0&&!waitingForData&&now()-started<100) return
       const moving = this._ct && this.pipeline.interactionActive
-      if (lastCpMs>=0&&now()-lastCpMs<(moving?120:250)) return
-      const cp=await this.publishCut(work,req,ver,false,view,true)
-      lastCpMs=now()
-      if (cp.status==='published'){topo=0;lastRev=cp.revision;lastErr=cp.error}
+      // After the first cut already covers a stationary camera, let the
+      // selector spend up to two presentation times advancing the terrain
+      // before staging another intermediate mesh. The final cut never waits.
+      const covered=this.displayVersion===ver&&view.rememberView
+      const interval=moving?120:covered?Math.max(250,Math.min(500,cpDuration*2)):250
+      if (lastCpMs>=0&&now()-lastCpMs<interval) return
+      // Once a local preview is covered, the captured geometry is immutable.
+      // Submit newly arrived heights while the GPU prepares that surface.
+      // Keep one presentation in flight and join it before changing camera
+      // or capturing again. Root and flight handoffs remain serialized.
+      const overlap=pool&&(view.reuseDetailCut||this.displayVersion===ver)&&view.rememberView&&!this.pipeline.interactionActive
+      const changes=topo,at=now(),cp=await this.publishCut(work,req,ver,false,view,true,overlap)
+      const complete=result=>{
+        lastCpMs=now()
+        if (result.status==='published'){cpDuration=lastCpMs-at;topo-=changes;lastRev=result.revision;lastErr=result.error}
+      }
+      if (!cp.receipt) complete(cp)
+      else checkpoint=cp.receipt.then(complete,e=>{pool.error=pool.error||e;pool.notify()}).finally(()=>{checkpoint=null})
     }
     const trackBatch=(rows,statuses)=>{
       let lim=false
@@ -330,6 +384,7 @@ class TerrainNavigation {
       started=now()
       for (;;) {
         work.check();await sync()
+        if (pool?.error) throw pool.error
         if (!cur.state.valid) throw Error('Invalid numeric navigation state')
         const found=await this.discover(work,req,cur,root,ver);cur=found.current
         if (await sync()) continue
@@ -337,7 +392,7 @@ class TerrainNavigation {
         let lim=found.capacity,sub=false
         if (pool) {
           pool.pump(found.queue);if (pool.error) throw pool.error
-          if (!pool.arrived.length&&pool.inFlight.size) {
+          if (!pool.arrived.length&&(pool.inFlight.size||!lim&&found.queue.length)) {
             const s=cur.state
             const local=!root&&s.workPending&&(s.topologyChanges||s.heightsBuilt||s.inputChanges)
             if (!local) {
@@ -385,6 +440,8 @@ class TerrainNavigation {
             cur.evicted.forEach((st,i)=>{if (!st){this.known.delete(ev[i]);++this.metrics.evictions}})
             continue
           }
+          if (checkpoint) await checkpoint
+          if (pool?.error) throw pool.error
           ++this.metrics.capacityStops
           this.state('limited',Object.assign(Error(exh?'Terrain selection blocked by storage capacity ('+s.nodeCount+' nodes)':'Terrain storage capacity reached'),
             {code:'core_capacity',retryable:true}))
@@ -393,6 +450,8 @@ class TerrainNavigation {
         const ok=root?found.rootsReady&&!s.pendingHeights&&!s.pendingInputs&&!pend:
           !s.workPending&&!pend&&(cur.requestBatch&&cur.requestBatch.converged||s.capacityPending)
         if (!sub&&s.snapshotReady&&ok) {
+          if (checkpoint) await checkpoint
+          if (pool?.error) throw pool.error
           if (await sync()) continue
           if (!root&&s.revision===lastRev&&lastErr===s.feasibleThreshold&&this.display&&this.displayVersion===ver){this.displayCamera=view.camera;return true}
           const fin=await this.publishCut(work,req,ver,root,view,false)
@@ -405,7 +464,11 @@ class TerrainNavigation {
         stalled=Boolean(unch)
         if (!sub){cur=await this.exchange(work,req);topo+=cur.state.topologyChanges||0}
       }
-    } finally {if (!root&&!resOnly){this._ac=this._ct=false;this._ap=null};if (pool) pool.cancel()}
+    } finally {
+      if (!root&&!resOnly){this._ac=this._ct=false;this._ap=null}
+      if (pool) pool.cancel()
+      if (checkpoint) {work.cancel();await checkpoint}
+    }
   }
   async destroy() {
     this.closed=true;this.requested=false;this.unsubscribe();this.unsubscribeCapture()
@@ -416,4 +479,4 @@ class TerrainNavigation {
     this.root=this.display=null;this.known.clear();this.recentViews.length=0
   }
 }
-module.exports={TerrainNavigation,TerrainWork,TerrainFetchPool,INTERMEDIATE_TERRAIN_THRESHOLD}
+module.exports={TerrainNavigation,TerrainWork,TerrainFetchPool,INTERMEDIATE_TERRAIN_THRESHOLD,sameCamera}

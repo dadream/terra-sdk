@@ -91,6 +91,14 @@ for(let u=0;u<=.5;u+=.05) for(let v=0;u+v<=.5;v+=.05) {
   assert.strictEqual(spec.draws[0].bindings[0].texture,'imagery/1/1/0/0')
   assert.strictEqual(new Set(spec.draws[0].bindings.map(b=>b.rect.join('/'))).size,4)
   assert(spec.resources.every(r=>r.kind!=='texture'),'Geometry build must not stage imagery textures')
+  // A source switch followed by an immediate pullback must not treat a
+  // single shared ancestor as the last completed local footprint.
+  const outward = () => finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1,false,new Set()))
+  scene._out=true
+  assert.strictEqual(outward().coherentCap,undefined)
+  pool.markSettled(new Set(['1/0/0']))
+  assert.equal(outward().coherentCap,1, 'Keep a completed source coherent on outward zoom')
+  scene._out=false
   pool.admitTile({level:1,row:0,column:0,atlas:true,handle:{id:'a1'}})
   const atlas=finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1,false,new Set()))
   assert.equal(atlas.draws[0].bindings[0].texture,'imagery/1/1/0/0/children')
@@ -98,6 +106,8 @@ for(let u=0;u<=.5;u+=.05) for(let v=0;u+v<=.5;v+=.05) {
   const sparse={draws:[{...fragment,slot:37},{...fragment,fragment:1,slot:211}],revision:2}
   const spSpec=finish(scene.build(sparse,new Map([['0',{value:{buffers:layout}}]]),false,2,true,new Set()))
   assert.deepStrictEqual(spSpec.draws.map(d=>d.slot),[37,211],'Sparse native slots lost')
+  pool.setEpoch(1)
+  assert.equal(pool.settledVersion,undefined,'A restored pool must establish its own coverage')
 }
 {
   const {ImageryResidencyPool}=require('../../sdk/js/imagery/imagery_residency_pool')
@@ -196,4 +206,13 @@ assert(limited.pipeline.maximumCpuBytes+limited.pipeline.maximumGpuBytes+limited
 assert.strictEqual(limited.pipeline.maximumTextureBytes,524288)
 assert.strictEqual(limited.pipeline.maximumGeometryBytes,1048576)
 assert.strictEqual(limited.pipeline.maximumConcurrentRequests,1)
+const defaults = lightweightProfile('desktop').pipeline
+const wider = lightweightProfile('desktop', {maximumTextureRequests:48}).pipeline
+assert.equal(defaults.imageryConcurrentRequests,8)
+assert.equal(wider.imageryConcurrentRequests,48)
+for (const k of ['maximumCpuBytes','maximumGpuBytes','maximumInputBytes','maximumConcurrentDecodes','terrainConcurrentRequests'])
+  assert.equal(wider[k],defaults[k])
+assert.equal(lightweightProfile('desktop',{maximumTextureRequests:99}).pipeline.imageryConcurrentRequests,48)
+assert.equal(lightweightProfile('mobile',{maximumTextureRequests:48}).pipeline.imageryConcurrentRequests,6)
+assert.throws(()=>lightweightProfile('desktop',{maximumTextureRequests:0}))
 assert.throws(()=>lightweightProfile('mini',{maximumResourceBytes:1024}))

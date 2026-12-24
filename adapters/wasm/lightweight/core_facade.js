@@ -3,24 +3,36 @@ const {abortError}=require('../../../sdk/js/transport/hal_response')
 const {remapPositionSteps}=require('../../../sdk/js/terrain/quadrant_mesh')
 const {MAXIMUM_HEIGHT_RECORD_BATCH}=require('../../../sdk/js/terrain/terrain_record')
 const {shadedSurface}=require('./shaded_surface')
-const {limit,capacity,exchangeRequest,geometryQuote,ownedGeometryPayload,sharedSelection,uvQuote}=require('./core_contract')
-const {REQUEST_PAGE_ROWS,unpackRequestPages}=require('./request_pages')
+const {CoreFacadeBase,limit,capacity,exchangeRequest,geometryQuote,ownedGeometryPayload,sharedSelection,uvQuote}=require('./core_contract')
+const {REQUEST_PAGE_ROWS}=require('./request_pages')
 const {DRAW_BYTES,DRAW_PAGE_ROWS,drawSlot,validDraw}=require('./draw_pages')
 
-class TerrainCoreFacade {
-  constructor({core,tasks,maximumLodStepMs=0,maximumControlJobs=32,maximumGeometryJobs=8192,maximumDraws=8192}) {
+// A detached upload may go directly to a job on the same cut that already
+// holds output credit. No buffer is parked between jobs or across cuts.
+function geometryOutputs() {
+  const waiting=new Set()
+  return {waiting,release(fenced) {
+    const b=this.data.buffer
+    if (!b.byteLength) return
+    let recipient,next
+    if (fenced===true) for (const w of waiting) if (w.vertices*16===b.byteLength) {recipient=w;break}
+    // A host that refuses detachment must never leave two live owners.
+    try {next=b.transfer(recipient?b.byteLength:0)} catch {return}
+    if (recipient&&!b.byteLength) {recipient.recycled=next;waiting.delete(recipient)}
+  }}
+}
+
+class TerrainCoreFacade extends CoreFacadeBase {
+  constructor(options) {
+    const {core,tasks,maximumLodStepMs=0}=options
     if (!core||!tasks||typeof tasks.runBackground!=='function') throw Error('Invalid numeric core platform')
     if (!Number.isFinite(maximumLodStepMs)||maximumLodStepMs<0) throw Error('Invalid terrain step duration')
-    Object.assign(this,{maximumLodStepMs,core,tasks,dimension:core.dimension,
-      maximumControlJobs:limit(maximumControlJobs,256,'control queue capacity'),
-      maximumGeometryJobs:limit(maximumGeometryJobs,65536,'geometry job capacity'),
-      maximumDraws:limit(maximumDraws,131072,'capture draw capacity'),
-      captureListeners:new Set(),jobs:new Map(),controls:[],activeControl:null,geometryJobs:0,
-      captures:new Map(),leases:new WeakMap(),serial:0,latest:null,
+    super(options)
+    Object.assign(this,{maximumLodStepMs,core,dimension:core.dimension,
+      controls:[],activeControl:null,latest:null,
       requestRevision:0,requestStarted:false,requestFinished:false,
-      destroyed:false,closed:false,failure:null,lastCoreStats:core.stats(),nativeFailure:null,
+      lastCoreStats:core.stats(),nativeFailure:null,
       metrics:{exchanges:0,capturesCreated:0,geometryPrepared:0,peakJobs:0,peakCaptures:0}})
-    this.drained=new Promise((a,b)=>{this.resolveDrained=a;this.rejectDrained=b})
   }
   nextSerial() {
     if (this.serial===Number.MAX_SAFE_INTEGER) throw Error('Core job identity exhausted')
@@ -31,14 +43,13 @@ class TerrainCoreFacade {
     if (this.destroyed) throw Error('Core facade is destroyed')
     if (this.core&&this.core.failure) throw this.core.failure
   }
-  job(factory,{control=false,cleanup=null,abandon=null}={}) {
+  job(factory,{control=false,cleanup=null,abandon=null,lease}={}) {
     this.check()
     if (control?this.controls.length+Number(!!this.activeControl)>=this.maximumControlJobs:this.geometryJobs>=this.maximumGeometryJobs)
       throw capacity('Numeric core job capacity is full')
     const e={id:this.nextSerial(),factory,cleanup,abandon,control,cancelled:false,task:null}
-    const promise=new Promise((a,b)=>{e.resolve=a;e.reject=b})
-    this.jobs.set(e.id,e);this.metrics.peakJobs=Math.max(this.metrics.peakJobs,this.jobs.size)
-    if (control){this.controls.push(e);this.startControl()} else {++this.geometryJobs;this.start(e)}
+    const promise=this.trackJob(e,lease)
+    if (control){this.controls.push(e);this.startControl()} else this.start(e)
     const id=e.id
     return {promise,cancel:()=>{
       const o=this.jobs.get(id)
@@ -59,9 +70,11 @@ class TerrainCoreFacade {
   finished(e,err,v) {
     if (!this.jobs.delete(e.id)) return
     if (e.cancelled&&!err) err=abortError()
-    try {if (err&&v&&e.abandon) e.abandon(v);if (e.cleanup) e.cleanup(err,v)}
-    catch (f){this.failure=f;err=err||f}
-    e.factory=e.cleanup=e.abandon=e.task=null
+    try {
+      try {if (err&&v&&e.abandon) e.abandon(v);if (e.cleanup) e.cleanup(err,v)}
+      finally {if (e.held) this.releaseCapture(e.held)}
+    } catch (f){this.failure=f;err=err||f}
+    e.factory=e.cleanup=e.abandon=e.task=e.held=null
     if (this.core&&this.core.failure){this.nativeFailure=this.core.failure;this.lastCoreStats=this.core.stats();err=this.nativeFailure}
     if (e.control){if (this.activeControl===e) this.activeControl=null} else --this.geometryJobs
     if (err) e.reject(err); else e.resolve(v)
@@ -71,8 +84,10 @@ class TerrainCoreFacade {
   }
   exchange(req,tp=false) {
     const f=exchangeRequest(req,this.dimension),ms=f.budget.maximumMilliseconds
-    if (this.maximumLodStepMs&&(ms===undefined||ms===0||Number.isFinite(ms)&&ms>this.maximumLodStepMs))
-      f.budget.maximumMilliseconds=this.maximumLodStepMs
+    // Leave time for cold Wasm paths while selecting roots and the first
+    // detail cut. Worker exchanges have no main-thread deadline.
+    const limit=this.metrics.capturesCreated<2?Math.min(.5,this.maximumLodStepMs):this.maximumLodStepMs
+    if (limit&&(ms===undefined||ms===0||Number.isFinite(ms)&&ms>limit)) f.budget.maximumMilliseconds=limit
     const p={capture:null}
     return this.job(()=>this.exchangeSteps(f,p,tp),{control:true,cleanup:err=>{
       if (err&&p.capture) p.capture.release();p.capture=null
@@ -142,7 +157,7 @@ class TerrainCoreFacade {
       else capture=yield* this.captureSteps(this.latest.revision,prod,tp)
     }
     this.lastCoreStats=this.core.stats()
-    const requests=tp?pages:unpackRequestPages(pages)
+    const requests=tp?pages:this.core.unpackRequestPages(pages)
     const r={state:{...this.latest},camera:this.core.cameraSnapshot(),statuses,evicted,requests,
       requestBatch:batch,requestsFinished:this.requestFinished,capture,captureLimited,stats:{...this.lastCoreStats}}
     if (prod.capturePages) r.capturePages=prod.capturePages
@@ -150,12 +165,13 @@ class TerrainCoreFacade {
   }
   *captureSteps(rev,prod,tp) {
     let pg=this.core.beginCut(rev),tx=false
-    const h=pg.handle
+    const h=pg.handle,rows=this.maximumLodStepMs&&!tp?DRAW_PAGE_ROWS/2:DRAW_PAGE_ROWS
     try {
+      if (this.maximumLodStepMs) yield
       while (!pg.complete){pg=this.core.captureCut(h,32);if (pg.status!==0) return null;yield}
       const draws=[],slots=new Set();let first=0,b
       do {
-        b=this.core.readDraws(h,first,DRAW_PAGE_ROWS,tp);first+=b.written
+        b=this.core.readDraws(h,first,rows,tp);first+=b.written
         if (tp) {
           if (first>this.maximumDraws) throw capacity('Complete capture metadata exceeds its capacity')
           const p=b.draws;if (p.length) draws.push(p)
@@ -174,22 +190,6 @@ class TerrainCoreFacade {
       prod.capture=this.makeLease(st);tx=true;return prod.capture
     } finally {if (!tx){this.core.releaseCut(h);this.captures.delete(h)}}
   }
-  onCaptureRelease(fn) {this.captureListeners.add(fn);return ()=>this.captureListeners.delete(fn)}
-  makeLease(st) {
-    if (this.destroyed||st.closed) throw Error('Captured terrain is unavailable')
-    ++st.references
-    const o={state:st,active:true},f=this
-    const l=Object.freeze({id:st.id,revision:st.revision,draws:st.draws,
-      retain(){return f.makeLease(f.leaseState(l))},
-      release(){if (!o.active) return;o.active=false;if (!st.closed&&--st.references===0) f.closeCapture(st)}})
-    this.leases.set(l,o);return l
-  }
-  leaseState(l) {
-    if (this.nativeFailure) throw this.nativeFailure
-    const o=this.leases.get(l)
-    if (this.destroyed||!o||!o.active||o.state.closed) throw Error('Released or foreign capture lease')
-    return o.state
-  }
   closeCapture(st) {
     try {this.core.releaseCut(st.handle)} finally {st.closed=true;st.references=0;this.captures.delete(st.handle)}
     if (!this.destroyed) for (const fn of this.captureListeners) fn()
@@ -198,9 +198,8 @@ class TerrainCoreFacade {
   *sampleSteps(st,slot,field) {
     const verts=(this.dimension+1)*(this.dimension+2)/2,c=field==='uv'?2:3,data=new Float32Array(verts*c)
     for (let i=0;i<verts;i+=256) {
-      const n=Math.min(256,verts-i),pt=this.core.sampleSurface(st.handle,slot,i,n,field)[field]
-      if (!pt||pt.length!==n*c) throw Error('Missing captured terrain '+field)
-      data.set(pt,i*c);yield
+      this.core.copySamples(st.handle,slot,i,Math.min(256,verts-i),field,data)
+      yield
     }
     return data
   }
@@ -209,49 +208,40 @@ class TerrainCoreFacade {
   queryHeight(l,lon,lat) {
     const st=this.leaseState(l)
     if (!Number.isFinite(lon)||!Number.isFinite(lat)) throw Error('Invalid terrain coordinate')
-    const held=l.retain(),f=this
-    try {
-      return this.job(function*(){
-        for (let i=0;;){
-          const s=f.core.groundSample(st.handle,i,lon,lat)
-          if (s.found) return {slot:s.slot,heightMeters:s.heightMeters}
-          if (s.finished) return null
-          i=s.next;yield
-        }
-      },{cleanup:()=>held.release()})
-    } catch (err){held.release();throw err}
+    const f=this
+    return this.job(function*(){
+      for (let i=0;;){
+        const s=f.core.groundSample(st.handle,i,lon,lat)
+        if (s.found) return {slot:s.slot,heightMeters:s.heightMeters}
+        if (s.finished) return null
+        i=s.next;yield
+      }
+    },{lease:l})
   }
   samplePositions(l,slot) {return this.sample(l,slot,'positions')}
   sample(l,slot,field) {
-    const st=this.leaseState(l)
-    if (!st.slots.has(slot)) throw Error('Capture does not contain the requested surface')
-    const held=l.retain(),f=this
-    try {return this.job(function*(){return {data:yield* f.sampleSteps(st,slot,field)}},{cleanup:()=>held.release()})}
-    catch (err){held.release();throw err}
+    const st=this.surfaceState(l,slot),f=this
+    return this.job(function*(){return {data:yield* f.sampleSteps(st,slot,field)}},{lease:l})
   }
   prepareGeometry(l,slot,layout,shading=null) {
-    const st=this.leaseState(l);this.geometryQuote(layout,shading)
-    if (!st.slots.has(slot)) throw Error('Capture does not contain the requested surface')
-    const held=l.retain(),f=this
-    try {
-      return this.job(function*(){
-        const p=shading?yield* shadedSurface(f.core,st.handle,slot,layout,shading):
-          {data:yield* remapPositionSteps(layout,yield* f.sampleSteps(st,slot,'positions')),metric:null}
-        ++f.metrics.geometryPrepared;return ownedGeometryPayload(p)
-      },{cleanup:()=>held.release()})
-    } catch (err){held.release();throw err}
+    const st=this.surfaceState(l,slot),f=this
+    this.geometryQuote(layout,shading)
+    const outputs=shading&&this.maximumLodStepMs&&typeof ArrayBuffer.prototype.transfer==='function'
+      ?st.outputs||(st.outputs=geometryOutputs()):null
+    return this.job(function*(){
+      const p=shading?yield* shadedSurface(f.core,st.handle,slot,layout,shading,outputs?.waiting):
+        {data:yield* remapPositionSteps(layout,yield* f.sampleSteps(st,slot,'positions')),metric:null}
+      ++f.metrics.geometryPrepared;return ownedGeometryPayload(p,outputs?.release)
+    },{lease:l,abandon:p=>p.release?.()})
   }
   sharedQuote(patterns) {
-    const sel=sharedSelection(patterns,Number.MAX_SAFE_INTEGER),uv=(this.dimension+1)*(this.dimension+2)/2*8
-    const idx=this.lastCoreStats.sharedBytes-8*uv
-    const bytes=sel.reduce((s,p)=>s+(p===0xffffffff?idx:uv),0)
+    const bytes=this.sharedBytes(sharedSelection(patterns,Number.MAX_SAFE_INTEGER))
     return {bytes,workspaceBytes:bytes}
   }
   sharedBuffers(patterns,max) {
     const f=this,sel=sharedSelection(patterns,max)
     return this.job(function*(){
-      const uv=(f.dimension+1)*(f.dimension+2)/2*8,idx=f.core.stats().sharedBytes-8*uv
-      if (sel.reduce((s,p)=>s+(p===0xffffffff?idx:uv),0)>max) throw capacity('Shared numeric copies exceed their supplied credit')
+      if (f.sharedBytes(sel,f.core.stats())>max) throw capacity('Shared numeric copies exceed their supplied credit')
       const out=[];for (const p of sel){out.push({pattern:p,data:f.core.sharedBuffer(p)});yield}
       return out
     },{control:true})

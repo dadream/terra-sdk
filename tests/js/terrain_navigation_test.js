@@ -136,6 +136,7 @@ async function verifyReciprocalZoomReturn() {
   navigation.converge = async (view, version, work, root, residentOnly) => {
     selections.push([view.camera.range, view.threshold, residentOnly])
     if (residentOnly && missingResidentData) return 'needs-input'
+    navigation.displayVersion = version
     navigation.displayCamera = view.camera
     navigation.displayError = Math.fround(view.threshold)
     return true
@@ -225,33 +226,14 @@ function verifyCoveredFlightTransit() {
   assert.strictEqual(browse.reuseDetailCut, true)
   assert.strictEqual(browse.rememberView, true)
 
-  // Keep the latest visible surface throughout a gesture. On release a
-  // superseded local checkpoint must not block its final replacement.
-  const source = {}, spec = {source, viewVersion: 18}, cancelled = []
-  const stage = {spec, root: false}
-  const pipeline = {displayedCut: {}, surfaceStage: stage, cancelSurfacePlan(s) { cancelled.push(s) }}
-  const scene = {source, pipeline, specs: new WeakSet([spec]), manifest: {radius: 6378000},
-    targetPixelError: 1.25, adapter: {maximumDepth: 17, source: {tile_size: 256}},
-    navigation: {version: 18, setView() { ++this.version }}}
-  const advance = () => TerrainScene.prototype.selectTerrain.call(scene, camera, exact, {continuous: true})
-  scene.interactionActive = true
-  advance()
-  scene.interactionActive = false
-  stage.root = true
-  advance()
-  stage.root = false
-  spec.viewVersion = scene.navigation.version + 1
-  advance()
-  assert.strictEqual(cancelled.length, 0)
-  advance()
-  assert.deepStrictEqual(cancelled, [stage])
 }
 
 async function verifyArrivalLiveness() {
   const listen = () => () => {}
   const camera = {longitude: 116, latitude: 40, range: 12000, yaw: 0}
   const aborted = () => Object.assign(Error('Superseded operation'), {name: 'AbortError'})
-  for (const failure of ['exchange', 'publish', 'stalled', 'persistent', 'pause', 'early-release', 'late-release']) {
+  for (const failure of ['exchange', 'publish', 'stalled', 'persistent', 'pause', 'early-release', 'late-release',
+    'merged', 'superseded', 'currentError']) {
     let attempts = 0, leases = 0, captures = 0, release
     const pipeline = {onSurfaceChange: listen, core: {onCaptureRelease(fn) { release = fn; return () => {} }},
       fetchTerrainRecord() { throw Error('No input needed for the resident arrival') }}
@@ -263,6 +245,11 @@ async function verifyArrivalLiveness() {
     nav.exchange = async (work, request) => {
       if (request.camera) {
         assert(++attempts <= 2, 'Repeated a failed arrival without a bound')
+        if (attempts === 1 && ['merged', 'superseded', 'currentError'].includes(failure)) {
+          nav.setView({...camera, yaw:.15}, .001, {continuous:true})
+          if (failure === 'superseded') throw Error('old camera response failed')
+        }
+        if (attempts === 2 && failure === 'currentError') throw Error('current camera response failed')
         if (attempts === 1 && failure === 'pause') nav.pause()
         if (attempts === 1 && (failure === 'exchange' || failure === 'pause')) throw aborted()
       }
@@ -296,7 +283,16 @@ async function verifyArrivalLiveness() {
       }
       assert.strictEqual(attempts, failure === 'early-release' ? 1 : 2, failure)
       assert(!nav.waitingForCapture)
-      assert.strictEqual(nav.metrics.restarts, failure.endsWith('-release') || failure === 'pause' ? 0 : 1)
+      assert.strictEqual(nav.metrics.restarts, ['exchange', 'publish', 'stalled', 'persistent'].includes(failure) ? 1 : 0)
+      if (failure === 'currentError') {
+        assert.equal(nav.phase, 'failed')
+        assert.match(nav.error.message, /current camera response failed/)
+        continue
+      }
+      if (failure === 'merged' || failure === 'superseded') {
+        assert(nav.findResidentView({...camera, yaw:.15}, .001))
+        assert(!nav.findResidentView(camera, .001))
+      }
       if (failure === 'persistent') {
         assert.strictEqual(nav.phase, 'failed')
         assert(nav.error.retryable)
@@ -338,18 +334,25 @@ async function verifyCapacityLiveness() {
   } finally { await nav.destroy() }
 }
 
-async function verifyOutOfOrderStreamingAndCheckpoints() {
+async function verifyOutOfOrderStreamingAndCheckpoints(hold = '', waitForOldRequests = false) {
   const onChange = () => () => {}
-  const deferreds = new Map(), submitted = [], captures = []
+  const deferreds = new Map(), submitted = [], captures = [], cameras = []
   let revision = 1, fetched = 0, released = 0, cancelledFetches = 0
   const missing404 = new Map()
   const makeDef = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b }); return {promise, resolve, reject} }
+  let wake, waiting = waitForOldRequests, clock = 0
   const pipeline = {
+    tasks:{nowMs:() => clock},
     terrainConcurrentRequests: 4, maximumConcurrentRequests: 4,
+    onInputCapacity(callback) {
+      assert(waiting && !wake)
+      wake = callback
+      return () => { wake = null }
+    },
     core: {onCaptureRelease: onChange},
     onSurfaceChange: onChange,
     fetchTerrainRecord(row) {
-      if (deferreds.size >= 4) return null
+      if (waiting || deferreds.size >= 4) return null
       assert(!deferreds.has(row.key), 'Duplicate in-flight terrain record')
       if (missing404.has(row.key)) {
         return {immediate: true, cancel() {}, promise: Promise.resolve({row, status: 404, missing: true,
@@ -362,7 +365,9 @@ async function verifyOutOfOrderStreamingAndCheckpoints() {
     },
     exchangeCore(request, rows = []) {
       const promise = (async () => {
+        if (request.camera) cameras.push(request.camera)
         if (request.capture) {
+          if (hold === 'changedView') await display.promise
           const cap = {revision, draws: [{slot: 0, level: 1, id: [0, 0, 0], fragment: 0}],
             retain() { return cap }, release() { ++released }}
           return {state: {valid: true, snapshotReady: true, revision, feasibleThreshold: request.threshold,
@@ -374,7 +379,8 @@ async function verifyOutOfOrderStreamingAndCheckpoints() {
           const pending = deferreds.size > 0
           return {
             state: {valid: true, snapshotReady: true, revision, feasibleThreshold: request.threshold,
-              workPending: false, capacityPending: false, topologyChanges: 18, pendingHeights: 0, pendingInputs: pending ? 1 : 0},
+              workPending: false, capacityPending: false, topologyChanges: hold === 'changedView' ? 1 : 18,
+              pendingHeights: 0, pendingInputs: pending ? 1 : 0},
             statuses: new Array(rows.length).fill(0), requests: [], requestsFinished: true,
             requestBatch: {converged: !pending}, stats: {captures: 0}
           }
@@ -392,14 +398,36 @@ async function verifyOutOfOrderStreamingAndCheckpoints() {
       return {promise, cancel() {}, advance() {}}
     }
   }
+  const display = makeDef()
+  let cancelledDisplays = 0
   const nav = new TerrainNavigation({pipeline, source: {id: 1}, recordUrl: r => '/' + r.key,
-    publish: async (cap, isRoot) => { captures.push({isRoot, rev: cap.revision}) }})
+    publish: async (cap, isRoot, work, version) => {
+      captures.push({isRoot, rev: cap.revision, version})
+      if (hold === 'earlyFailure') throw Error('early checkpoint failure')
+      if (hold === 'expensive') { clock += 300; return }
+      if (hold && captures.length === 1) await work.wait({promise:display.promise, cancel() {
+        ++cancelledDisplays
+        if (hold === 'cancelledView') display.reject(Object.assign(Error('view changed'), {name:'AbortError'}))
+        else display.resolve()
+      }})
+    }})
   nav.root = {release() {}}
   try {
-    nav.setView({longitude: 0, latitude: 0, range: 10000, yaw: 0, tilt: 0, model: 0, verticalFov: .6, width: 800, height: 600}, .001)
+    nav.setView({longitude: 0, latitude: 0, range: 10000, yaw: 0, tilt: 0, model: 0, verticalFov: .6, width: 800, height: 600}, .001, {},
+      {reuseDetailCut:Boolean(hold)})
+    if (waitForOldRequests) {
+      await new Promise(r => setImmediate(r))
+      assert.equal(typeof wake, 'function')
+      assert.equal(nav.phase, 'refining')
+      assert.equal(nav.metrics.exchanges, 1, 'A full physical window must not spin the core')
+      assert.equal(nav.metrics.restarts, 0)
+      waiting = false
+      wake()
+    }
     // Wait until all 4 fetches are launched in parallel.
     for (let i = 0; i < 40 && deferreds.size < 4; ++i) await new Promise(r => setImmediate(r))
     assert.strictEqual(deferreds.size, 4, 'TerrainFetchPool did not fill all 4 slots')
+    assert(!wake, 'Release the temporary capacity listener as soon as a transfer can start')
     // Settle keys 2 and 3 OUT OF ORDER while slow keys 0 and 1 remain in flight!
     const k2 = '2/3/2/0/0', k3 = '2/3/3/0/0', k0 = '2/3/0/0/0', k1 = '2/3/1/0/0'
     const d2 = deferreds.get(k2), d3 = deferreds.get(k3)
@@ -409,11 +437,74 @@ async function verifyOutOfOrderStreamingAndCheckpoints() {
     await Promise.resolve()
     assert.equal(deferreds.size, 4, 'New requests must start before the next core exchange')
     assert(deferreds.has('2/3/4/0/0') && deferreds.has('2/3/5/0/0'))
+    if (hold === 'changedView') {
+      for (let i = 0; i < 40 && !submitted.length; ++i) await new Promise(r => setImmediate(r))
+      assert.deepEqual(captures, [])
+      assert.equal(cameras.length, 1)
+      nav.setView({...cameras[0], yaw:.25}, .001, {continuous:true}, {reuseDetailCut:true})
+      display.resolve()
+      for (let i = 0; i < 40 && cameras.length < 2; ++i) await new Promise(r => setImmediate(r))
+      assert.equal(cameras[1]?.yaw, .25, 'A camera change during capture must wake selection before old GETs finish')
+      assert.equal(cancelledFetches, 0)
+      return
+    }
     for (let i = 0; i < 40 && captures.length < 1; ++i) await new Promise(r => setImmediate(r))
     assert(submitted.length >= 1, 'Out-of-order arrivals did not submit while slow keys 0/1 were still in flight')
     assert.deepStrictEqual(submitted[0], [[k2, 0, false], [k3, 1, true]])
     assert(captures.length >= 1, 'Streaming checkpoint did not publish before network completion')
-    assert(nav.metrics.checkpointsPublished >= 1)
+    if (hold === 'expensive') {
+      const submit = async (i, at) => {
+        clock = at
+        const key = '2/3/' + i + '/0/0', d = deferreds.get(key)
+        deferreds.delete(key)
+        d.resolve({row:d.row, status:200, data:new Uint8Array(4), release() {}})
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      assert.equal(clock, 300)
+      await submit(4, 600)
+      assert.equal(submitted.length, 2)
+      assert.equal(captures.length, 1, 'Do not immediately stage another costly intermediate cut')
+      await submit(5, 800)
+      assert.equal(captures.length, 2, 'Expose continued progress while slow inputs remain')
+      await submit(0, 1100)
+      await submit(1, 1101)
+      assert.equal(await nav.whenIdle(), 'settled')
+      assert.equal(captures.length, 3, 'Final availability bypasses the intermediate cooldown')
+      assert.equal(captures[2].rev, revision)
+      return
+    }
+    if (!hold) assert(nav.metrics.checkpointsPublished >= 1)
+    if (hold === 'earlyFailure') {
+      for (let i = 0; i < 40 && !nav.error; ++i) await new Promise(r => setImmediate(r))
+      assert.equal(nav.phase, 'failed', 'An early checkpoint rejection must not sleep on an unrelated GET')
+      assert.match(nav.error.message, /early checkpoint failure/)
+      assert.equal(released, 1)
+      assert.equal(cancelledFetches, 4)
+      return
+    }
+    if (hold === 'cancelledView' || hold === 'afterDraw' || hold === 'endGesture') {
+      // A displayed intermediate surface can still have a presentation
+      // wait after the GPU stage has gone away (the Beijing wheel case).
+      pipeline.interactionActive = hold === 'endGesture'
+      nav.setView({...cameras[0], yaw:.25}, .001, {continuous:true}, {reuseDetailCut:true})
+      if (hold === 'endGesture') {
+        assert.equal(cancelledDisplays, 0, 'Keep intermediate presentation available during movement')
+        const scene = Object.assign(Object.create(TerrainScene.prototype), {
+          _ia:true, navigation:nav, previewZoom() {}, _wakeNav() {}})
+        scene.interactionActive = false
+        pipeline.interactionActive = false
+      }
+      assert.equal(cancelledDisplays, 1, 'Release every old wait without an externally triggered timeout')
+      // The mock clock never advances. Neither an artificial cooldown nor a
+      // pending terrain GET may block the stopped pose's first checkpoint.
+      for (let i = 0; i < 40 && captures.length < 2; ++i) await new Promise(r => setImmediate(r))
+      assert.equal(captures.length, 2)
+      assert.equal(captures[1].version, nav.version)
+      assert.equal(cancelledFetches, 0)
+      assert.equal(nav.displayVersion, nav.version)
+      assert.equal(nav.metrics.checkpointsPublished, 1, 'A cancelled receipt cannot replace the displayed cut')
+      return
+    }
     // Finish the refills plus the remaining slow keys 0 & 1 and converge.
     for (const k of ['2/3/4/0/0', '2/3/5/0/0']) {
       const d = deferreds.get(k)
@@ -424,10 +515,39 @@ async function verifyOutOfOrderStreamingAndCheckpoints() {
     deferreds.delete(k0); deferreds.delete(k1)
     d0.resolve({row: d0.row, status: 200, data: new Uint8Array(4), missing: false, descendantTermination: false, release() {}})
     d1.resolve({row: d1.row, status: 200, data: new Uint8Array(4), missing: false, descendantTermination: false, release() {}})
+    if (hold) {
+      for (let i = 0; i < 40 && submitted.length < 2; ++i) await new Promise(r => setImmediate(r))
+      assert.equal(submitted.flat().length, 6, 'Covered view must accept heights while its GPU checkpoint is pending')
+      assert.equal(captures.length, 1, 'A second capture must wait for the first presentation')
+      assert.equal(nav.metrics.checkpointsPublished, 0)
+      if (hold === 'failure') {
+        display.reject(Error('checkpoint rejected'))
+        assert.equal(await nav.whenIdle(), 'failed')
+        assert.match(nav.error.message, /checkpoint rejected/)
+        assert.equal(released, 1)
+        return
+      }
+      if (hold === 'cancel') {
+        nav.pause()
+        await nav.whenIdle()
+        assert.equal(nav.metrics.captures, 0)
+        assert.equal(released, 1)
+        return
+      }
+      display.resolve()
+    }
     assert.strictEqual(await nav.whenIdle(), 'settled')
+    if (hold) assert.deepEqual(captures.map(x => x.rev), [2,3])
     assert.strictEqual(fetched, 6)
-  } finally { await nav.destroy() }
+  } finally { display.resolve(); await nav.destroy() }
 }
 
 const deadline=setTimeout(()=>{throw Error('Navigation did not drain')},170000)
-verifyArrivalLiveness().then(verifyCapacityLiveness).then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit).then(verifyOutOfOrderStreamingAndCheckpoints).then(() => main(false)).then(() => main(true)).then(() => console.log('terrain_navigation verified')).catch(error => { console.error(error); process.exitCode = 1 }).finally(()=>clearTimeout(deadline))
+verifyArrivalLiveness().then(verifyCapacityLiveness).then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit)
+  .then(async () => {
+    await verifyOutOfOrderStreamingAndCheckpoints('', true)
+    for (const hold of ['', 'success', 'failure', 'earlyFailure', 'expensive', 'changedView', 'cancelledView', 'afterDraw', 'endGesture', 'cancel'])
+      await verifyOutOfOrderStreamingAndCheckpoints(hold)
+    await main(false)
+    await main(true)
+  }).then(() => console.log('terrain_navigation verified')).catch(error => { console.error(error); process.exitCode = 1 }).finally(()=>clearTimeout(deadline))

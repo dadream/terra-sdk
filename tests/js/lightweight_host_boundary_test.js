@@ -65,3 +65,86 @@ for (const retired of ['adapters/webgl/world_display_plan.js', 'sdk/js/resources
   'adapters/webgl/terra_webgl_renderer.js', 'adapters/wasm/terra_globe_runtime.js']) {
   assert(!shipped.has(retired), 'Retired module in desktop Web package: ' + retired)
 }
+
+// Run the actual private export transform before minification, without staging a release.
+function pageReaders(entries) {
+  const graph = [...moduleGraph(process.cwd(), entries)]
+  const sources = webSources(graph, entries), readers = {}
+  for (const file of ['request_pages', 'draw_pages']) {
+    const index = graph.findIndex(([id]) => id === 'adapters/wasm/lightweight/' + file + '.js')
+    const mod = {}
+    Function('module', sources[index])(mod)
+    Object.assign(readers, mod.exports)
+  }
+  return readers
+}
+const packed = pageReaders(worker), viewer = pageReaders(browser), mixed = pageReaders({...browser, ...worker})
+for (const name of ['REQUEST_BYTES', 'REQUEST_PAGE_ROWS', 'MAXIMUM_REQUEST_PAGES', 'DRAW_BYTES', 'DRAW_PAGE_ROWS'])
+  assert(Number.isInteger(packed[name]) && packed[name] === viewer[name], name)
+for (const name of ['readRequestRow', 'unpackRequestPages', 'readDrawRow']) {
+  assert.strictEqual(packed[name], undefined, name)
+  assert.strictEqual(typeof viewer[name], 'function', name)
+  assert.strictEqual(typeof mixed[name], 'function', name)
+}
+
+// A numeric exchange must pass packed=true to both ABI reads and return
+// transferable pages. The mixed graph, like Direct, must retain all readers.
+async function exchangePages() {
+  const {TerrainCoreWorkerEndpoint} = require('../../adapters/wasm/lightweight/core_worker_endpoint')
+  const {TerrainCoreFacade} = require('../../adapters/wasm/lightweight/core_facade')
+  const {PackedBatchCore} = require('../../adapters/wasm/lightweight/packed_abi')
+  const {TerrainBatchCore} = require('../../adapters/wasm/lightweight/terra_abi')
+  const requests = new Uint8Array(packed.REQUEST_BYTES), draws = new Uint8Array(packed.DRAW_BYTES)
+  requests[0] = 2; draws[0] = 3; draws[24] = 1
+  // Exercise the real page readers with one shared scratch area. Each
+  // numeric call replaces its predecessor's bytes before the reply leaves.
+  function pageCore(Core) {
+    return Object.assign(Object.create(Core.prototype), {
+      scratch: 0, memory: {buffer: new ArrayBuffer(64 + draws.length)},
+      ok(name) {
+        this.heapBytes.fill(0)
+        this.view.setUint32(0, 1, true)
+        this.view.setUint32(8, 3, true)
+        this.heapBytes.set(name === 'terra_read_draws' ? draws : requests, 64)
+      }
+    })
+  }
+  const wire = pageCore(PackedBatchCore), direct = pageCore(TerrainBatchCore)
+  const rows = direct.readRequests(1, true).requests
+  const objects = direct.readDraws(1).draws
+  assert.deepStrictEqual(direct.readRequests(1, true, 1, 1, true).requests, requests)
+  assert.deepStrictEqual(direct.readDraws(1, 0, 1, true).draws, draws)
+  const core = {
+    dimension: 64, stats() {}, cameraSnapshot() {}, releaseCut() {}, destroy() {},
+    step: () => ({valid: true, snapshotReady: true, patchCount: 1, revision: 1}),
+    beginCut: () => ({handle: 1, complete: true}),
+    readRequests(rev, begin, n, max, raw) { assert.strictEqual(raw, true); return wire.readRequests(rev, begin, n, max, raw) },
+    readDraws(handle, first, n, raw) { assert.strictEqual(raw, true); return wire.readDraws(handle, first, n, raw) }
+  }
+  const tasks = {destroy() {}, runBackground(steps) {
+    let result
+    do { result = steps.next() } while (!result.done)
+    return {promise: Promise.resolve(result.value)}
+  }}
+  let reply
+  const endpoint = new TerrainCoreWorkerEndpoint({tasks, facade: new TerrainCoreFacade({tasks, core}),
+    port: {subscribe() {}, postMessage(m, tx) { if (m.type === 'results') reply = {result: m.results[0], tx} }}})
+  try {
+    endpoint.receive({type: 'batch', operations: [{id: 1, method: 'exchange', request: {threshold: 1, capture: true}}]})
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ifError(reply.result.error)
+    const {value} = reply.result
+    wire.heapBytes.fill(0)
+    assert.deepStrictEqual(reply.tx, [requests.buffer, draws.buffer])
+    assert.strictEqual(reply.tx[0], value.requests[0].buffer)
+    assert.strictEqual(reply.tx[1], value.capture.pages[0].buffer)
+    assert.strictEqual([...viewer.unpackRequestPages(value.requests)][0].kind, 2)
+    assert.deepStrictEqual([...direct.unpackRequestPages(value.requests)], rows)
+    assert.deepStrictEqual([...mixed.unpackRequestPages(value.requests)], [...viewer.unpackRequestPages(value.requests)])
+    const view = new DataView(value.capture.pages[0].buffer)
+    assert(packed.validDraw(view, 0))
+    assert.deepStrictEqual(objects[0], viewer.readDrawRow(view, 0))
+    assert.strictEqual(packed.drawSlot(view, 0), mixed.readDrawRow(view, 0).slot)
+  } finally { await endpoint.stop() }
+}
+exchangePages().catch(error => { console.error(error); process.exitCode = 1 })

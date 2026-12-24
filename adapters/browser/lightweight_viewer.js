@@ -5,19 +5,17 @@ const {validateAfterDraw} = require('./fenced_validation')
 const {LightweightViewerRuntime} = require('../../sdk/js/runtime/lightweight_viewer')
 const {viewerRequestTransport, viewerManifest} = require('../../sdk/js/transport/viewer_request')
 const {TerrainCoreFacade} = require('../wasm/lightweight/core_facade')
-const {TerrainDirectGeometryFacade} = require('../wasm/lightweight/direct_geometry_facade')
 const {TerrainCoreWorkerFacade} = require('../wasm/lightweight/core_worker_facade')
 const {instantiate} = require('../wasm/lightweight/terra_abi')
 const {viewerRenderHAL} = require('../webgl/viewer_render_hal')
 const {createBrowserTaskRunner} = require('./task_runner')
 const {createBrowserTransport} = require('./transport')
-const {enableImageryStream} = require('./imagery_stream')
 const {createBrowserImageDecoder, browserDecodeConcurrency} = require('./image_decode')
 const {browserRequest} = require('./browser_request')
 const {bindInteraction} = require('./interaction')
 const {measureImagery} = require('../webgl/visible_imagery_demand')
 
-const idleUploadGroup = Object.freeze({maximumEntries:2048, delayMs:250, interactive:false})
+const idleUploadGroup = Object.freeze({maximumEntries:2048, delayMs:250, textureDelayMs:80, interactive:false})
 const interactiveUploadGroup = Object.freeze({maximumEntries:32, delayMs:16, interactive:true})
 
 async function createRuntime(options) {
@@ -32,7 +30,8 @@ async function createRuntime(options) {
   const effectiveProfile = options.profile || profile
   const desktop = effectiveProfile === 'desktop'
   const imageTransport = createBrowserTransport(imagePlatform, {cacheMode})
-  if (desktop) enableImageryStream(imageTransport, imagePlatform, view.location?.origin, options)
+  // A desktop host can decorate its own transport after all option overrides.
+  if (desktop) options.configureImageTransport?.(imageTransport, imagePlatform, view.location?.origin, options)
   const maximumConcurrentDecodes = browserDecodeConcurrency(effectiveProfile)
   const worker = options.workerUrl && (options.workerFactory || view.Worker)
   let rawManifest = options.manifest || options.dataset || null
@@ -86,9 +85,12 @@ async function createRuntime(options) {
       }
       const r = await http.fetch(wasmUrl, {maxBytes: 180 * 1024}).promise
       if (r.status !== 200) throw Error('Terrain Wasm returned HTTP ' + r.status)
+      // A 64-cell desktop globe typically grows to 31 MiB during the first
+      // cut. Reserve the first working set before starting the geometry jobs.
+      if (desktop && coreConfig.radius > 0 && coreConfig.dimension === 64 && coreConfig.maximumMemoryBytes >= 32 * 1048576)
+        coreConfig.initialMemoryBytes = 32 * 1048576
       const raw = await instantiate(r.data, coreConfig, {webAssembly: view.WebAssembly})
-      const Facade = desktop && coreConfig.radius > 0 ? TerrainDirectGeometryFacade : TerrainCoreFacade
-      try { return new Facade({tasks, core: raw, maximumLodStepMs: Math.min(1, tasks.maximumSliceMs / 2)}) } catch (error) { raw.destroy(); throw error }
+      try { return new TerrainCoreFacade({tasks, core: raw, maximumLodStepMs: Math.min(1, tasks.maximumSliceMs / 2)}) } catch (error) { raw.destroy(); throw error }
     }
   })
 }

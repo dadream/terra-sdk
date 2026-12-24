@@ -3,6 +3,8 @@
 const assert = require('assert')
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 const {FramePipeline} = require('../../sdk/js/runtime/frame_pipeline')
+const {TerrainFetchPool, TerrainWork} = require('../../sdk/js/terrain/terrain_navigation')
+const {RequestQueue} = require('../../sdk/js/runtime/request_queue')
 const {createBrowserImageDecoder} = require('../../adapters/browser/image_decode')
 const {WebGLRenderHAL} = require('../../adapters/webgl/render_hal')
 
@@ -19,7 +21,7 @@ function observe(promise) {
 async function flush() { for (let i = 0; i < 32; ++i) await Promise.resolve() }
 function setup({maximumGpuBytes = 220, maximumSurfaceGpuBytes = maximumGpuBytes, maximumGeometryBytes = maximumSurfaceGpuBytes, maximumInputBytes = 160, maximumCompletions = 8,
   maximumSurfaceEntries = 8192, maximumTextureBytes = maximumSurfaceGpuBytes, maximumUploadBatch = 2, retainGeometry = false, retainTextures = false, fallback = false, imageDecoder = null,
-  maximumSurfacePreparations, transport = {fetch() { throw Error('Unexpected request') }}} = {}) {
+  maximumSurfacePreparations, core = null, transport = {fetch() { throw Error('Unexpected request') }}} = {}) {
   const timers = new Map(), frames = new Map(); let serial = 0, now = 0
   const clock = {nowMs: () => now, setTimer(fn) { const id = ++serial; timers.set(id, fn); return id }, clearTimer(id) { timers.delete(id) },
     scheduleFrame(fn) { const id = ++serial; frames.set(id, fn); return id }, cancelFrame(id) { frames.delete(id) }}
@@ -77,7 +79,7 @@ function setup({maximumGpuBytes = 220, maximumSurfaceGpuBytes = maximumGpuBytes,
     destroy() { assert.strictEqual(jobs.length, 0); assert.strictEqual(handles.size, 0); stopped = true }
   }
   const tasks = new TaskRunner(clock, {maximumSteps: 3})
-  const p = new FramePipeline({tasks, transport, imageDecoder, renderHAL: hal,
+  const p = new FramePipeline({tasks, transport, core, imageDecoder, renderHAL: hal,
     maximumGpuBytes, maximumSurfaceGpuBytes, maximumGeometryBytes, maximumTextureBytes, maximumInputBytes, maximumSurfaceEntries,
     retainGeometry, retainTextures, maximumUploadBatch, maximumSurfacePreparations, validateCut: cut => {
       const ordered = cut.draws.slice().sort((a, b) => a.interval[0] - b.interval[0])
@@ -128,6 +130,69 @@ function setup({maximumGpuBytes = 220, maximumSurfaceGpuBytes = maximumGpuBytes,
   }
   return {p, tasks, hal, jobs, frames, handles, released, submitted, cut, drain, gpu, ready, draw, clean,
     advanceClock(ms) { now += ms }}
+}
+
+// Taian 131368.6 m. An intermediate geometry cut has been prepared but the
+// GL is still blocked. Selection must not exhaust its restart allowance
+// while every HTTP slot is free and the input arena belongs to uploads.
+async function checkpointBackpressure(reserve) {
+  let closed = false
+  const core = {dimension:2, exchange:assert.fail, exchangeQuote:assert.fail,
+    recordWorkspaceBytes:() => 0, memoryBudget:() => ({maximumBytes:0,released:closed}),
+    stats:() => ({closed}), destroy() { closed = true }}
+  const data = new Uint8Array(8)
+  const transport = {fetch() { return {promise:Promise.resolve({status:200,headers:{},data})} }}
+  const t = setup({maximumInputBytes:268, core, transport})
+  const p = t.p, c = t.cut('checkpoint', 3)
+  const row = {source:c.spec.source, key:'root', url:'/root', kind:1,level:0,id:[0,0,0],maxBytes:32}
+  p.terrainActive = true
+  if (reserve) (await p.fetchTerrainRecord(row).promise).release()
+  const canUpload = t.hal.canUpload
+  t.hal.canUpload = () => false
+  c.start(true)
+  await t.drain()
+  assert.equal(p.surfacePreparing + p.surfacePendingUploads + p.terrainPhysicalInFlight, 0)
+  assert(p.surfaceUploads.length > 0)
+  assert.equal(p.inputCapacity() - p.inputBytes() >= 64, reserve)
+  const work = new TerrainWork(), pool = new TerrainFetchPool(p, row.source, r => r.url, work)
+  const q = new RequestQueue()
+  q.add({...row, key:'next', priority:1, serial:1, queueIndex:-1})
+  pool.pump(q)
+  const waiting = observe(pool.waitOne())
+  await t.drain()
+  assert.equal(waiting.settled,reserve)
+  if (!reserve) assert.equal(p.inputWaiters.size,1)
+  t.hal.canUpload = canUpload
+  p.wake()
+  await t.ready()
+  await t.gpu()
+  assert(waiting.settled && !waiting.error)
+  assert.equal(pool.arrived.length,1)
+  assert(!p.inputWaiters?.size)
+  pool.cancel()
+  t.draw()
+  await t.clean()
+}
+
+async function relativeOriginsAndSnapshots() {
+  const t = setup(), cut = t.cut('snapshot', 2, {dynamicBindings: true})
+  const origin = Object.freeze([6378000.125, -3240000.375, 5.5])
+  const [a, b] = cut.spec.draws
+  a.origin = origin
+  b.origin = origin.slice()
+  cut.start(true); await t.ready()
+  b.origin[0] = b.bindings[0].rect[0] = 42
+  const eyeOrigin = [6378000, -3240000, 5]
+  t.p.renderFrame({eyeOrigin})
+  const [first, second] = t.p.displayedCut.resolved
+  assert.strictEqual(first.anchorOrigin, origin)
+  assert.deepStrictEqual(second.anchorOrigin, origin)
+  assert.strictEqual(second.bindings[0].rect[0], 1)
+  assert(!Object.isFrozen(second.bindings), 'Dynamic bindings must remain replaceable')
+  for (const d of [first, second]) assert.deepStrictEqual(Array.from(d.origin), [.125, -.375, .5])
+  t.draw()
+  for (const d of [first, second]) assert.deepStrictEqual(Array.from(d.origin), origin)
+  await t.clean()
 }
 
 async function closedHandoffAndFeedback(reserve = 0, feedback = 0) {
@@ -590,6 +655,46 @@ async function decoupledPoolWarmingAndCancellation() {
   await t.clean()
 }
 
+async function geometryFenceOwnership() {
+  for (const mode of ['transfer', 'completion', 'wrong-epoch', 'cancel', 'lost', 'destroy', 'rejected']) {
+    const t = setup({maximumGpuBytes: 1024, maximumInputBytes: 1024})
+    const cut = t.cut('fences', 2), transfer = deferred(), next = deferred(), releases = []
+    const [first, second] = cut.spec.resources.slice(-2)
+    first.prepare = function*() {
+      return {data: new Uint8Array(first.bytes), metric: new Float64Array(1), release(fenced) { releases.push(fenced === true) }}
+    }
+    // Keep the cut preparing while the first upload completes.
+    second.prepare = () => ({promise: next.promise, cancel() { next.reject(Object.assign(Error(), {name: 'AbortError'})) }})
+    const upload = t.hal.uploadBatch
+    let posted = false
+    t.hal.uploadBatch = items => {
+      if (!items.some(item => item.key === first.key)) return upload(items)
+      posted = true
+      t.hal.failUpload = mode === 'rejected'
+      const batch = upload(items)
+      if (mode !== 'completion') batch.transferred = transfer.promise
+      return batch
+    }
+    const owner = cut.start(true)
+    await t.drain()
+    assert(posted)
+    assert.deepStrictEqual(releases, [], 'Upload submission cannot release its input')
+    if (mode === 'cancel') owner.cancel()
+    if (mode === 'lost') t.hal.lose()
+    const closing = mode === 'destroy' ? t.p.destroy() : null
+    if (mode === 'completion') {
+      for (let i = 0; i < 8 && !releases.length; ++i) await t.gpu()
+    }
+    else transfer.resolve({reason: 'fence', epoch: mode === 'wrong-epoch' ? 99 : 1})
+    await t.drain()
+    assert.deepStrictEqual(releases, [mode === 'transfer' || mode === 'completion'], mode)
+    next.resolve({data: new Uint8Array(second.bytes)})
+    await t.clean()
+    if (closing) await closing
+    assert.strictEqual(releases.length, 1, 'Transfer and completion both released an output')
+  }
+}
+
 async function physicalGeometryPreparation() {
   for (const destroy of [false, true]) {
     const t = setup({maximumGpuBytes: 1024, maximumInputBytes: 1024}), native = deferred()
@@ -645,6 +750,21 @@ async function horizonBaseRingAndFlightFallback() {
     await t.drain()
     assert.strictEqual(staged.result.value, 'horizon-cut')
     assert.deepStrictEqual(submittedDraws.at(-1).map(d => d.positionsKey), ['horizon-cut/0', 'horizon-cut/1'])
+    const {frustumVisibility} = require('../../sdk/js/terrain/imagery_error')
+    const ring = t.p.displayedCut.resolved[1], resources = t.p.gpuBytes
+    const submit = shift => {
+      const matrix = [1,0,0,shift, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+      assert(t.p.renderFrame({viewVersion: 1, visible:d => d.positionsKey === 'horizon-cut/0',
+        intersectsBounds:frustumVisibility(matrix)}))
+      assert.equal(t.p.gpuBytes, resources)
+      return submittedDraws.at(-1).includes(ring)
+    }
+    assert(submit(0), 'Unknown horizon bounds must stay visible')
+    ring.bounds = [100,0,-1, 110,1,1]
+    assert(!submit(0), 'Mesh entirely outside the current frustum')
+    assert(submit(-84), 'Keep the conservative floating-point margin on each plane')
+    assert(submit(-105), 'A new camera immediately exposes the same resident draw')
+    assert.strictEqual(t.p.displayedCut.resolved[1], ring)
     // Non-reusable flight frame falls back cleanly to full-globe rootCut with zero rootBridges.
     assert(t.p.renderFrame({viewVersion: 2, projection: new Float32Array(16), reusesProjection: () => false}))
     assert.strictEqual(t.p.displayedCut, t.p.rootCut)
@@ -889,6 +1009,10 @@ async function decoupledPoolTextureAndResolveBindings() {
 }
 
 async function main() {
+  await checkpointBackpressure(false)
+  await checkpointBackpressure(true)
+  await relativeOriginsAndSnapshots()
+  await geometryFenceOwnership()
   await closedHandoffAndFeedback(); await closedHandoffAndFeedback(100); await closedHandoffAndFeedback(100, 100)
   await localHandoffRetainsCoverage()
   await terrainWhileImageryPending()
