@@ -6,7 +6,7 @@ const{ImageryGrid,tileKey:_tk}=require('../imagery/terra_imagery_adapter')
 const {ImageryStreamQueue}=require('../imagery/imagery_stream_queue')
 const{ImageryResidencyPool}=require('../imagery/imagery_residency_pool')
 const{TileBindingResolver,residentBinding}=require('../imagery/tile_binding_resolver')
-const{computeSettledTarget:_cst,indexSettledTarget,planProgressiveWaves:_ppw,planRegionalWarming,planForegroundWarming,planSourceCoverage,outwardPreview,planPreview,gestureRequests,checkpointRequests,retainsZoom,auditCoherence:_ac}=require('../imagery/imagery_planner')
+const{computeSettledTarget:_cst,indexSettledTarget,planProgressiveWaves:_ppw,planRegionalWarming,planForegroundWarming,planSourceCoverage,previewLevel,planPreview,gestureRequests,checkpointRequests,retainsZoom,auditCoherence:_ac}=require('../imagery/imagery_planner')
 const{cameraSnapshot:_cs}=require('../camera/terra_camera_snapshot')
 const{depthEncoding:_de,projectionMatrix:_pm}=require('../camera/depth_encoding')
 const{sharedTables,explicitUV,layoutKey,planLayout,buildLayout}=require('./layout_assets')
@@ -225,7 +225,7 @@ class TerrainScene{
     const fs=++t._pf;pl.advanceFrame(fs)
     // Reuse the scale preference for the lifetime of this projection.
     let target=p.spec.previewTarget
-    if(reproject)target=view.range>c.range?pr.previewTarget||(pr.previewTarget=outwardPreview(pl,view)):undefined
+    if(reproject)target=previewLevel(pl,view)
     const o={nowMs:f.time,frameSerial:fs,maxLevel:t.tileResolver.adapter.source.maximum_level,targetByCell:s?s.lookup:target,
       settledTargets:s?.doms,settledAncestors:s?.anc,settledCoherent:!!s,allowDowngrade:!!s,enableFade:!s&&w.synced,force:!!s&&!w.synced,...t._subO(pr,w)}
     const r=t.tileResolver.resolveCut(w,o);w.sr=s;w.proj=pr
@@ -363,8 +363,6 @@ class TerrainScene{
   }
   setView(c,thr,bud={},proj){
     const t=this,p=t.selectionProjection?.camera,pl=t.pipeline,ok=df&&t.preferVisible&&t.manifest.radius&&!t.flightActive
-    t._out=!!(ok&&!c.model&&p&&!p.model&&(c.range>p.range*1.000001||
-      t._out&&c.range>=p.range*.999999&&_ab(c.tilt-p.tilt)<1e-8&&_ab(c.yaw-p.yaw)<1e-8&&_ab(c.longitude-p.longitude)<1e-8&&_ab(c.latitude-p.latitude)<1e-8))
     t.preview(c,proj,!bud?.continuous);t.selectionProjection=t.imageryProjection
     if(ok&&bud?.continuous&&p?.range===c.range&&c.tilt<p.tilt&&p.tilt>=-1.3)t.previewZoom(true,p)
     if(ok&&bud?.continuous&&p?.range>c.range&&c.tilt===p.tilt&&c.yaw===p.yaw&&_ab(c.tilt)<.05)t.previewZoom(false,p)
@@ -479,7 +477,7 @@ class TerrainScene{
       }
     }
     if(pc)pc._pi=pi
-    const previewTarget=!rt&&t._out?outwardPreview(pool,proj.camera):undefined
+    const previewTarget=df&&!rt&&gl&&t.preferVisible&&!t.flightActive?previewLevel(pool,proj.camera):undefined
     // Geometry work can span several imagery changes. Choose each binding
     // once, against the live pool at resolution, before the first frame.
     const bind=(d,q)=>{
@@ -669,7 +667,7 @@ class TerrainScene{
           if(!demands.length){plan.spec.imageryCoherence={coherent:false,measured:Boolean(fb)};t.scheduleFrame();return}
           settled=_cst(demands,{maximumLevel:src.maximum_level,targetPixelError:t.targetPixelError,
             maximumTiles:t.maximumTiles,maximumTextureBytes:tBud,tileBytes:tB,rootTiles:rts,unavailable:unav,measured:Boolean(fb)})
-          if(fb&&plan.spec.previewTarget)plan.spec.previewTarget=outwardPreview(pool,pr.camera,settled.coherence.uniformLevel)
+          if(fb&&plan.spec.previewTarget)plan.spec.previewTarget=previewLevel(pool,pr.camera,settled.coherence.uniformLevel)
         }
         if(attempts>=16)throw Error('Imagery target did not converge')
         const wv=_ppw(settled,pool,{unavailable:unav,rootTiles:rts,gapThresholdLevels:!t.preferVisible?99:3})
@@ -786,7 +784,7 @@ class TerrainScene{
         if(canMeasure()||busy&&!fb){settled=null;continue}
         if(settled.targetTiles.some(tl=>!pool.hasResident(tl.level,tl.row,tl.column,false))){++attempts;continue}
         const terrainPending=refining()
-        // The outward preview is only a bridge until this cut's coherent
+        // The scale hint is only a bridge until this cut's coherent
         // imagery is resident. A slow terrain checkpoint must not freeze it.
         if(terrainPending&&plan.spec.previewTarget===undefined){
           t.scheduleFrame();await t._waitNav(w)

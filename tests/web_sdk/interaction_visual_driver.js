@@ -33,6 +33,18 @@ module.exports=async({evaluate,call,deadline})=>{
  const point=(x=.62,y=.69)=>evaluate(`(()=>{const b=document.querySelector('canvas').getBoundingClientRect();return{x:b.x+b.width*${x},y:b.y+b.height*${y}}})()`)
  const label=name=>evaluate(`(()=>{window.__visualAudit.label=${JSON.stringify(name)};return performance.now()})()`)
  async function wheel(delta,count){const p=await point();for(let i=0;i<count;i++){await call('Input.dispatchMouseEvent',{type:'mouseWheel',...p,deltaX:0,deltaY:delta});await sleep(30)}}
+ async function pan(){
+  const p=await point()
+  await call('Input.dispatchMouseEvent',{type:'mousePressed',...p,button:'left',buttons:1,clickCount:1})
+  try{
+   for(let dx=10;dx<=30;dx+=10){
+    await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:p.x+dx,y:p.y,button:'left',buttons:1})
+    await sleep(45)
+   }
+  }finally{
+   await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x+30,y:p.y,button:'left',buttons:0,clickCount:1})
+  }
+ }
  async function tilt(amount,steps=24,interval=12){
   const p=await point(.55,.55)
   await call('Input.dispatchMouseEvent',{type:'mousePressed',...p,button:'right',buttons:2,clickCount:1})
@@ -177,10 +189,15 @@ module.exports=async({evaluate,call,deadline})=>{
    }
    h.drawBatch=(frame,offscreen)=>{const ok=draw(frame,offscreen);if(ok&&!offscreen)submission={...frame,draws:frame.draws.slice()};return ok}
    a.read=()=>window.panQualityOracle(s,submission,true)
+   a.restart=[]
    s.render=function(time){
     const ok=render(time)
     if(!ok||!a.active||!submission)return ok
     const c=p.lastPaintedCut||p.displayedCut,spec=c?.spec,view=v.camera.getView()
+    if(a.label.startsWith('restart-')){
+     const {all,center}=a.read()
+     push('restart',{cut:spec.id,view,imagery:all.imagery,center:center.imagery,wrongSource:all.wrongSource})
+    }
     push('frames',{at:performance.now(),view,draws:submission.draws.length,triangles:submission.draws.reduce((i,d)=>i+d.count/3,0),cut:spec?.id,root:c===p.rootCut})
     if(a.kind!=='outward'||!a.label.startsWith('outward-')||!spec||c===p.rootCut)return ok
     const current=c===p.displayedCut&&spec.viewVersion===n.version&&s.previewVersion===n.version
@@ -273,6 +290,30 @@ module.exports=async({evaluate,call,deadline})=>{
        r.wrongAncestor-r.missingParent<=Math.max(8,r.compared*.001),'Stale imagery at stop '+end+': '+JSON.stringify(r))
     }
     previous=end
+   }
+   // Leave the settled L15 view with L17 still cached. Check both the
+   // reprojected surface and the first frames of replacement geometry.
+   assert(await setDelay(false))
+   const base=report.final.view
+   report.restart=[]
+   for(const [name,gesture] of [['pan',pan],['wheel',()=>wheel(-120,1)],['tilt',()=>tilt(1,1)]]){
+    if(name!=='pan'){
+     await label('restore')
+     await evaluate(viewer+'.camera.setView('+JSON.stringify(base)+')')
+     await until('restored far view',s=>terminal(s)&&close(s.view.rangeMeters,farRange))
+    }
+    const key='restart-'+name
+    assert(await evaluate(viewer+'.runtime.scene.imageryPool.occupiedLevels.includes(17)'))
+    const action=await act(key,gesture)
+    const end=await until(key,s=>terminal(s)&&s.presented!==action.before.presented)
+    const frames=await evaluate('window.__visualAudit.restart.filter(f=>f.label==='+JSON.stringify(key)+')')
+    report.restart.push({name,frames,end});save()
+    assert(frames.length&&frames.some(f=>f.cut!==action.before.cut),'Missing replacement surface for '+key)
+    assert.equal(end.scene.imagery.coherence.uniformLevel,15)
+    for(const f of frames){
+     assert(!f.wrongSource&&f.center[15]>0,'Lost settled coverage during '+key)
+     assert(!Object.keys(f.imagery).some(z=>Number(z)>15),'Old detail during '+key+' '+JSON.stringify(f))
+    }
    }
   }else{
    const cold=await act('cold-flatten',()=>tilt(40),150)

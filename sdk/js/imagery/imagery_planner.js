@@ -212,23 +212,33 @@ function planSourceCoverage(tiles, before, next) {
   return [...cells.values()].sort((a,b) => b.weight - a.weight).slice(0, 4)
 }
 
-// A newly exposed edge may only have a distant ancestor. Prefer the
-// measured scale per cell, never impose that ancestor on the whole view.
-// The lookup is a hint only: an absent tile leaves finer residents usable.
-function outwardPreview(pool, view, level) {
+// Keep the measured scale across gesture and terrain handoffs. A missing
+// parent still leaves finer residents usable, independently for each cell.
+// Reuse each lookup so the resolver can skip unchanged patches on a pan.
+const levelLookups = []
+function previewLevel(pool, view, level) {
   if (!level) {
     const last = pool.uniformViews?.[0]
-    if (!last) return
-    const aligned = c => c.width === view.width && c.height === view.height && c.verticalFov === view.verticalFov &&
-      c.yaw === view.yaw && c.tilt === view.tilt && c.model === view.model
-    const prior = pool.uniformViews.find(({camera:v}) => aligned(v) && Math.abs(v.range-view.range)<.001 &&
+    if (!last || view.model) return
+    const compatible = c => c.width === view.width && c.height === view.height &&
+      c.verticalFov === view.verticalFov && c.model === view.model
+    const prior = pool.uniformViews.find(({camera:v}) => compatible(v) &&
+      v.yaw === view.yaw && v.tilt === view.tilt && Math.abs(v.range-view.range)<.001 &&
       Math.abs(v.longitude-view.longitude)+Math.abs(v.latitude-view.latitude)<.00001)
-    if (!prior && (!aligned(last.camera) || last.camera.range > view.range)) return
-    // Until feedback arrives, lose at most one level per doubling.
-    level = prior?.level ?? last.level - _fl(Math.log2(view.range / last.camera.range))
+    if (prior) level = prior.level
+    else {
+      const c = last.camera
+      // A large pitch change exposes a different foreground footprint.
+      if (!compatible(c) || Math.abs(c.tilt-view.tilt) > view.verticalFov / 2) return
+      const steps = Math.log2(c.range / view.range)
+      level = last.level + (steps > 0 ? Math.round(steps) : Math.ceil(steps))
+    }
   }
-  const scratch = {}
-  if (level > 0) return cell => cell.level >= level ? parentCell(cell,level,scratch) : null
+  if (level > 0) {
+    const scratch = {}
+    return levelLookups[level] || (levelLookups[level] = cell =>
+      cell.level >= level ? parentCell(cell, level, scratch) : null)
+  }
 }
 
 // A tilt can expose both sides of the near edge before the idle ring is
@@ -567,4 +577,4 @@ class ImageryPlanner {
   audit(i, o) { return auditCoherence(i, o || {}) }
 }
 
-module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, outwardPreview, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}
+module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, previewLevel, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}

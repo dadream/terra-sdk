@@ -15,15 +15,15 @@ const source = {id: 'test-source'}
 // The edge has only L8, the center has L17. A fourfold pullback uses
 // L15 where available and must not impose L8 on the entire view.
 {
-  const {outwardPreview} = require('../../sdk/js/imagery/imagery_planner')
+  const {previewLevel} = require('../../sdk/js/imagery/imagery_planner')
   const pool = new ImageryResidencyPool({sourceToken:source, maximumTextureBytes:16*tileBytes})
   const add = (level,column) => pool.admitTile({level,row:0,column,handle:{level,column}}).slot
   add(0,0); add(17,0); add(17,4); add(15,1); add(8,0)
   const camera = {width:1920,height:1080,verticalFov:.5,range:1600,yaw:0,tilt:-.7,longitude:117,latitude:36}
   const far = {...camera,range:6800}
   pool.uniformViews = [{camera,level:17}]
-  const preview = outwardPreview(pool,far)
-  assert(!outwardPreview(pool,{...far,tilt:-.8}))
+  const preview = previewLevel(pool,far)
+  assert(!previewLevel(pool,{...far,tilt:-1.2}))
   const resolver = new TileBindingResolver({pool})
   const cut = {draws:[{visible:true,quadrantCells:[0,4,8,12].map(column=>({level:17,row:0,column}))}]}
   const levels = () => {
@@ -33,6 +33,16 @@ const source = {id: 'test-source'}
   assert.deepEqual(levels(),[17,15,8,8])
   const center = add(15,0)
   assert.deepEqual(levels(),[15,15,8,8])
+  pool.uniformViews = [{camera:far,level:15}, ...pool.uniformViews]
+  for (const view of [{...far,longitude:117.001}, {...far,range:far.range*Math.exp(-.12)},
+    {...far,tilt:-.72}, {...far,yaw:.05}]) {
+    const target = previewLevel(pool,view)
+    assert.equal(target,preview)
+    const replacement = {draws:[{quadrantCells:cut.draws[0].quadrantCells}]}
+    resolver.resolveCut(replacement,{maxLevel:17,targetByCell:target})
+    assert.deepEqual(replacement.draws[0].bindings.map(b=>b.texture.level),[15,15,8,8])
+  }
+  assert.equal(previewLevel(pool,camera)(cut.draws[0].quadrantCells[0]).level,17)
   pool.retireTile(center,'replaced')
   assert.deepEqual(levels(),[17,15,8,8])
   resolver.destroy()

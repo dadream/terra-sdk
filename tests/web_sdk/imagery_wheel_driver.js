@@ -18,7 +18,7 @@ module.exports = async ({evaluate, call, deadline}) => {
     const sourceDisplayed=cut?.resources.some(r=>r.imageRequest?.source===scene.images) || false
     const target=scene.settledImagery, tiles=target?.settled?.targetTiles
     return {time:performance.now(), view:nav.version, presented:cut?.viewVersion, phase:nav.phase, sourceDisplayed,
-      preview:!!cut?.previewTarget, outward:scene._out, active:scene.interactionActive, visible:cut?.draws.filter(d=>d.visible).length,
+      preview:!!cut?.previewTarget, active:scene.interactionActive, visible:cut?.draws.filter(d=>d.visible).length,
       targetVersion:target?.version, locked:target?.locked, targetLevel:target?.settled?.coherence?.maximumLevel,
       wanted:tiles?.length, missing:tiles?.filter(t=>!scene.imageryPool.hasResident(t.level,t.row,t.column,false)).length,
       heldTerrainVersion:window.__wheelTerrainGate?.version,
