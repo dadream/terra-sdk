@@ -27,13 +27,14 @@ import reference_pixels
 ROOT = Path(__file__).resolve().parents[3]
 OUTPUT = Path(os.getenv('TERRA_WEB_PERFORMANCE_OUTPUT_ROOT', ROOT / 'viewer_verify_output')).resolve()
 HERE = Path(__file__).resolve().parent
+SURFACE_ORACLE = ROOT / 'tests/web_sdk/pan_quality_oracle.js'
 sys.path.insert(0, str(ROOT/'scripts'))
 from workstation_web_state import upstream_state
 
 
 def harness_digest():
     inputs = sorted(p for p in HERE.iterdir() if p.suffix in ('.py','.js'))
-    inputs.extend([ROOT/'scripts/run_chromium_evidence.js', HERE.parent/'navigation/scenarios.js'])
+    inputs.extend([ROOT/'scripts/run_chromium_evidence.js', HERE.parent/'navigation/scenarios.js', SURFACE_ORACLE])
     return hashlib.sha256(b''.join(p.read_bytes() for p in inputs)).hexdigest()
 
 
@@ -217,7 +218,7 @@ def run(parser, args):
                    '/config':('application/json',json.dumps(config).encode()),
                    '/solid.png':('image/png',solid.getvalue()),
                    '/scenarios.js':('text/javascript',(HERE.parent/'navigation/scenarios.js').read_bytes()),
-                   '/coverage.js':('text/javascript',(HERE/'coverage.js').read_bytes()),
+                   '/coverage.js':('text/javascript',SURFACE_ORACLE.read_bytes()+b'\n;\n'+(HERE/'coverage.js').read_bytes()),
                    '/geometry.js':('text/javascript',(HERE/'geometry.js').read_bytes()),
                    '/task_timer_trace.js':('text/javascript',(HERE/'task_timer_trace.js').read_bytes()),
                    '/bench.js':('text/javascript',(HERE/('input_control.js' if args.group=='C' else 'browser.js')).read_bytes())})

@@ -37,6 +37,33 @@ window.coverageMask = function(scene, quadrantIds = false) {
   const pool=scene.pipeline, plan=pool.displayedCut
   if(!plan)return null
   const hal=pool.renderHAL,gl=hal.gl,w=gl.drawingBufferWidth,h=gl.drawingBufferHeight
+  const mask=raw=>{
+    const out=document.createElement('canvas');out.width=w;out.height=h
+    const g=out.getContext('2d'),im=g.createImageData(w,h),histogram={}
+    for(let y=0;y<h;++y)im.data.set(raw.subarray(y*w*4,(y+1)*w*4),(h-1-y)*w*4)
+    for(let i=0;i<raw.length;i+=4)if(raw[i])histogram[raw[i]-1]=(histogram[raw[i]-1]||0)+1
+    g.putImageData(im,0,0)
+    if (!Object.keys(histogram).length) throw Error('Submitted cut produced no coverage pixels')
+    return {png:out.toDataURL('image/png'),histogram,revision:plan.spec.revision,source:scene.imageryVersion}
+  }
+  // In a dynamic cut the actual texture belongs to the residency pool.
+  // Four fallback slots cannot describe the submitted dyadic index ranges.
+  if(plan.spec.dynamicBindings && !quadrantIds) {
+    if(pool.lastPaintedCut!==plan || !plan.visible?.length)throw Error('Missing submitted surface')
+    const generation=scene.imageryVersion
+    if(!Number.isInteger(generation)||generation<0||generation>=255)throw Error('Coverage source exceeds the framebuffer encoding')
+    const {all,levelMap:raw}=window.panQualityOracle(scene,{...scene.frame,draws:plan.visible},false,true)
+    if(all.wrongSource)throw Error('Submitted coverage contains another imagery source')
+    // Keep the benchmark mask format. Blank pixels are opaque black.
+    for(let i=0;i<raw.length;i+=4){
+      const covered=raw[i+3]!==0
+      raw[i]=covered?raw[i+1]:0
+      raw[i+1]=covered?generation+1:0
+      raw[i+2]=covered?255:0
+      raw[i+3]=255
+    }
+    return mask(raw)
+  }
   const saved={program:gl.getParameter(gl.CURRENT_PROGRAM),vao:gl.getParameter(gl.VERTEX_ARRAY_BINDING),
     buffer:gl.getParameter(gl.ARRAY_BUFFER_BINDING),draw:gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),
     read:gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),rb:gl.getParameter(gl.RENDERBUFFER_BINDING),
@@ -103,13 +130,7 @@ window.coverageMask = function(scene, quadrantIds = false) {
       for(let i=0;i<raw.length;i+=4) if(raw[i+2]) ids.add(raw[i]+256*raw[i+1]-1)
       return ids
     }
-    const out=document.createElement('canvas');out.width=w;out.height=h
-    const g=out.getContext('2d'),im=g.createImageData(w,h),histogram={}
-    for(let y=0;y<h;++y)im.data.set(raw.subarray(y*w*4,(y+1)*w*4),(h-1-y)*w*4)
-    for(let i=0;i<raw.length;i+=4)if(raw[i])histogram[raw[i]-1]=(histogram[raw[i]-1]||0)+1
-    g.putImageData(im,0,0)
-    if (!Object.keys(histogram).length) throw Error('Submitted cut produced no coverage pixels')
-    return {png:out.toDataURL('image/png'),histogram,revision:plan.spec.revision,source:scene.imageryVersion}
+    return mask(raw)
   } finally {
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,saved.draw);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,saved.read)
     gl.bindRenderbuffer(gl.RENDERBUFFER,saved.rb);gl.bindVertexArray(saved.vao);gl.bindBuffer(gl.ARRAY_BUFFER,saved.buffer)
