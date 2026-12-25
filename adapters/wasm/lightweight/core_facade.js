@@ -22,7 +22,7 @@ function geometryOutputs() {
   }}
 }
 
-class TerrainCoreFacade extends CoreFacadeBase {
+class TerrainCoreExecutor extends CoreFacadeBase {
   constructor(options) {
     const {core,tasks,maximumLodStepMs=0}=options
     if (!core||!tasks||typeof tasks.runBackground!=='function') throw Error('Invalid numeric core platform')
@@ -93,8 +93,6 @@ class TerrainCoreFacade extends CoreFacadeBase {
       if (err&&p.capture) p.capture.release();p.capture=null
     }})
   }
-  exchangeQuote(req) {this.check();exchangeRequest(req,this.dimension);return {workspaceBytes:0}}
-  recordWorkspaceBytes(m) {limit(m,Number.MAX_SAFE_INTEGER,'record credit');return 0}
   advanceSelection(req) {
     const s=this.core.step(req.threshold,req.budget)
     this.latest=s;this.requestRevision=s.revision;this.requestStarted=this.requestFinished=false;return s
@@ -218,7 +216,6 @@ class TerrainCoreFacade extends CoreFacadeBase {
       }
     },{lease:l})
   }
-  samplePositions(l,slot) {return this.sample(l,slot,'positions')}
   sample(l,slot,field) {
     const st=this.surfaceState(l,slot),f=this
     return this.job(function*(){return {data:yield* f.sampleSteps(st,slot,field)}},{lease:l})
@@ -233,10 +230,6 @@ class TerrainCoreFacade extends CoreFacadeBase {
         {data:yield* remapPositionSteps(layout,yield* f.sampleSteps(st,slot,'positions')),metric:null}
       ++f.metrics.geometryPrepared;return ownedGeometryPayload(p,outputs?.release)
     },{lease:l,abandon:p=>p.release?.()})
-  }
-  sharedQuote(patterns) {
-    const bytes=this.sharedBytes(sharedSelection(patterns,Number.MAX_SAFE_INTEGER))
-    return {bytes,workspaceBytes:bytes}
   }
   sharedBuffers(patterns,max) {
     const f=this,sel=sharedSelection(patterns,max)
@@ -268,15 +261,26 @@ class TerrainCoreFacade extends CoreFacadeBase {
     this.closed=true
     if (this.failure) this.rejectDrained(this.failure); else this.resolveDrained()
   }
-  memoryBudget() {
-    return {maximumBytes:this.lastCoreStats.wasmMaximumBytes,
-      highWaterBytes:this.core&&this.core.memory?this.core.memory.buffer.byteLength:this.lastCoreStats.wasmMemoryBytes,
-      released:this.core===null}
-  }
   stats() {
     return {...this.metrics,jobs:this.jobs.size,geometryJobs:this.geometryJobs,captures:this.captures.size,
       queuedControls:this.controls.length,activeControl:!!this.activeControl,destroyed:this.destroyed,closed:this.closed,
       lastCoreStats:{...this.lastCoreStats}}
   }
 }
-module.exports={TerrainCoreFacade}
+
+// Only the host reserves pipeline input and memory budgets. The worker
+// endpoint executes requests that have already received their credits.
+class TerrainCoreFacade extends TerrainCoreExecutor {
+  exchangeQuote(req) {this.check();exchangeRequest(req,this.dimension);return {workspaceBytes:0}}
+  recordWorkspaceBytes(m) {limit(m,Number.MAX_SAFE_INTEGER,'record credit');return 0}
+  sharedQuote(patterns) {
+    const bytes=this.sharedBytes(sharedSelection(patterns,Number.MAX_SAFE_INTEGER))
+    return {bytes,workspaceBytes:bytes}
+  }
+  memoryBudget() {
+    return {maximumBytes:this.lastCoreStats.wasmMaximumBytes,
+      highWaterBytes:this.core&&this.core.memory?this.core.memory.buffer.byteLength:this.lastCoreStats.wasmMemoryBytes,
+      released:this.core===null}
+  }
+}
+module.exports={TerrainCoreFacade,TerrainCoreExecutor}

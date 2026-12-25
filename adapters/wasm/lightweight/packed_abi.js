@@ -17,6 +17,16 @@ function revisionWords(value) {
   return [value >>> 0, Math.floor(value / 4294967296)]
 }
 
+// Consecutive uint32 fields in terra_progress and terra_stats (terra.h).
+const progressFields = ['patchCount', 'nodeCount', 'topologyChanges', 'priorityUpdates', 'pendingPriorities',
+  'heightOperations', 'heightsBuilt', 'inputChanges', 'pendingHeights', 'pendingInputs']
+const statFields = ['nodes', 'recordBytes', 'heightBytes', 'workBytes', 'recordPeak', 'heightPeak',
+  'captureMetadataBytes', 'sharedBytes', 'sampleWorkspaceBytes', 'captures']
+function counters(core, offset, fields, result) {
+  for (let i = 0; i < fields.length; ++i) result[fields[i]] = core.get32(offset + 4 * i)
+  return result
+}
+
 class PackedBatchCore {
   constructor(instance, config, allocation) {
     this.nativeExports = instance.exports; this.destroyed = false; this.failure = null; this.lastStats = null
@@ -100,7 +110,7 @@ class PackedBatchCore {
   }
   ok(name, ...args) {
     const status = this.call(name, ...args)
-    requireValue(status === STATUS.ok, name + ' failed with status ' + status)
+    if (status !== STATUS.ok) throw Error(name + ' failed with status ' + status)
   }
   setCamera(camera) {
     const p = this.workspace()
@@ -117,26 +127,25 @@ class PackedBatchCore {
   }
   step(threshold, budget = {}) {
     const p = this.workspace(), out = p + 128
-    const value = (key, fallback) => budget[key] === undefined ? fallback : budget[key]
-    const horizonBaseRing = !!budget.horizonBaseRing, maxHorizonFragments = value('maxHorizonFragments', 0)
+    const horizonBaseRing = !!budget.horizonBaseRing, maxHorizonFragments = option(budget, 'maxHorizonFragments', 0)
     requireValue(Number.isInteger(maxHorizonFragments) && maxHorizonFragments >= 0 && maxHorizonFragments <= 1023,
       'Invalid horizon base ring fragment limit')
     const budgetFlags = (budget.terminalCurvatureOnly ? 1 : 0) | (budget.allowSpeculativeRequests ? 2 : 0) |
       (horizonBaseRing ? 4 | ((maxHorizonFragments & 0x3ff) << 8) : 0)
-    this.u32(p, [value('heightOperations', 2), value('inputChanges', 32), value('priorityUpdates', 256),
-      value('topologyChanges', 32), value('requestFrontier', 32), value('maximumNodes', 0),
-      value('meshBytes', 0), value('maximumSplits', 0), budget.coarseningOnly ? 1 : 0, budgetFlags])
-    this.f64(p + 40, [threshold, value('maximumMilliseconds', 0)])
-    this.u32(p + 56, [value('maximumImageryAnchorDepth', 0), value('maximumDataLevel', 0)])
-    this.f64(p + 64, [value('imageryAnchorSpan', 0)])
+    this.u32(p, [option(budget, 'heightOperations', 2), option(budget, 'inputChanges', 32), option(budget, 'priorityUpdates', 256),
+      option(budget, 'topologyChanges', 32), option(budget, 'requestFrontier', 32), option(budget, 'maximumNodes', 0),
+      option(budget, 'meshBytes', 0), option(budget, 'maximumSplits', 0), budget.coarseningOnly ? 1 : 0, budgetFlags])
+    this.f64(p + 40, [threshold, option(budget, 'maximumMilliseconds', 0)])
+    this.u32(p + 56, [option(budget, 'maximumImageryAnchorDepth', 0), option(budget, 'maximumDataLevel', 0)])
+    this.f64(p + 64, [option(budget, 'imageryAnchorSpan', 0)])
     this.ok('terra_step', p, out)
     const flags = this.get32(out + 8)
-    return {revision: this.get64(out), valid: !!(flags & 1), snapshotReady: !!(flags & 2),
-      workPending: !!(flags & 4), capacityPending: !!(flags & 8), patchCount: this.get32(out + 12),
-      nodeCount: this.get32(out + 16), topologyChanges: this.get32(out + 20), priorityUpdates: this.get32(out + 24),
-      pendingPriorities: this.get32(out + 28), heightOperations: this.get32(out + 32), heightsBuilt: this.get32(out + 36),
-      inputChanges: this.get32(out + 40), pendingHeights: this.get32(out + 44), pendingInputs: this.get32(out + 48),
-      requestedThreshold: this.view.getFloat32(out + 56, true), feasibleThreshold: this.view.getFloat32(out + 60, true)}
+    const result = counters(this, out + 12, progressFields, {
+      revision: this.get64(out), valid: !!(flags & 1), snapshotReady: !!(flags & 2),
+      workPending: !!(flags & 4), capacityPending: !!(flags & 8)})
+    result.requestedThreshold = this.view.getFloat32(out + 56, true)
+    result.feasibleThreshold = this.view.getFloat32(out + 60, true)
+    return result
   }
   batch(pointer) {
     const flags = this.get32(pointer + 8)
@@ -276,11 +285,9 @@ class PackedBatchCore {
       wasmMaximumBytes: this.maximumMemoryBytes, wasmMemoryBytes: this.failure.wasmMemoryBytes,
       fatal: true, nativeStateValid: false, nativeDiscarded: this.nativeDiscarded}
     const p = this.workspace(); this.ok('terra_get_stats', p)
-    const names = ['nodes', 'recordBytes', 'heightBytes', 'workBytes', 'recordPeak', 'heightPeak',
-      'captureMetadataBytes', 'sharedBytes', 'sampleWorkspaceBytes', 'captures']
     const result = {transferWorkspaceBytes: this.scratchBytes, wasmMemoryBytes: this.memory.buffer.byteLength,
       wasmMaximumBytes: this.maximumMemoryBytes}
-    names.forEach((name, i) => { result[name] = this.get32(p + 4 * i) })
+    counters(this, p, statFields, result)
     this.lastStats = {...result}; return result
   }
   destroy() {

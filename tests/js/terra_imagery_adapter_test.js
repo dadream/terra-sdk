@@ -1,16 +1,19 @@
 const assert = require('assert')
-const {ImageryAdapter, createTmsImagerySource, createWmtsImagerySource} = require('../../sdk/js/imagery/terra_imagery_adapter')
+const {ImageryGrid, ImageryAdapter, createTmsImagerySource, createWmtsImagerySource} = require('../../sdk/js/imagery/terra_imagery_adapter')
 const {regionError} = require('../../sdk/js/terrain/terra_surface_plan')
 const descriptor = {id:'test', kind:'global-geodetic', tile_size:256,
   level_zero_columns:2, level_zero_rows:1, minimum_level:0, maximum_level:17,
   matrix_level_offset:1, origin:'top-left', bounds:[[-180,-90],[180,90]]}
-const adapter = new ImageryAdapter(descriptor), resources = new Set()
+const adapter = new ImageryAdapter(descriptor), resources = new Set(), grid = new ImageryGrid(descriptor)
 for(let row=0;row<2;++row) for(let column=0;column<4;++column) {
   const node={level:0,root:row*4+column,row,column}
   const native=adapter.bind(node)
+  assert.deepEqual(grid.bind(node), native)
+  assert.deepEqual(grid.requestTile(native.resource), adapter.requestTile(adapter.prepareDraw({textureNode:node}).texture))
   assert.deepStrictEqual(native.resource,{level:1,matrix:2,row,column})
   assert.strictEqual(native.effectivePixels,256)
   const coarse=adapter.bind(node,0)
+  assert.deepEqual(grid.bind(node,0), coarse)
   resources.add(JSON.stringify(coarse.resource))
   assert.strictEqual(coarse.effectivePixels,128)
   assert.deepStrictEqual(coarse.uvOffset,[column%2/2,row/2])
@@ -30,7 +33,7 @@ assert(url.includes('TILEMATRIX=world-eight') && url.includes('TILEROW=1') && ur
 const labels = ['a','b','c'], template = 'https://t{s}.example.invalid/{z}/{x}/{y}.jpg'
 const sharded = createTmsImagerySource({id:'tiles',url:template,subdomains:labels,texture:tms.texture})
 labels[1] = 'edited'
-const from = new ImageryAdapter(sharded.texture)
+const from = new ImageryGrid(sharded.texture)
 assert.equal(sharded.resolveTile(from.requestTile({level:1,row:0,column:3})), 'https://tb.example.invalid/2/3/1.jpg')
 assert.equal(sharded.resolveTile(from.requestTile({level:1,row:1,column:3})), 'https://ta.example.invalid/2/3/0.jpg')
 const wmtsHosts = createWmtsImagerySource({id:'photos',layer:'image',matrixSet:'geo',url:'https://{s}.invalid/w?part=1',subdomains:['a','b']})

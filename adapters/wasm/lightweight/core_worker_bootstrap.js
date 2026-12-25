@@ -1,7 +1,7 @@
 'use strict'
 
 const {TaskRunner} = require('../../../sdk/js/runtime/task_runner')
-const {TerrainCoreFacade} = require('./core_facade')
+const {TerrainCoreExecutor} = require('./core_facade')
 const {TerrainCoreWorkerEndpoint} = require('./core_worker_endpoint')
 const {wireError} = require('./core_contract')
 
@@ -18,7 +18,7 @@ function installTerrainCoreWorker(scope, {createCore, taskOptions, facadeOptions
     tasks = new TaskRunner({nowMs: () => scope.performance.now(),
       setTimer: (callback, delay) => scope.setTimeout(callback, delay), clearTimer: handle => scope.clearTimeout(handle), ...timers,
       scheduleFrame() { throw Error('Numeric Worker cannot schedule a render frame') }, cancelFrame() {}}, taskOptions)
-    facade = new TerrainCoreFacade({...facadeOptions, core, tasks})
+    facade = new TerrainCoreExecutor({...facadeOptions, core, tasks})
     const endpoint = new TerrainCoreWorkerEndpoint({facade, tasks, port: {
         postMessage: (message, transfers) => scope.postMessage(message, transfers), close: () => scope.close(),
         subscribe(callback) {

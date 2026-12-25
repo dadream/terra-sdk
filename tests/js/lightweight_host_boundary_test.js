@@ -91,9 +91,9 @@ for (const name of ['readRequestRow', 'unpackRequestPages', 'readDrawRow']) {
 // transferable pages. The mixed graph, like Direct, must retain all readers.
 async function exchangePages() {
   const {TerrainCoreWorkerEndpoint} = require('../../adapters/wasm/lightweight/core_worker_endpoint')
-  const {TerrainCoreFacade} = require('../../adapters/wasm/lightweight/core_facade')
+  const {TerrainCoreExecutor} = require('../../adapters/wasm/lightweight/core_facade')
   const {PackedBatchCore} = require('../../adapters/wasm/lightweight/packed_abi')
-  const {TerrainBatchCore} = require('../../adapters/wasm/lightweight/terra_abi')
+  const {ViewerBatchCore, TerrainBatchCore} = require('../../adapters/wasm/lightweight/terra_abi')
   const requests = new Uint8Array(packed.REQUEST_BYTES), draws = new Uint8Array(packed.DRAW_BYTES)
   requests[0] = 2; draws[0] = 3; draws[24] = 1
   // Exercise the real page readers with one shared scratch area. Each
@@ -112,6 +112,11 @@ async function exchangePages() {
   const wire = pageCore(PackedBatchCore), direct = pageCore(TerrainBatchCore)
   const rows = direct.readRequests(1, true).requests
   const objects = direct.readDraws(1).draws
+  const web = pageCore(ViewerBatchCore)
+  assert.strictEqual(web.sampleSurface, undefined)
+  assert.deepStrictEqual([...web.unpackRequestPages([web.readRequests(1, true, 1, 1, true).requests])], rows)
+  assert.deepStrictEqual(web.readDraws(1).draws, objects)
+  assert.deepStrictEqual(web.readDraws(1, 0, 1, true).draws, draws)
   assert.deepStrictEqual(direct.readRequests(1, true, 1, 1, true).requests, requests)
   assert.deepStrictEqual(direct.readDraws(1, 0, 1, true).draws, draws)
   const core = {
@@ -127,7 +132,7 @@ async function exchangePages() {
     return {promise: Promise.resolve(result.value)}
   }}
   let reply
-  const endpoint = new TerrainCoreWorkerEndpoint({tasks, facade: new TerrainCoreFacade({tasks, core}),
+  const endpoint = new TerrainCoreWorkerEndpoint({tasks, facade: new TerrainCoreExecutor({tasks, core}),
     port: {subscribe() {}, postMessage(m, tx) { if (m.type === 'results') reply = {result: m.results[0], tx} }}})
   try {
     endpoint.receive({type: 'batch', operations: [{id: 1, method: 'exchange', request: {threshold: 1, capture: true}}]})

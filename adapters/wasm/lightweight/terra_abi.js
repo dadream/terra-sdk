@@ -4,8 +4,27 @@ const {PackedBatchCore, instantiate: instantiateCore, memoryConfiguration, VERSI
 const {REQUEST_BYTES, readRequestRow, unpackRequestPages} = require('./request_pages')
 const {DRAW_BYTES, readDrawRow} = require('./draw_pages')
 
-// Direct callers can consume object rows without first copying a wire page.
-class TerrainBatchCore extends PackedBatchCore {
+// Browser Direct reads packed request pages and materializes draw metadata.
+// Keep object requests and standalone surface copies on the low-level API.
+class ViewerBatchCore extends PackedBatchCore {
+  drawPage(rows, count, packed) {
+    if (packed) return super.drawPage(rows, count)
+    const draws = []
+    let previous
+    for (let i = 0; i < count; ++i) {
+      previous = readDrawRow(this.view, rows + i * DRAW_BYTES, previous)
+      draws.push(previous)
+    }
+    return draws
+  }
+  unpackRequestPages(pages) { return unpackRequestPages(pages) }
+}
+
+function instantiateViewer(bytes, config, options) {
+  return instantiateCore(bytes, config, options, ViewerBatchCore)
+}
+
+class TerrainBatchCore extends ViewerBatchCore {
   sampleSurface(handle, slot, first, count, field) {
     const p = this.samplePage(handle, slot, first, count)
     const positions = field === 'uv' ? null : new Float32Array(this.memory.buffer, this.get32(p), this.get32(p + 8) / 4).slice()
@@ -20,21 +39,10 @@ class TerrainBatchCore extends PackedBatchCore {
       requests.push(readRequestRow(this.view, rows + i * REQUEST_BYTES))
     return requests
   }
-  drawPage(rows, count, packed) {
-    if (packed) return super.drawPage(rows, count)
-    const draws = []
-    let previous
-    for (let i = 0; i < count; ++i) {
-      previous = readDrawRow(this.view, rows + i * DRAW_BYTES, previous)
-      draws.push(previous)
-    }
-    return draws
-  }
-  unpackRequestPages(pages) { return unpackRequestPages(pages) }
 }
 
 function instantiate(bytes, config, options = {}) {
   return instantiateCore(bytes, config, options, TerrainBatchCore)
 }
 
-module.exports = {TerrainBatchCore, instantiate, memoryConfiguration, VERSION, STATUS, MAXIMUM_RECORD_BATCH}
+module.exports = {ViewerBatchCore, TerrainBatchCore, instantiateViewer, instantiate, memoryConfiguration, VERSION, STATUS, MAXIMUM_RECORD_BATCH}

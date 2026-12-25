@@ -61,7 +61,8 @@ function* shadedSurface(core, handle, slot, layout, shading, waiting) {
   if (!header) throw capacity('Wasm arena cannot hold the terrain preparation workspace')
   try {
     waiting?.add(work)
-    const pointers = offsets.map(offset => offset + header)
+    const pointers = []
+    for (let i = 0; i < offsets.length; ++i) pointers.push(header + offsets[i])
     pointers.push(dimension, vertices, layout.indices.length, shading.globe ? 1 : 0, 0)
     core.refresh()
     core.u32(header, pointers)
@@ -73,8 +74,7 @@ function* shadedSurface(core, handle, slot, layout, shading, waiting) {
       yield
     }
     for (let first = 0; first < sourceVertices; first += sampleBatch) {
-      const count = Math.min(sampleBatch, sourceVertices - first), workspace = core.workspace()
-      core.ok('terra_sample_surface', handle, slot, first, count, workspace)
+      const count = Math.min(sampleBatch, sourceVertices - first), workspace = core.samplePage(handle, slot, first, count)
       const source = core.get32(workspace), size = core.get32(workspace + 8)
       if (size !== count * 12) throw Error('Missing captured terrain positions')
       core.heapBytes.copyWithin(pointers[0] + first * 12, source, source + size)

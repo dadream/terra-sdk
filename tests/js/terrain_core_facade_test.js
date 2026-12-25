@@ -9,11 +9,46 @@ const {shadedVertices} = require('../../sdk/js/terrain/surface_normals')
 const {oddSubtileLayoutSteps, oddSubtileRanges} = require('../../sdk/js/terrain/odd_subtile_layout')
 const {metricBytes} = require('../../sdk/js/terrain/imagery_error')
 
+// Give every adjacent counter a different value, including the high bit.
+// The reserved uint32 in terra_progress must not shift either float.
+{
+  const {PackedBatchCore} = require('../../adapters/wasm/lightweight/packed_abi')
+  const core = Object.create(PackedBatchCore.prototype)
+  core.memory = {buffer:new ArrayBuffer(256)}
+  core.scratch = 16
+  core.ok = (name, pointer, output) => {
+    const isStep = name === 'terra_step'
+    assert(isStep || name === 'terra_get_stats')
+    if (isStep) {
+      assert.equal(core.get32(pointer + 12), 5)
+      assert.equal(core.get32(pointer + 36), 4 | (100 << 8))
+      core.u32(output,[3,1,11])
+      core.view.setFloat32(output+56,.25,true)
+      core.view.setFloat32(output+60,.75,true)
+    }
+    core.u32(isStep ? output+12 : pointer, Array.from({length:10}, (_,i) => 0x80000000+i))
+  }
+  const state = core.step(.25, Object.freeze({topologyChanges:5,horizonBaseRing:true,maxHorizonFragments:100}))
+  const stats = core.stats()
+  assert.equal(state.revision, 4294967299)
+  assert(state.valid && state.snapshotReady && state.capacityPending && !state.workPending)
+  assert.equal(state.requestedThreshold,.25)
+  assert.equal(state.feasibleThreshold,.75)
+  for (const [record,keys] of [
+    [state,'patchCount nodeCount topologyChanges priorityUpdates pendingPriorities heightOperations heightsBuilt inputChanges pendingHeights pendingInputs'],
+    [stats,'nodes recordBytes heightBytes workBytes recordPeak heightPeak captureMetadataBytes sharedBytes sampleWorkspaceBytes captures']
+  ]) keys.split(' ').forEach((key,i) => assert.equal(record[key],0x80000000+i,key))
+}
+
 // A rotated, previously offscreen patch must be able to address a resident
 // L15 tile from its L11 anchor without changing the covered surface.
 function verifyOddLayout(original, {buffers, metadata}) {
   const {uv, indices, weights, sources, cells} = buffers
   assert.strictEqual(metadata.triangles, 4096)
+  assert.strictEqual(metadata.splitTriangles, 512)
+  assert.strictEqual(uv.length / 2, 2466)
+  assert.strictEqual(indices.length, 4608 * 3)
+  for (const data of Object.values(buffers)) assert.equal(data.byteLength, data.buffer.byteLength)
   assert(Object.values(buffers).reduce((n, x) => n + x.byteLength, 0) <= 220000)
   for (let i = 0; i < uv.length / 2; ++i) {
     for (let axis = 0; axis < 2; ++axis) {
@@ -133,8 +168,10 @@ async function main() {
     const arrays = new Map(buffers.map(row => [row.pattern, row.data])), draw = captured.draws[0]
     for (const pattern of [4, 5, 6, 7]) {
       const uv = arrays.get(pattern)
-      const sliced = await result(tasks.runBackground(oddSubtileLayoutSteps(uv, arrays.get(0xffffffff))))
+      const strip = arrays.get(0xffffffff)
+      const sliced = await result(tasks.runBackground(oddSubtileLayoutSteps(uv, strip, true)))
       verifyOddLayout(uv, sliced)
+      assert.deepStrictEqual(sliced, await result(tasks.runBackground(oddSubtileLayoutSteps(uv, strip))))
     }
     const layout = await result(tasks.runBackground(quadrantLayoutSteps(arrays.get(draw.uvPattern), arrays.get(0xffffffff))))
     const geometryQuote = facade.geometryQuote(layout)

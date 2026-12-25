@@ -3,7 +3,7 @@ const { invariant } = require('../core/viewer_common')
 // The only Web boundary between internal CBDAM texture nodes and source tiles.
 // Resource rows stay north-first for sampling; requestTile applies service row
 // orientation. A source tile is never used as an internal node identifier.
-class ImageryAdapter {
+class ImageryGrid {
   constructor(descriptor) {
     invariant(descriptor && ['global-geodetic', 'planar-tms', 'planar-single'].includes(descriptor.kind),
       'Unsupported imagery coordinate model')
@@ -47,11 +47,6 @@ class ImageryAdapter {
     return node.level + this.levelOffset
   }
 
-  samplingTile(node) {
-    const level = this.samplingLevel(node)
-    return {level, matrix: level + this.source.matrix_level_offset, row: node.row, column: node.column}
-  }
-
   bind(node, sourceLevel) {
     const samplingLevel = this.samplingLevel(node)
     const level = sourceLevel === undefined ? Math.min(samplingLevel, this.source.maximum_level) : sourceLevel
@@ -62,6 +57,32 @@ class ImageryAdapter {
     return {node, resource: {level, matrix: level + this.source.matrix_level_offset, row, column},
       uvScale: 1 / scale, uvOffset: [(node.column % scale) / scale, (node.row % scale) / scale],
       sourceId: this.source.id, effectivePixels: this.source.tile_size / scale}
+  }
+
+  requestTile(tile) {
+    return Object.assign({}, tile, {matrix: this.matrix(tile.level),
+      row: this.source.origin === 'bottom-left'
+        ? this.source.level_zero_rows * Math.pow(2, tile.level) - 1 - tile.row : tile.row})
+  }
+
+  quadrantCell(a, q, out = {}) {
+    invariant(Array.isArray(a) && a.length >= 3 && Number.isInteger(q) && q >= 0 && q < 4, 'Invalid draw quadrant')
+    out.level = a[0] + 1 + this.levelOffset; out.row = a[1] * 2 + (q >> 1); out.column = a[2] * 2 + (q & 1); return out
+  }
+  rootTiles() {
+    const out = []
+    for (let r = 0; r < this.source.level_zero_rows; ++r)
+      for (let c = 0; c < this.source.level_zero_columns; ++c) out.push({level: 0, row: r, column: c})
+    return out
+  }
+}
+
+// Object draws in the original Wasm renderer have textureNode anchors.
+// Lightweight cuts use grid cells directly and need no reverse mapping.
+class ImageryAdapter extends ImageryGrid {
+  samplingTile(node) {
+    const level = this.samplingLevel(node)
+    return {level, matrix: level + this.source.matrix_level_offset, row: node.row, column: node.column}
   }
 
   nodesForResource(tile) {
@@ -80,26 +101,9 @@ class ImageryAdapter {
     return result
   }
 
-  requestTile(tile) {
-    return Object.assign({}, tile, {matrix: this.matrix(tile.level),
-      row: this.source.origin === 'bottom-left'
-        ? this.source.level_zero_rows * Math.pow(2, tile.level) - 1 - tile.row : tile.row})
-  }
-
   prepareDraw(draw) {
     invariant(draw.textureNode, 'Mesh has no fixed CBDAM texture anchor')
     return Object.assign({}, draw, {texture: this.samplingTile(draw.textureNode)})
-  }
-
-  quadrantCell(a, q, out = {}) {
-    invariant(Array.isArray(a) && a.length >= 3 && Number.isInteger(q) && q >= 0 && q < 4, 'Invalid draw quadrant')
-    out.level = a[0] + 1 + this.levelOffset; out.row = a[1] * 2 + (q >> 1); out.column = a[2] * 2 + (q & 1); return out
-  }
-  rootTiles() {
-    const out = []
-    for (let r = 0; r < this.source.level_zero_rows; ++r)
-      for (let c = 0; c < this.source.level_zero_columns; ++c) out.push({level: 0, row: r, column: c})
-    return out
   }
 }
 
@@ -114,7 +118,8 @@ function cellCovers(a, c) {
 }
 function cellRectangle(c, t) {
   invariant(c && t && t.level <= c.level, 'Invalid tile coverage')
-  const s = 2 ** (c.level - t.level), u = 1 / s; return [u, u, (c.column - t.column * s) * u, (c.row - t.row * s) * u]
+  const u = 2 ** (t.level - c.level)
+  return [u, u, c.column * u - t.column, c.row * u - t.row]
 }
 function cellFromBinding(b) {
   const p = (typeof b.textureKey === 'string' ? b.textureKey : b.texture).split('/'), o = p[0] === 'imagery' ? 2 : 0
@@ -130,7 +135,7 @@ function sourceOptions(options) {
     level_zero_rows: 1, origin: 'top-left', minimum_level: 0,
     maximum_level: 17, matrix_level_offset: 0, url_template: options.url}, options.texture || {})
   texture.id = options.id
-  new ImageryAdapter(texture)
+  new ImageryGrid(texture)
   return {id: options.id, attribution: options.attribution || '', tileScheme: texture.kind,
     minimumLevel: texture.minimum_level, maximumLevel: texture.maximum_level,
     matrixLevelOffset: texture.matrix_level_offset, texture}
@@ -152,7 +157,7 @@ function endpoint(options) {
   return tile => urls[(tile.row + tile.column) % urls.length]
 }
 
-// resolveTile receives service coordinates from ImageryAdapter.requestTile.
+// resolveTile receives service coordinates from ImageryGrid.requestTile.
 function createTmsImagerySource(options) {
   const source = sourceOptions(options), base = endpoint(options)
   source.resolveTile = tile => base(tile).replace(/\{(z|x|y)\}/g,
@@ -178,6 +183,7 @@ function createWmtsImagerySource(options) {
 
 module.exports = {
   ImageryAdapter,
+  ImageryGrid,
   createTmsImagerySource,
   createWmtsImagerySource,
   tileKey,
