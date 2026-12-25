@@ -152,6 +152,9 @@ module.exports=async({evaluate,call,deadline})=>{
   for(const r of rows){
    assert(r.covered>=r.pixels*.99&&r.wrongSource===0,'Lost ground / wrong source: '+JSON.stringify(r))
    assert(r.rootTerrain<=r.covered*.05&&r.rootImagery<=r.covered*.05,'Global root in local outward preview: '+JSON.stringify(r))
+   // At notch eight (~4.2 km) the original L17 must already be gone.
+   // A missing local parent can leave an island outside the wheel pivot.
+   if(r.step>=8)assert(!r.imagery[17],'Old L17 during pullback: '+JSON.stringify(r))
    assert(r.pivot>100&&r.blurred<=r.pivot*.001,'Wheel pivot fell below the destination level: '+JSON.stringify(r))
    assert(r.regressed<=Math.max(8,r.retained*.001),'Retained ground flashed to a coarser ancestor: '+JSON.stringify(r))
    if(r.compared){
@@ -217,30 +220,31 @@ module.exports=async({evaluate,call,deadline})=>{
     const ok=render(time)
     if(!ok||!a.active||!submission)return ok
     const c=p.lastPaintedCut||p.displayedCut,spec=c?.spec,view=v.camera.getView()
-    if(a.label==='outward-sweep'){
-     // The regular quality histogram reports the coarser fade sampler.
-     // Check the incoming texture separately, even at zero blend weight.
+    const sweep=a.label==='outward-sweep'
+    if(sweep||a.label.startsWith('restart-')){
+     // The regular histogram takes the coarser level during a fade. A
+     // cached fine texture on either sampler can therefore go unnoticed.
      const incoming={},outgoing={}
-     const {all,levelMap:m,tags}=window.panQualityOracle(s,submission,true,true,true,(t,n)=>{
+     const level=key=>Number(key.split('/')[2])+(key.endsWith('/children')?1:0)
+     const {all,center,levelMap:m,tags}=window.panQualityOracle(s,submission,true,sweep,true,(t,n)=>{
       const sub=typeof t.part==='object'
       const prev=sub?t.part.previousTextureKey:t.draw.previous?.[t.part]?.textureKey
       const mix=sub?t.part.mix:t.draw.quadMix?.[t.part]??t.draw.mix
-      const z=t.texture.split('/')[2]
+      const z=level(t.texture)
       incoming[z]=(incoming[z]||0)+n
       if(prev&&mix<1){
-       const old=prev.split('/')[2]
+       const old=level(prev)
        outgoing[old]=(outgoing[old]||0)+n
       }
      })
-     const w=h.gl.drawingBufferWidth,i=4*(Math.floor(h.gl.drawingBufferHeight*.31)*w+Math.floor(w*.62))
-     const pivot=tags[m[i]+256*m[i+1]+65536*m[i+2]]
-     push('sweep',{at:performance.now(),cut:spec.id,range:view.rangeMeters,pivot:Number(pivot?.texture.split('/')[2]),
-      incoming,outgoing,wrongSource:all.wrongSource,coverage:all.covered/all.pixels,root:c===p.rootCut})
-     return ok
-    }
-    if(a.label.startsWith('restart-')){
-     const {all,center}=a.read()
-     push('restart',{cut:spec.id,view,imagery:all.imagery,center:center.imagery,wrongSource:all.wrongSource})
+     if(sweep){
+      const w=h.gl.drawingBufferWidth,i=4*(Math.floor(h.gl.drawingBufferHeight*.31)*w+Math.floor(w*.62))
+      const pivot=tags[m[i]+256*m[i+1]+65536*m[i+2]]
+      push('sweep',{at:performance.now(),cut:spec.id,range:view.rangeMeters,pivot:pivot&&level(pivot.texture),
+       incoming,outgoing,wrongSource:all.wrongSource,coverage:all.covered/all.pixels,root:c===p.rootCut})
+      return ok
+     }
+     push('restart',{cut:spec.id,view,imagery:all.imagery,center:center.imagery,incoming,outgoing,wrongSource:all.wrongSource})
     }
     push('frames',{at:performance.now(),view,draws:submission.draws.length,triangles:submission.draws.reduce((i,d)=>i+d.count/3,0),cut:spec?.id,root:c===p.rootCut})
     if(a.kind!=='outward'||!a.label.startsWith('outward-')||!spec||c===p.rootCut)return ok
@@ -425,7 +429,9 @@ module.exports=async({evaluate,call,deadline})=>{
      // includes new ground outside the previous view.
      const retained=Math.min(1,(2*farRange/f.view.rangeMeters)**2)
      assert(!f.wrongSource&&covered>0&&aligned>=.99*retained*covered,'Lost settled coverage during '+key)
-     assert(!Object.keys(f.imagery).some(z=>Number(z)>15),'Old detail during '+key+' '+JSON.stringify(f))
+     assert(Object.keys(f.incoming).length,'Missing visible imagery during '+key)
+     for(const levels of [f.imagery,f.incoming,f.outgoing])
+      assert(Object.keys(levels).every(z=>Number(z)<=15),'Old detail during '+key+' '+JSON.stringify(f))
     }
    }
   }else{

@@ -8,6 +8,15 @@
 
 ### Desktop Web v1 scope freeze · 2026-12-26
 
+For desktop release `515559cc1f5e`, the owner approved a one-release
+exception to the M4 timing gates listed in the [Web v1 decision](SDK_LIGHTWEIGHT_WEB_V1_20261226.md#签发判定).
+The previous walkthrough stands for the functional scope. The final condition
+is a new Direct and Worker check on this package for lingering or flashing
+fine imagery during and after zoom-out. Retain all original measurements,
+including failed gates. Keep the 1.25 px quality target, DOM input response,
+resource, B2, integrity and cleanup checks mandatory. This approval does
+not grant `milestone-m3-green` or change the criteria for another release.
+
 The owner accepted the functional walkthrough of `dba873f` and froze the Web v1
 feature set. Focus M3 and M4 on streaming performance, regressions, packaging
 integrity and verification of the same candidate on 18766. Defer new UI,
@@ -447,6 +456,10 @@ python3 -B scripts/verify_web_ux_benchmark.py \
 ---
 
 ### M4: Web App Productization & Full `18766` Verification Gate
+
+The [desktop Web v1 decision](SDK_LIGHTWEIGHT_WEB_V1_20261226.md#签发判定)
+applies to the named release only. The full numerical targets below remain
+the basis of the strict automated report.
 
 **Goal**: Polish the Web Demo App (`http://127.0.0.1:18766/demo/globe/` and `/demo/planar/`), HUD, and Diagnostics panel for real product use, verify **every single automated & live gate** against `18766` (WebGL1, WebGL2, Worker, Direct, Blue Marble, Tianditu, Planar, B2, 42 product cases, 8/8 offline UX cases, and bounded `--live-18766` UX validation with online cleanup proof), and complete manual interactive workstation sign-off BEFORE entering M5.
 

@@ -166,6 +166,8 @@ To evaluate both today's monolithic cut-swap SDK (ABI 54) and tomorrow's decoupl
 
 ### 4.6 当前 Web 发布验收口径（ABI 55 / Worker 9）
 
+桌面 Web v1 的 [签发记录](SDK_LIGHTWEIGHT_WEB_V1_20261226.md#签发判定) 单列负责人批准的计时例外，仅适用于 `515559cc1f5e`。原始分数、失败项和严格汇总退出码保持不变。缩远期间旧精细纹理残留、消退后重新出现或停稳后再交互时闪回均阻断签发。GPU 逐帧复核分别检查传入纹理和仍在混合的旧纹理，避免较粗的层级统计掩盖另一张精细纹理。
+
 Direct 和 Worker 分别按 [门槛定义](../tests/web_sdk/ux_streaming_common.js) 与 [回放计分](../tests/web_sdk/ux_streaming_driver.js) 验收。缩放和拉平的总显存峰值上限为 240 MiB，拉平的几何显存峰值上限为 30 MiB。
 
 - **SDK 输入响应**按 DOM 监听器接收至绘制提交的 P95 ≤ 16.7 ms 验收。Direct 与 Worker 各包含两段滚轮、再次拉平、旋转和混合操作。每个生效的可信输入须匹配首个成功提交对应相机姿态的非空屏幕帧。合并输入逐个计时，缺失匹配即失败。汇总见 `sdkDom`。

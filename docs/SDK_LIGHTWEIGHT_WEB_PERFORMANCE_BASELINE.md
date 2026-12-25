@@ -82,6 +82,8 @@ B2 用冻结的[北京斜视飞行](../testdata/benchmarks/beijing-oblique-fligh
 
 ### 工作站 18766 签收
 
+2026 年 12 月 26 日，负责人批准桌面 Web v1 发布包 `515559cc1f5e` 按[本版签发条件](SDK_LIGHTWEIGHT_WEB_V1_20261226.md#签发判定)复核。沿用上一版的功能走查结论，本包补验精细到粗的连续缩远、停稳再操作和反向放大。分别记录人工走查所用版本、本包自动复测和批准的计时例外。以下常规流程及全量报告继续保留。
+
 同一验证包部署到本机后台服务后顺序执行以下两项。`--deployed` 固定读取 `viewer_verify_output/lightweight_batch/verified-release/manifest.json`，核对站点、下载归档和六个在线用例。`--live-18766` 使用真实服务回放，单列网络波动、错误与清理结果。结束时所有测试创建的浏览器和配置目录须释放，服务保持运行，`upstreamSockets` 为空。
 
 ```bash
