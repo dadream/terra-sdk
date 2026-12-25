@@ -339,6 +339,37 @@ void test_ring_cap_convergence_no_waiting_stall() {
   (void)snapshot;
 }
 
+void test_ring_boundary_exchange_converges() {
+  // On this oblique view a parent at the ring boundary has only two
+  // charged children. Restoring both parent fragments frees no capacity.
+  const double pi = std::acos(-1.0);
+  globe_camera cam(6378000.0F, 1920, 937, static_cast<float>(pi / 6.0));
+  require(cam.set_target_degrees(117.0876, 36.2159), "ring boundary camera invalid");
+  cam.set_distance(16500.0);
+  cam.set_tilt_radians(-pi / 4.0);
+  cylindrical_lod_controller lod;
+  lod.configure(6378000.0, 64U, 40U, 8192U);
+  lod.set_data_level_count(31U);
+  const double threshold = 2.0 * std::tan(pi / 12.0) / 937.0 * 1.25;
+  lod_update_budget budget;
+  budget.maximum_change_count = 32U;
+  budget.maximum_priority_update_count = 256U;
+  budget.maximum_request_frontier_count = 32U;
+  budget.maximum_elapsed_milliseconds = 0.0;
+  budget.imagery_anchor_span = threshold * 256.0;
+  budget.maximum_imagery_anchor_depth = 15U;
+  budget.terminal_curvature_only = true;
+  budget.base_ring_radius_metres = 25.0 * 16500.0;
+  budget.base_ring_threshold = 0.015F;
+  budget.max_horizon_fragments = 150U;
+  budget.horizon_max_level = 18U;
+  const auto stats = run_to_convergence(lod, static_cast<float>(threshold), cam.snapshot(), budget, 320U);
+  require(stats.converged, "ring boundary kept alternating between split and merge");
+  const auto cut = summarize_cut(lod, stats.last.snapshot_revision, stats.last.patch_count);
+  require(cut.ring_fragments > 0U && cut.ring_fragments <= budget.max_horizon_fragments,
+          "ring boundary exchange violated fragment budget");
+}
+
 void test_oblique_131km_tilt45_convergence() {
   // Regression for interaction-coherent-worker (#127/#128): 131.3 km nadir ->
   // zoom-in -> zoom-out -> oblique tilt=45 deg must never stall in waiting or
@@ -444,6 +475,7 @@ int main() {
   test_fragment_caps_profiles();
   test_zero_404_data_cap_and_no_speculative_ring();
   test_ring_cap_convergence_no_waiting_stall();
+  test_ring_boundary_exchange_converges();
   test_oblique_131km_tilt45_convergence();
   test_visible_strictly_prioritized_over_base_ring();
   std::cout << "HorizonBaseRing native C++ tests passed\n";

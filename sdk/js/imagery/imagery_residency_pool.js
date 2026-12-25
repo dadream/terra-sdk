@@ -199,7 +199,7 @@ class ImageryResidencyPool {
   retireTile(s, r = 'manual') { const x = this._get(s); return x?.state === 'resident' ? (this._ret([x], r), true) : false }
   hasAllRoots(r) { return Array.isArray(r) && r.length > 0 && r.every(x => this.hasResident(x.level, x.row, x.column, !!x.atlas)) }
   _drain(r, n, l) {
-    this.uniformViews = null
+    this.uniformViews = this.measuredPreview = null
     this.settledVersion = undefined
     const res = [], flt = []
     for (const s of this.slots.values()) if (s.state === 'resident') res.push(s); else if (FLT.has(s.state)) flt.push(s)

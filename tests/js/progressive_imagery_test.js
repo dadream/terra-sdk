@@ -33,6 +33,21 @@ const source = {id: 'test-source'}
   assert.deepEqual(levels(),[17,15,8,8])
   const center = add(15,0)
   assert.deepEqual(levels(),[15,15,8,8])
+  // Keep moving before L15 settles. Even with L16 and L17 in cache,
+  // cold L14 must keep using L15 across geometry replacements.
+  const middle = add(16,0)
+  const finalView = {...camera, range:12751}
+  assert.equal(previewLevel(pool,finalView),preview)
+  const measured = previewLevel(pool,finalView,14)
+  for (const surface of [cut, {draws:[{quadrantCells:cut.draws[0].quadrantCells}]}]) {
+    resolver.resolveCut(surface,{maxLevel:17,targetByCell:measured})
+    assert.deepEqual(surface.draws[0].bindings.map(b=>b.texture.level),[15,15,8,8])
+    assert.equal(surface.activeFadeCount,0)
+  }
+  assert.equal(previewLevel(pool,finalView),measured)
+  assert.equal(previewLevel(pool,far),preview)
+  assert.equal(pool.uniformViews[0].level,17)
+  pool.retireTile(middle)
   pool.uniformViews = [{camera:far,level:15}, ...pool.uniformViews]
   for (const view of [{...far,longitude:117.001}, {...far,range:far.range*Math.exp(-.12)},
     {...far,tilt:-.72}, {...far,yaw:.05}]) {
@@ -62,6 +77,8 @@ const source = {id: 'test-source'}
   resolver.resolveCut(next,{targetByCell:previewLevel(pool,camera),enableFade:false})
   assert.equal(next.draws[0].bindings[0].texture.level,17)
   assert.deepEqual(levels(),[17,15,14,14])
+  pool.setEpoch(2)
+  assert.equal(previewLevel(pool,finalView),undefined)
   resolver.destroy()
   pool.destroy()
 }
@@ -894,6 +911,15 @@ async function keepDisplayedSource() {
     scene.imageryProjection = {camera:view}
     scene._resB(plan, {time:2})
     assert.equal(target, settled.lookup, 'The original pose must still use its settled terrain target')
+    // A replacement may already be staged with the range estimate when
+    // feedback from the displayed cut corrects it for the same projection.
+    const {previewLevel} = require('../../sdk/js/imagery/imagery_planner')
+    const staged = {resolved:[], pinnedByName:new Map(), spec:{...plan.spec, draws:[]}}
+    const measured = previewLevel(scene.imageryPool,view,12)
+    scene._resB(staged, {time:3})
+    assert.equal(target, measured)
+    assert.equal(target({level:15,row:0,column:0}).level,12)
+    assert.equal(pending.measuredPreview,undefined)
     scene.imageryProjection = null
     delete plan.spec.previewTarget
     settled.settled = {targetTiles:tiles}

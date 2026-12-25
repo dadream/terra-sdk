@@ -60,6 +60,18 @@ module.exports=async({evaluate,call,deadline})=>{
   await sleep(wait);row.after=await sample();save();return row
  }
  const setDelay=on=>evaluate(`fetch('/__interrupt-delay/${on?1:0}',{method:'POST'}).then(r=>r.ok)`)
+ async function coldTarget(){
+  // Startup can leave spare ancestors in the pool. Evict only L14 before
+  // the gesture. Keep all finer tiles and observe normal delivery thereafter.
+  report.coldTarget=await evaluate(`(()=>{
+   const pool=${viewer}.runtime.scene.imageryPool
+   let evicted=0
+   for(const s of pool.slots.values())if(s.level===14&&s.state==='resident'&&!s.fadePinCount&&pool.retireTile(s))++evicted
+   return {evicted,levels:pool.occupiedLevels}
+  })()`)
+  const levels=report.coldTarget.levels
+  assert(!levels.includes(14)&&levels.includes(15)&&levels.includes(17),'Expected cold L14 and warm L15/L17: '+levels)
+ }
  async function inspectVisual(name,final){
   return evaluate(`(()=>{
    const a=window.__visualAudit,rows=a.pixels.filter(x=>x.label===${JSON.stringify(name)})
@@ -190,10 +202,32 @@ module.exports=async({evaluate,call,deadline})=>{
    h.drawBatch=(frame,offscreen)=>{const ok=draw(frame,offscreen);if(ok&&!offscreen)submission={...frame,draws:frame.draws.slice()};return ok}
    a.read=()=>window.panQualityOracle(s,submission,true)
    a.restart=[]
+   a.sweep=[]
    s.render=function(time){
     const ok=render(time)
     if(!ok||!a.active||!submission)return ok
     const c=p.lastPaintedCut||p.displayedCut,spec=c?.spec,view=v.camera.getView()
+    if(a.label==='outward-sweep'){
+     // The regular quality histogram reports the coarser fade sampler.
+     // Check the incoming texture separately, even at zero blend weight.
+     const incoming={},outgoing={}
+     const {all,levelMap:m,tags}=window.panQualityOracle(s,submission,true,true,true,(t,n)=>{
+      const sub=typeof t.part==='object'
+      const prev=sub?t.part.previousTextureKey:t.draw.previous?.[t.part]?.textureKey
+      const mix=sub?t.part.mix:t.draw.quadMix?.[t.part]??t.draw.mix
+      const z=t.texture.split('/')[2]
+      incoming[z]=(incoming[z]||0)+n
+      if(prev&&mix<1){
+       const old=prev.split('/')[2]
+       outgoing[old]=(outgoing[old]||0)+n
+      }
+     })
+     const w=h.gl.drawingBufferWidth,i=4*(Math.floor(h.gl.drawingBufferHeight*.31)*w+Math.floor(w*.62))
+     const pivot=tags[m[i]+256*m[i+1]+65536*m[i+2]]
+     push('sweep',{cut:spec.id,range:view.rangeMeters,pivot:Number(pivot?.texture.split('/')[2]),
+      incoming,outgoing,wrongSource:all.wrongSource,coverage:all.covered/all.pixels,root:c===p.rootCut})
+     return ok
+    }
     if(a.label.startsWith('restart-')){
      const {all,center}=a.read()
      push('restart',{cut:spec.id,view,imagery:all.imagery,center:center.imagery,wrongSource:all.wrongSource})
@@ -247,7 +281,35 @@ module.exports=async({evaluate,call,deadline})=>{
    return true
   })()`)
   report.initial=await until('initial precise view',s=>terminal(s)&&close(s.view.rangeMeters,kind==='outward'?nearRange:4202.3),45000)
-  if(kind==='outward'){
+  if(path.basename(dir).startsWith('interaction-outward-sweep-')){
+   // One unbroken 17.25-notch pullback. The range estimate is L15 but
+   // measurement gives L14. Keep the measured destination cold.
+   assert.equal(report.initial.scene.imagery.coherence.uniformLevel,17)
+   assert(await setDelay(true))
+   await coldTarget()
+   const range=nearRange*Math.exp(17.25*.12)
+   await act('outward-sweep',async()=>{await wheel(120,17);await wheel(30,1)})
+   try{
+    report.final=await until('continuous pullback',s=>terminal(s)&&close(s.view.rangeMeters,range,.03),30000)
+   }finally{
+    report.sweep=await evaluate('window.__visualAudit.sweep')
+    save()
+   }
+   let sawMiddle=false,sawTarget=false,clearedFine=false,clearedMiddle=false
+   for(const f of report.sweep){
+    assert(!f.root&&!f.wrongSource&&f.coverage>=.99&&f.pivot,'Lost coverage during sweep')
+    if(f.pivot===15)sawMiddle=true
+    if(sawMiddle)assert(!f.incoming[17]&&!f.incoming[16],'Fine imagery rebound: '+JSON.stringify(f))
+    if(clearedFine)assert(!f.outgoing[17],'Old fade restarted: '+JSON.stringify(f))
+    if(sawTarget)assert.equal(f.pivot,14,'Measured level lost on replacement: '+JSON.stringify(f))
+    if(clearedMiddle)assert(!f.incoming[15]&&!f.outgoing[15],'Intermediate imagery rebound: '+JSON.stringify(f))
+    if(sawMiddle&&!f.outgoing[17])clearedFine=true
+    if(close(f.range,range,.03)&&f.pivot===14)sawTarget=true
+    if(sawTarget&&!f.incoming[15]&&!f.outgoing[15])clearedMiddle=true
+   }
+   assert(sawMiddle&&sawTarget&&clearedFine&&clearedMiddle&&new Set(report.sweep.map(f=>f.cut)).size>1)
+   assert.equal(report.final.scene.imagery.coherence.uniformLevel,14)
+  }else if(kind==='outward'){
    report.nearPixels=await evaluate('window.__visualAudit.read()')
    assert((report.nearPixels.all.imagery['17']||0)>=report.nearPixels.all.covered*.999,'Starting surface not fully fine')
    assert(await setDelay(true))
@@ -308,8 +370,8 @@ module.exports=async({evaluate,call,deadline})=>{
     // delivery interval, including frames after the wheel has stopped.
     const coarsen=name==='coarsen'
     if(coarsen){
-     assert(await evaluate('!'+viewer+'.runtime.scene.imageryPool.occupiedLevels.includes(14)'))
      assert(await setDelay(true))
+     await coldTarget()
     }
     const action=await act(key,gesture)
     const end=await until(key,s=>terminal(s)&&s.presented!==action.before.presented,coarsen?50000:30000)

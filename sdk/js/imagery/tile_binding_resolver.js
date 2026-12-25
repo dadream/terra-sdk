@@ -72,10 +72,17 @@ class TileBindingResolver{
     for(let q=0;q<4;++q){const x=st.qs[b+q];pr[q]=x.pb||x.b;qm[q]=x.ps?x.m:1}
     d.previous=pr;d.mix=mm;d.quadMix=qm
   }
-  _fk(pr,nx,ef,sc){
+  _resident(s){
     const p=this.pool
-    return!!(pr&&nx&&ef&&!sc&&this.fadeDurationMs>0&&pr.sourceToken===p.sourceToken&&
-      pr.epoch===p.epoch&&pr.state==='resident'&&pr.handle!==nx.handle)
+    return s&&s.sourceToken===p.sourceToken&&s.epoch===p.epoch&&s.state==='resident'
+  }
+  _fk(pr,nx,ef,sc){
+    return nx&&ef&&!sc&&this.fadeDurationMs>0&&this._resident(pr)&&pr.handle!==nx.handle
+  }
+  _advanceFade(st,x,now,enabled=true){
+    const valid=this._resident(x.ps),dur=this.fadeDurationMs
+    if(!valid||!enabled||dur<=0||now-x.t>=dur)this._cf(st,x,valid)
+    else x.m=_mx(0,_mn(1,(now-x.t)/dur))
   }
   _as(st,di,q,nx,now,ef,sc){
     const t=this,qs=st.qs[di*4+q],d=st.cut.draws[di],pr=qs.s
@@ -89,18 +96,18 @@ class TileBindingResolver{
   }
   _pk(qs,ml,tgt,ad){
     const p=this.pool,pr=qs.s
-    const ok=!!(pr&&pr.sourceToken===p.sourceToken&&pr.epoch===p.epoch&&pr.state==='resident'&&cellCovers(pr,qs.c))
+    const ok=this._resident(pr)&&cellCovers(pr,qs.c)
     if(tgt){
       const x=tgt.get?tgt.get(tileKey(qs.c)):typeof tgt==='function'?tgt(qs.c):null
       if(x){
         const ex=p.getResident(x.level,x.row,x.column,!!x.atlas)
         if(ex)return ex
-        // During a pullback keep the last measured scale until this
-        // parent arrives. Replacement geometry has no prior binding.
+        // A continuous pullback can cross several resident levels before
+        // settling. Prefer the closest finer cover, even on a fresh cut.
         const last=p.uniformViews?.[0]?.level
-        if(!ad&&last>x.level&&last<=ml&&last<=qs.c.level){
-          const c=parentCell(qs.c,last)
-          const held=p.getResident(last,c.row,c.column)
+        for(let z=x.level+1;!ad&&z<=last&&z<=ml&&z<=qs.c.level;++z){
+          const c=parentCell(qs.c,z)
+          const held=p.getResident(z,c.row,c.column)
           if(held)return held
         }
       }
@@ -130,7 +137,7 @@ class TileBindingResolver{
     return this._ras
   }
   _rSub(st,di,d,o,now){
-    const t=this,p=t.pool,sb=st.subs.get(di),a=o.adapter||t.adapter,dur=t.fadeDurationMs
+    const t=this,p=t.pool,sb=st.subs.get(di),a=o.adapter||t.adapter
     const{maxLevel:ml=Infinity,targetByCell:tgt=null,settledCoherent:sc=false,allowDowngrade:ad=false,
       enableFade:ef=true,projection:proj=null,targetPixelError:tpe=1.25,maxSubGridDepth:msd=5,geometryMetric:gm=null,subtileTable:tb=null}=o
     const table=tb||_gsit(msd,d.subtileDimension||64),lo=a?a.levelOffset:0
@@ -147,11 +154,7 @@ class TileBindingResolver{
         cs.s=nx
         if(t._fk(pr,nx,ef,sc))t._fade(st,cs,pr,now)
         else t._cf(st,cs,1)
-      }else if(cs.ps){
-        const inv=cs.ps.state!=='resident'||cs.ps.epoch!==p.epoch||cs.ps.sourceToken!==p.sourceToken
-        if(inv||!ef||sc||dur<=0||now-cs.t>=dur)t._cf(st,cs,!inv)
-        else cs.m=_mx(0,_mn(1,(now-cs.t)/dur))
-      }
+      }else if(cs.ps)t._advanceFade(st,cs,now,ef&&!sc)
       // A resident tile often covers many neighboring patches. Only fades
       // need a per-cell record with a previous texture and a start time.
       const cached=!cs.ps&&t.stableTiles.get(nx)
@@ -245,16 +248,15 @@ class TileBindingResolver{
   }
   _sf(st,now){
     if(!st.af)return false
-    const t=this,p=t.pool,dur=t.fadeDurationMs;let ch=false
+    const t=this,dur=t.fadeDurationMs;let ch=false
     for(const di of st.fad){
       const sb=st.subs.get(di),d=st.cut.draws[di]
       if(sb){
         let any=false,mm=1
         for(const cs of sb.cells.values()){
-          const pr=cs.ps;if(!pr)continue
-          const inv=pr.state!=='resident'||pr.epoch!==p.epoch||pr.sourceToken!==p.sourceToken
-          if(inv||dur<=0||now-cs.t>=dur)t._cf(st,cs,!inv)
-          else{cs.m=_mx(0,_mn(1,(now-cs.t)/dur));any=true;if(cs.m<mm)mm=cs.m}
+          if(!cs.ps)continue
+          t._advanceFade(st,cs,now)
+          if(cs.ps){any=true;if(cs.m<mm)mm=cs.m}
           ch=true
         }
         if(_ia(d.subtiles))for(const s of d.subtiles){
@@ -264,10 +266,8 @@ class TileBindingResolver{
         d.mix=any?mm:1;if(!any)st.fad.delete(di);continue
       }
       for(let q=0;q<4;++q){
-        const qs=st.qs[di*4+q],pr=qs.ps;if(!pr)continue
-        const inv=pr.state!=='resident'||pr.epoch!==p.epoch||pr.sourceToken!==p.sourceToken
-        if(inv||dur<=0||now-qs.t>=dur)t._cf(st,qs,!inv)
-        else qs.m=_mx(0,_mn(1,(now-qs.t)/dur))
+        const qs=st.qs[di*4+q];if(!qs.ps)continue
+        t._advanceFade(st,qs,now)
         ch=true
       }
       t._sd(st,di,d)

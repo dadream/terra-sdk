@@ -1372,15 +1372,18 @@ struct cylindrical_lod_controller::implementation {
     }
   }
 
-  bool can_coarsen(std::size_t level, const node& parent) const {
+  bool can_coarsen(std::size_t level, const node& parent,
+                   std::size_t* ring_gain = nullptr) const {
     if (parent.leaf || level + 1U >= levels.size()) {
       return false;
     }
     const auto& children = levels[level + 1U];
+    int gain = 0;
     for (std::size_t fragment = 0U; fragment < 2U; ++fragment) {
       if (!parent.has_fragment[fragment]) {
         continue;
       }
+      --gain;  // Restoring this parent fragment consumes one ring slot.
       for (std::size_t child_index = 0U; child_index < 2U;
            ++child_index) {
         // Cylindrical wrapping changes the child's parent corners only.
@@ -1389,9 +1392,28 @@ struct cylindrical_lod_controller::implementation {
         if (found == children.end() || !found->second.leaf) {
           return false;
         }
+        // Ring membership is per diamond. Only the side owned by this
+        // parent disappears, even if the other side is also charged.
+        if (found->second.accounted_ring_fragment_mask) ++gain;
       }
     }
+    // A zero-gain merge is still valid for ordinary terrain coarsening.
+    if (ring_gain) *ring_gain = static_cast<std::size_t>(std::max(0, gain));
     return true;
+  }
+
+  std::size_t ring_savings(const candidate& victim) const {
+    // Look up the current masks after the priority scan. A parent can be
+    // classified before its children on a camera change.
+    const auto& nodes = levels[victim.level];
+    const auto parent = nodes.find(victim.id);
+    std::size_t gain = 0U;
+    if (parent != nodes.end()) can_coarsen(victim.level, parent->second, &gain);
+    return gain;
+  }
+
+  bool can_reduce_ring(const candidate& victim) const {
+    return protected_priority({victim.level, victim.id}) == 0.0F && ring_savings(victim);
   }
 
   float request_priority(const resource_key& request) const {
@@ -1558,6 +1580,7 @@ struct cylindrical_lod_controller::implementation {
       // that loss. Required refinement dependencies remain protected.
       if (!affordable_error(found->second.priority)) break;
       if (!affordable_error(protected_priority({victim.level, victim.id}))) continue;
+      if (ring_only && !ring_savings(victim)) continue;
       if (victim.level + 1U >= active_level && victim.level + 1U <= request.first) {
         const auto child = levels[victim.level + 1U].find(path[victim.level + 1U]);
         if (child != levels[victim.level + 1U].end()) {
@@ -1662,10 +1685,11 @@ struct cylindrical_lod_controller::implementation {
     return ring_fragments_after_split(level, leaf, view);
   }
 
-  bool has_reclaimable_ring_victim(float request_prio, const request_cursor* cursor = nullptr,
-                                   std::size_t needed = 1U) const {
+  bool ring_capacity(float request_prio, std::size_t projected,
+                     const request_cursor* cursor = nullptr) const {
+    if (projected <= evaluated_max_horizon_fragments) return true;
     const float maximum_loss = request_prio * 0.75F;
-    std::size_t available = 0U;
+    std::size_t available = evaluated_max_horizon_fragments;
     for (const candidate& victim : reclaimable_ring_coarsenings) {
       const auto found = evaluated_patches.find({victim.level, victim.id});
       if (found == evaluated_patches.end()) continue;
@@ -1687,7 +1711,8 @@ struct cylindrical_lod_controller::implementation {
         }
         if (on_path) continue;
       }
-      if (++available >= needed) return true;
+      available += ring_savings(victim);
+      if (available >= projected) return true;
     }
     return false;
   }
@@ -1718,10 +1743,8 @@ struct cylindrical_lod_controller::implementation {
         evaluated_base_ring_radius_metres > 0.0 && evaluated_max_horizon_fragments > 0U) {
       const std::size_t projected = projected_ring_fragments(level, current->second, view);
       if (projected > evaluated_max_horizon_fragments) {
-        const std::size_t needed = (projected - evaluated_max_horizon_fragments + 1U) / 2U;
         const auto goal = evaluated_patches.find(request);
-        if (goal != evaluated_patches.end() &&
-            has_reclaimable_ring_victim(goal->second.priority, nullptr, needed)) {
+        if (goal != evaluated_patches.end() && ring_capacity(goal->second.priority, projected)) {
           reclaimed = reclaim_for_refinement(request, level, path, change_count, clock, true);
         }
         if (!reclaimed) {
@@ -1993,9 +2016,7 @@ struct cylindrical_lod_controller::implementation {
             const auto node_it = levels[next.level].find(next.id);
             if (node_it != levels[next.level].end()) {
               const std::size_t projected = projected_ring_fragments(next.level, node_it->second, ring_view);
-              if (projected > evaluated_max_horizon_fragments &&
-                  !has_reclaimable_ring_victim(patch->second.priority, nullptr,
-                      (projected - evaluated_max_horizon_fragments + 1U) / 2U)) {
+              if (!ring_capacity(patch->second.priority, projected)) {
                 continue;
               }
             }
@@ -2024,9 +2045,8 @@ struct cylindrical_lod_controller::implementation {
         if (!requests.inherited_visible &&
             evaluated_base_ring_radius_metres > 0.0 &&
             evaluated_max_horizon_fragments > 0U &&
-            ring_fragments_after_split(level, found->second, ring_view) >
-                evaluated_max_horizon_fragments &&
-            !has_reclaimable_ring_victim(requests.inherited_priority, &requests)) {
+            !ring_capacity(requests.inherited_priority,
+                           ring_fragments_after_split(level, found->second, ring_view), &requests)) {
           finish_dependency(refinement_readiness::unavailable);
           continue;
         }
@@ -2395,7 +2415,7 @@ struct cylindrical_lod_controller::implementation {
       for (auto it = reclaimable_ring_coarsenings.begin();
            it != reclaimable_ring_coarsenings.end(); ++it) {
         const auto victim = *it;
-        if (protected_priority({victim.level, victim.id}) > 0.0F) continue;
+        if (!can_reduce_ring(victim)) continue;
         if (coarsen(victim.level, victim.id, true)) {
           ++changes;
           coarsened_any = true;
@@ -2456,9 +2476,7 @@ struct cylindrical_lod_controller::implementation {
         horizon_ring_fragments > evaluated_max_horizon_fragments &&
         std::any_of(reclaimable_ring_coarsenings.begin(),
                     reclaimable_ring_coarsenings.end(),
-                    [&](const candidate& c) {
-                      return protected_priority({c.level, c.id}) == 0.0F;
-                    });
+                    [&](const candidate& c) { return can_reduce_ring(c); });
     const bool topology_pending = !ready_coarsenings.empty() ||
         (!coarsening_only && !ready_refinements.empty()) ||
         ring_over_cap ||

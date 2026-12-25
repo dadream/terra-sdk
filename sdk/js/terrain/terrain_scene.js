@@ -223,9 +223,10 @@ class TerrainScene{
     const s=!reproject&&t.settledImagery?.plan===p&&t.settledImagery.images===pl.sourceToken&&t.settledImagery.locked?t.settledImagery:null
     if(t.flightActive&&w.synced&&!w.activeFadeCount&&w.boundResidencyVersion===pl.residencyVersion&&w.boundSourceToken===pl.sourceToken&&w.boundEpoch===pl.epoch&&w.boundImageryVersion===pl.imageryVersion&&(s?w.sr===s:!w.sr)&&(!t._st||w.proj===pr))return{fading:false}
     const fs=++t._pf;pl.advanceFrame(fs)
-    // Reuse the scale preference for the lifetime of this projection.
+    // A staged cut can predate GPU feedback for the same projection.
     let target=p.spec.previewTarget
     if(reproject)target=previewLevel(pl,view)
+    else if(target&&c&&pl.measuredPreview?.view===c)target=previewLevel(pl,c)
     const o={nowMs:f.time,frameSerial:fs,maxLevel:t.tileResolver.adapter.source.maximum_level,targetByCell:s?s.lookup:target,
       settledTargets:s?.doms,settledAncestors:s?.anc,settledCoherent:!!s,allowDowngrade:!!s,enableFade:!s&&w.synced,force:!!s&&!w.synced,...t._subO(pr,w)}
     const r=t.tileResolver.resolveCut(w,o);w.sr=s;w.proj=pr

@@ -506,6 +506,7 @@ def main():
         cases[f'interaction-taian-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
         cases[f'interaction-interrupt-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
         cases[f'interaction-outward-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'interaction-outward-sweep-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
         cases[f'interaction-orbit-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
         cases[f'interaction-orbit-tilt-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
         cases[f'interaction-orbit-resident-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
@@ -659,7 +660,9 @@ def check_pixels(case,name):
     if name.startswith(('interaction-outward-', 'interaction-orbit-')):
         data=json.loads((case/'case.json').read_text())
         assert data['final']['scene']['coverage']['current']
-        if data['kind']=='outward':
+        if name.startswith('interaction-outward-sweep-'):
+            assert data['sweep'] and data['final']['scene']['imagery']['coherence']['uniformLevel']==14
+        elif data['kind']=='outward':
             assert len(data['visual'])==2 and all(row['rows'] for row in data['visual'])
         else:
             assert data['orbit']['cold']['changes']>=12 and data['orbit']['newPullback']['changes']>=12

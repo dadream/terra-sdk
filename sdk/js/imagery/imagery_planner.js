@@ -1,5 +1,5 @@
 'use strict'
-const{max:_mx,min:_mn,floor:_fl}=Math,{isInteger:_ii,isFinite:_if}=Number
+const{max:_mx,min:_mn,floor:_fl,abs}=Math,{isInteger:_ii,isFinite:_if}=Number
 const {rgbaBytes} = require('./texture_bytes')
 const {RequestQueue} = require('../runtime/request_queue')
 const {tileKey, parentCell} = require('./terra_imagery_adapter')
@@ -217,19 +217,23 @@ function planSourceCoverage(tiles, before, next) {
 // Reuse each lookup so the resolver can skip unchanged patches on a pan.
 const levelLookups = []
 function previewLevel(pool, view, level) {
+  // All cuts for one projection share its camera snapshot. Keep GPU
+  // feedback separate from settled history until the tiles are ready.
+  if (level > 0) pool.measuredPreview = {view, level}
+  else if (view && pool.measuredPreview?.view === view) level = pool.measuredPreview.level
   if (!level) {
     const last = pool.uniformViews?.[0]
     if (!last || view.model) return
     const compatible = c => c.width === view.width && c.height === view.height &&
       c.verticalFov === view.verticalFov && c.model === view.model
     const prior = pool.uniformViews.find(({camera:v}) => compatible(v) &&
-      v.yaw === view.yaw && v.tilt === view.tilt && Math.abs(v.range-view.range)<.001 &&
-      Math.abs(v.longitude-view.longitude)+Math.abs(v.latitude-view.latitude)<.00001)
+      v.yaw === view.yaw && v.tilt === view.tilt && abs(v.range-view.range)<.001 &&
+      abs(v.longitude-view.longitude)+abs(v.latitude-view.latitude)<.00001)
     if (prior) level = prior.level
     else {
       const c = last.camera
       // A large pitch change exposes a different foreground footprint.
-      if (!compatible(c) || Math.abs(c.tilt-view.tilt) > view.verticalFov / 2) return
+      if (!compatible(c) || abs(c.tilt-view.tilt) > view.verticalFov / 2) return
       const steps = Math.log2(c.range / view.range)
       level = last.level + (steps > 0 ? Math.round(steps) : Math.ceil(steps))
     }
@@ -292,7 +296,7 @@ function retainsZoom(before, view, radius, turning = false, inward = false) {
   const angle = turning ? before.verticalFov : 0
   if (before.model !== view.model || (before.range !== view.range &&
       !(inward && before.range > view.range && before.range <= 4 * view.range)) ||
-      Math.abs(view.tilt - before.tilt) > angle || Math.abs(view.yaw - before.yaw) > angle ||
+      abs(view.tilt - before.tilt) > angle || abs(view.yaw - before.yaw) > angle ||
       before.width !== view.width || before.height !== view.height ||
       before.verticalFov !== view.verticalFov || before.targetHeight !== view.targetHeight) return false
   const x = ((view.longitude - before.longitude + 540) % 360 - 180) * Math.cos(before.latitude * Math.PI / 180)
@@ -307,14 +311,14 @@ function zoomFootprint(view, previous, radius, grid, target, ground, turning = f
   if (!previous?.error || !radius || view.model || view.range <= 0 || view.range > 70000) return []
   const before = previous.camera, ratio = before.range / view.range
   if (before.width !== view.width || before.height !== view.height ||
-      before.verticalFov !== view.verticalFov || Math.abs(view.latitude) > 80) return []
-  const tilt = Math.abs(view.tilt), f = Math.tan(view.verticalFov / 2)
+      before.verticalFov !== view.verticalFov || abs(view.latitude) > 80) return []
+  const tilt = abs(view.tilt), f = Math.tan(view.verticalFov / 2)
   const oblique = view.tilt < (turning ? -.6 : -.9) && tilt < 1.45 &&
-    Math.abs(before.tilt) < .45 && ratio > .9 && ratio <= 3
+    abs(before.tilt) < .45 && ratio > .9 && ratio <= 3
   if (turning && !oblique) return []
   if (!oblique && (ratio < 1.8 || ratio > 12 || (turning ? tilt > .9 : tilt > .4 ||
-      Math.max(Math.abs(view.tilt - before.tilt), Math.abs(view.yaw - before.yaw)) > .05))) return []
-  const scale = oblique ? (1 + .8 * f * Math.tan(tilt)) / (1 + .8 * f * Math.tan(Math.abs(before.tilt))) : 1
+      _mx(abs(view.tilt - before.tilt), abs(view.yaw - before.yaw)) > .05))) return []
+  const scale = oblique ? (1 + .8 * f * Math.tan(tilt)) / (1 + .8 * f * Math.tan(abs(before.tilt))) : 1
   const level = previous.level + Math.ceil(Math.log2(ratio * scale * previous.error / target))
   if (level < previous.level || level === previous.level && (!oblique || turning) || level > grid.maximum_level) return []
   const rows = grid.level_zero_rows * 2 ** level, cols = grid.level_zero_columns * 2 ** level
@@ -329,7 +333,7 @@ function zoomFootprint(view, previous, radius, grid, target, ground, turning = f
     let h = 0
     if (bounds && bounds.span < view.range) {
       const dh = (bounds.minimum + bounds.maximum) / 2 - (view.targetHeight || 0)
-      if (Math.abs(dh) < view.range * c) h = dh
+      if (abs(dh) < view.range * c) h = dh
     }
     const tiles = new Map()
     for (let i = 0; i < 10; ++i) {
@@ -351,7 +355,7 @@ function zoomFootprint(view, previous, radius, grid, target, ground, turning = f
     }
     return [...tiles.values()].sort((a, b) => b.weight - a.weight)
   }
-  const half = (tilt > .05 || Math.abs(view.yaw) > .05 ? .5 : .9) * f * view.range * deg
+  const half = (tilt > .05 || abs(view.yaw) > .05 ? .5 : .9) * f * view.range * deg
   const h = half * rows / 180, w = half * aspect / lon * cols / 360
   const first = _fl(centerR - h), last = _fl(centerR + h)
   const left = _fl(centerC - w), right = _fl(centerC + w)
@@ -400,7 +404,7 @@ function planPreview(view, radius, grid, target, ground, pool, unavailable, turn
   if (turning && previous && view.tilt > -1.4 && previous.tilt > view.tilt) {
     const delta = previous.tilt - view.tilt
     const yaw = (view.yaw - previous.yaw + 3 * Math.PI) % (2 * Math.PI) - Math.PI
-    const pivot = Math.abs(yaw) < 1e-6 && view.longitude === previous.longitude &&
+    const pivot = abs(yaw) < 1e-6 && view.longitude === previous.longitude &&
       view.latitude === previous.latitude && view.targetHeight === previous.targetHeight && view.range === previous.range
     // During a fast, fixed-axis sweep a one-screen prediction still
     // starts requests for terrain the bottom edge has already passed.
@@ -470,7 +474,7 @@ function gestureRequests(waves, pool, view, preview, limit, radius) {
   // When a centered zoom still fits the last measured footprint, its
   // center needs no new coverage. The moving edges may be gone by the time
   // another pair of speculative requests could reach the screen.
-  if (radius > 0 && p && view && !view.model && Math.abs(view.tilt) < .05 &&
+  if (radius > 0 && p && view && !view.model && abs(view.tilt) < .05 &&
       p.range > view.range && retainsZoom(p, view, radius, false, true)) return []
   const tilting = p && view && p.tilt > view.tilt && p.yaw === view.yaw && p.model === view.model &&
     p.longitude === view.longitude && p.latitude === view.latitude && p.targetHeight === view.targetHeight &&
