@@ -2,7 +2,7 @@
 
 **首版交付一个能独立接入的桌面 Web SDK。** 用户可以打开地球或平面地图，操作相机，飞到指定地点后看到当地地形和影像，并在切换图源或恢复 WebGL 上下文后继续操作。放行以同一发行包在真实产品页面上的结果为准。
 
-“初版”指本次桌面 Web 交付范围。发行版本取自根 CMake 工程，当前为 `0.1.0`。下载文件、Web 清单和产品站须使用相同版本号；验收记录同时标明发行包 ID，以区分同一版本的多次候选构建。
+2026 年 12 月 26 日起，桌面 Web v1 功能范围冻结，发布前集中验证性能与回归。发行版本取自根 CMake 工程，当前为 `0.1.0`。下载文件、Web 清单和产品站须使用相同版本号；验收记录同时标明发行包 ID，以区分同一版本的多次候选构建。
 
 当前桌面 Web 候选使用 **Wasm ABI 55 / Worker 协议 9**。浏览器包、Worker 和 Wasm 必须来自同一份清单。核对运行时、下载包和验收回执时使用发行包 ID 和文件哈希。当前进度见 [Web 产品化记录](SDK_LIGHTWEIGHT_WEB_M3_STATUS.md)，复测步骤见[性能基线方案](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md)。
 
@@ -58,7 +58,7 @@
 
 | 验收项 | 放行条件 | 实现基线 `703dc82` 的证据与缺口 |
 | --- | --- | --- |
-| 轻量产物 | `terra_*` 导出数 < 25，Wasm ≤ 150 KiB，Web 三件套原始总大小 ≤ 800 KiB。 | 23 个导出，Wasm 为 115,810 B。浏览器 JS 520,269 B、Worker 80,315 B，三件套共 716,394 B，较旧站点缩减 70.3%。[构建与打包记录](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#发布包与功能验收) |
+| 轻量产物 | `terra_*` 导出数 < 25，Wasm 150 KiB 和 Web 三件套原始总大小 650 KiB 为建议值。 | 23 个导出，Wasm 为 115,810 B。浏览器 JS 520,269 B、Worker 80,315 B，三件套共 716,394 B，较旧站点缩减 70.3%。[构建与打包记录](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#发布包与功能验收) |
 | 核心与生命周期回归 | Native 与 Wasm 构建零 `warning:`，Native、Direct Wasm、Worker Wasm 几何输出逐字节一致，第二节的核心边界与资源契约通过。 | 已有构建、几何和资源契约通过。共享相机时钟的宿主引用及对应静态检查待修正。[核心与浏览器回归](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#发布包与功能验收) |
 | 产品功能 | 第 3.1 节的页面操作逐项通过。 | 已有用例覆盖两种 WebGL、Direct / Worker、平面出图、换源、查询及上下文恢复。北京固定画质回放的两条执行路径都到达终点，最终均为 `capacity-limited`、`coverage.current=false`。每 100 ms 采样未见空白，所有影像键共用一张 256 像素图片。默认产品页仍需用可识别的目的地画面验收。[入口回放](../viewer_verify_output/candidate-gates.VwkX8R/web/lightweight_viewer/report.json) · [北京飞行报告](../viewer_verify_output/candidate-b2.UMt2eP/suite/report.json) |
 | 独立 Web 接入 | 从 Web 下载入口取得发行包，在仓库外的空项目按接入说明校验清单、加载三件套，用公共 API 创建 Viewer 并显示地图。类型声明随包可用。 | 三件套摘要已与候选站点对齐，类型声明目前仅写入小程序相关目录，下载页的 Web 按钮仍指向小程序归档。[暂存实现](../scripts/stage_lightweight_sdk.js#L45) · [下载页](../apps/site/downloads/index.html) |

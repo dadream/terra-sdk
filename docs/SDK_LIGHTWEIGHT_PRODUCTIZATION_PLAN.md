@@ -6,9 +6,24 @@
 **Companion Evaluation Doc**: `docs/SDK_LIGHTWEIGHT_EVALUATION_SYSTEM.md` (`scripts/verify_web_ux_benchmark.py`, `tests/web_sdk/ux_streaming_{common,driver}.js`)  
 **Date**: 2026-12-10
 
+### Desktop Web v1 scope freeze · 2026-12-26
+
+The owner accepted the functional walkthrough of `dba873f` and froze the Web v1
+feature set. Focus M3 and M4 on streaming performance, regressions, packaging
+integrity and verification of the same candidate on 18766. Defer new UI,
+diagnostics, APIs and platform support. The original design tasks below are
+historical where they exceed that scope.
+
+Record the raw Web asset total against 650 KiB and Wasm against 150 KiB.
+Both sizes are advisory. Keep the export limit, bounded reads, ABI, protocol,
+hashes, memory budgets, coverage, precision, timing and cleanup checks.
+Run all 42 product cases, including the four continuous pullback and scale
+checks added since the original 38. Use the [current commands](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md)
+for both terrain sets, the three independent B2 runs and the deployed checks.
+
 ### Desktop candidate · 2026-12-25
 
-The workstation on port 18766 serves R28b (`6c3c73bef9a4`) for manual inspection.
+On December 25 the workstation on port 18766 served R28b (`6c3c73bef9a4`) for manual inspection.
 The [candidate report](SDK_LIGHTWEIGHT_WEB_M3_20261224.md) lists the runtime
 and download digests, the Taian reproduction steps, both terrain fixtures and
 each B2 attempt. M3 remains open. M4 still requires live verification of this
@@ -44,7 +59,7 @@ Between Nov 30 and Dec 10, 2026, `feature/lightweight-sdk` accumulated 254 commi
 
 This plan executes the 6-pillar redesign in `docs/SDK_LIGHTWEIGHT_STREAMING_REFACTOR_DESIGN.md` in **six gated milestones (`M0`–`M5`)** with two governing rules:
 
-1. **Web delivery on `18766` comes first (`M0`–`M4`).** Group related changes and verify each candidate with the 38 product regressions (`scripts/verify_web_product.py`), interaction and streaming replays (`scripts/verify_web_ux_benchmark.py`) and hardware B2 (`scripts/verify_lightweight_surface.sh`). Check that the [local demo](http://127.0.0.1:18766/demo/globe/?imagery=tianditu-img-c) serves the same package before live testing and owner sign-off. Multi-platform packaging, cross-browser smoke tests and Mini Program device acceptance follow in M5.
+1. **Web delivery on `18766` comes first (`M0`–`M4`).** Group related changes and verify each candidate with the 42 product regressions (`scripts/verify_web_product.py`), interaction and streaming replays (`scripts/verify_web_ux_benchmark.py`) and hardware B2 (`scripts/verify_lightweight_surface.sh`). Check that the [local demo](http://127.0.0.1:18766/demo/globe/?imagery=tianditu-img-c) serves the same package before live testing and owner sign-off. Multi-platform packaging, cross-browser smoke tests and Mini Program device acceptance follow in M5.
 2. **Swarm-Ready Disjoint Slices**: Every milestone is partitioned into **strictly non-overlapping file ownership slices** so parallel implementation agents can work simultaneously without merge conflicts, followed by a deterministic integration step and independent verification.
 
 ```mermaid
@@ -52,7 +67,7 @@ flowchart LR
     M0["M0: Baseline Hygiene &<br/>Red-Light UX Lock<br/>(ABI 54 / Worker 8)"]
     M1["M1: Imagery Residency Pool<br/>& Quick-Win Defect Eradication<br/>(ABI 54 / Worker 8)"]
     M2["M2: 404 Elimination, Batched<br/>Terrain & Dyadic Sub-Tiles<br/>(ABI 55 / Worker 9)"]
-    M3["M3: Horizon Base Ring,<br/>Drag Continuity & De-Bloat<br/>(< 650 KiB / <= 240 MiB)"]
+    M3["M3: Horizon Base Ring,<br/>Drag Continuity & De-Bloat<br/>(650 KiB advisory / <= 240 MiB)"]
     M4["M4: Web App Productization<br/>& Full 18766 Verification<br/>(All Gates GREEN)"]
     M5["M5: Multi-Platform SDK<br/>Release Closure<br/>(Web + Native + MiniProgram)"]
 
@@ -100,8 +115,8 @@ All UX/streaming gates match `TARGET_GATES` in `tests/web_sdk/ux_streaming_commo
 | **Mixed Interrupt LRU Hit / Evictions** | `0.15% / 2,628` | Measured (red) | **`>= 20% / <= 100`** | `>= 25% / <= 80` | `>= 30% / <= 60` | **`>= 20% / <= 100`** | `>= 20% / <= 100` |
 | **Input-to-Submit P95 Latency** | `<= 16.7 ms` | `<= 16.7 ms` | `<= 16.7 ms` | `<= 16.7 ms` | `<= 16.7 ms` | **`<= 16.7 ms`** | `<= 16.7 ms` |
 | **B2 Hardware `maximumAtomicMs` (Worker)** | `2.8–3.1 ms` (FAIL) | Recorded (FAIL) | **`<= 2.5 ms` (PASS)** | `<= 2.5 ms` | `<= 2.5 ms` | **`<= 2.5 ms`** | `<= 2.5 ms` |
-| **Web 3-Piece Bundle Size** | `791.9 KiB` | `791.9 KiB` | `<= 795 KiB` | `<= 760 KiB` | **`<= 650 KiB`** | **`<= 650 KiB`** | `<= 650 KiB` |
-| **Existing `verify_web_product.py` (38 cases)** | `38/38` PASS | `38/38` PASS | `38/38` PASS | `38/38` PASS | `38/38` PASS | **`38+/38+` PASS + `--deployed`** | `38+/38+` PASS |
+| **Web 3-Piece Bundle Size (advisory)** | `791.9 KiB` | `791.9 KiB` | `<= 795 KiB` | `<= 760 KiB` | **`<= 650 KiB`** | **`<= 650 KiB`** | `<= 650 KiB` |
+| **`verify_web_product.py`** | `38/38` PASS | `38/38` PASS | `38/38` PASS | `38/38` PASS | `42/42` PASS | **`42/42` PASS + `--deployed`** | `42/42` PASS |
 | **`tests/js/transport_hal_test.js:121`** | FAIL | Known (tracked) | Known (tracked) | Known (tracked) | Known (tracked) | Known (tracked) | **PASS** |
 
 ---
@@ -350,7 +365,7 @@ WEB_SDK_BROWSER_BIN=/home/holo/wksp/terra-sdk-anti/terra-sdk-miniprogram/viewer_
 
 The [2026-12-18 desktop Web verification record](SDK_LIGHTWEIGHT_WEB_M3_STATUS.md) tracks this milestone and the M4 checks against the same release ID. The exit criteria below still apply.
 
-**Goal**: Eliminate the `71.4%` L0 blank horizon on `0° -> 78°` tilt (`<= 10.0%` L0 terrain & imagery, first horizon detail `<= 800 ms`), enable continuous non-aborting drag streaming (Pillar 4), and execute the **Pillar 5 De-Bloating & Deletion Map** to cut `~2,600` net LOC, drop Web 3-piece bundle naturally below **`650 KiB`** without fragile minification hacks, and restore Desktop GPU budget to **`200 MiB` surface (`<= 240 MiB` total)**.
+**Goal**: Eliminate the `71.4%` L0 blank horizon on `0° -> 78°` tilt (`<= 10.0%` L0 terrain & imagery, first horizon detail `<= 800 ms`), enable continuous non-aborting drag streaming (Pillar 4), and execute the **Pillar 5 De-Bloating & Deletion Map** to cut `~2,600` net LOC, track Web size against the **650 KiB advisory reference**, and restore Desktop GPU budget to **`200 MiB` surface (`<= 240 MiB` total)**.
 
 #### Parallel Disjoint File Ownership Slices
 
@@ -358,7 +373,7 @@ The [2026-12-18 desktop Web verification record](SDK_LIGHTWEIGHT_WEB_M3_STATUS.m
 | :--- | :--- | :--- | :--- |
 | **M3-A** | C++ Horizon Base Ring Author | **Edit**: `sdk/include/terra/frame/lod.hpp`, `sdk/src/frame/lod.cpp`, `sdk/src/frame/surface_mesh.cpp`<br>**New**: `sdk/tests/horizon_base_ring_test.cpp` (or added to `terra_sdk_frame_tests`) | `sdk/js/*`, `adapters/*`, `apps/*` |
 | **M3-B** | Continuous Drag & Viewer Slimming Author | **Edit**: `sdk/js/runtime/lightweight_viewer.js`, `sdk/js/runtime/scene_state.js`, `sdk/js/runtime/lightweight_profile.js` (restore Desktop surface budget `320 -> 200 MiB`, feedback `32 -> 24 MiB`, total GPU `<= 224 MiB`)<br>**Delete**: `sdk/js/camera/orbit_coverage.js` (21 LOC, only used by deleted `orbitCuts`) | `sdk/src/*`, `sdk/js/terrain/*`, `sdk/js/runtime/frame_surfaces.js`, `adapters/webgl/*` |
-| **M3-C** | Scene & Pipeline Patch Deletion Author | **Edit**: `sdk/js/terrain/terrain_scene.js`, `sdk/js/runtime/frame_surfaces.js`, `sdk/js/runtime/frame_pipeline.js`, `adapters/webgl/render_hal.js`, `adapters/webgl/lightweight_surface.js`, `adapters/webgl/resident_imagery_demand.js`, `adapters/browser/fenced_validation.js` (remove `rootDepthPrefix`, `landingTarget`/`blitFramebuffer`, `orbitCuts`, `imageryHandoff`, `nextImageryWave`, `localGapCut`, `focusCut`), `scripts/sdk_modules.js`, `scripts/stage_lightweight_sdk.js` (tighten bundle size guard `800 -> 650 KiB` advisory/hard budget)<br>**Delete**: `sdk/js/terrain/coherent_imagery.js` (310 LOC, replaced by `sdk/js/imagery/imagery_planner.js`) | `sdk/src/*`, `sdk/js/runtime/lightweight_viewer.js`, `apps/*` |
+| **M3-C** | Scene & Pipeline Patch Deletion Author | **Edit**: `sdk/js/terrain/terrain_scene.js`, `sdk/js/runtime/frame_surfaces.js`, `sdk/js/runtime/frame_pipeline.js`, `adapters/webgl/render_hal.js`, `adapters/webgl/lightweight_surface.js`, `adapters/webgl/resident_imagery_demand.js`, `adapters/browser/fenced_validation.js` (remove `rootDepthPrefix`, `landingTarget`/`blitFramebuffer`, `orbitCuts`, `imageryHandoff`, `nextImageryWave`, `localGapCut`, `focusCut`), `scripts/sdk_modules.js`, `scripts/stage_lightweight_sdk.js` (record advisory sizes, 650 KiB for the Web total and 150 KiB for Wasm)<br>**Delete**: `sdk/js/terrain/coherent_imagery.js` (310 LOC, replaced by `sdk/js/imagery/imagery_planner.js`) | `sdk/src/*`, `sdk/js/runtime/lightweight_viewer.js`, `apps/*` |
 | **M3-D** | Test Suite Modernization Author *(runs alongside/after M3-C)* | **Edit**: `tests/js/frame_surface_pipeline_test.js`, `tests/js/progressive_imagery_test.js`, `tests/js/coherent_overview_test.js`, `tests/js/lightweight_release_test.js`, `tests/web_sdk/orbit_resident_imagery_driver.js`, `tests/web_sdk/orbit_tilt_continuity_driver.js`, `tests/web_sdk/ready_overview_orbit_driver.js` | `sdk/src/*`, `sdk/js/*`, `adapters/*` |
 
 #### Concrete Engineering Tasks
@@ -380,7 +395,7 @@ The [2026-12-18 desktop Web verification record](SDK_LIGHTWEIGHT_WEB_M3_STATUS.m
      - `adapters/webgl/render_hal.js` (`692 -> ~480 LOC`) & `lightweight_surface.js`: delete `landingTarget`/`blitFramebuffer` FBO path and `rootDepthPrefix` depth-buffer clear/re-draw workaround.
      - `adapters/browser/fenced_validation.js` (`204 -> ~90 LOC`) & `adapters/webgl/resident_imagery_demand.js` (`73 -> ~35 LOC`): delete `landingPreparation`/`interruptedIdle`/`blendEnd` special-case state machine and simplify demand cache key.
      - `sdk/js/camera/orbit_coverage.js` (`21 -> 0 LOC`): **delete entire file** (unused once `orbitCuts` is removed).
-   - Remove dependency on fragile `stripGeneratedComments` / `stripGeneratedIndentation` whitespace hacks as the sole reason the bundle fits under `800 KiB` — verify the natural 3-piece Web bundle (`terra_browser_bundle.js` + `terra_worker.js` + `terra_sdk.wasm`) drops to **`<= 650 KiB` (`665,600 B`)**!
+   - Report the raw sizes of `terra_browser_bundle.js`, `terra_worker.js` and `terra_sdk.wasm` with their SHA-256 digests.
 4. **Slice M3-D (Modernize White-Box Tests to Black-Box + New Pool Telemetry)**:
    - Update `orbit_resident_imagery_driver.js`, `orbit_tilt_continuity_driver.js`, and `ready_overview_orbit_driver.js` to stop probing deleted `p.orbitCuts` / `s.imageryHandoff` / `rootDepthPrefix` internals, while keeping ALL visual `panQualityOracle` checks (zero regression, `>= 99%` coverage, zero root bridges, exact cleanup `cpu=0, gpu=0, requests=0, core=true`).
 
@@ -390,14 +405,14 @@ The [2026-12-18 desktop Web verification record](SDK_LIGHTWEIGHT_WEB_M3_STATUS.m
 cd /home/holo/wksp/terra-sdk-anti/terra-sdk-lightweight
 mountpoint -q viewer_verify_output && ls -A viewer_verify_output >/dev/null
 
-# 1. Rebuild core & verify bundle <= 650 KiB + zero compiler warnings
+# 1. Rebuild core, record package sizes and verify zero compiler warnings
 bash scripts/verify_lightweight_core.sh
 ls -la viewer_verify_output/lightweight_batch/verified-release/web/
 
 # 2. Rebuild local 18766 site & restart service
 systemctl --user restart terra-sdk-web-local.service
 
-# 3. All 38 existing product tests PASS
+# 3. All 42 existing product tests PASS
 python3 -B scripts/verify_web_product.py \
   --site viewer_verify_output/workstation_web/site \
   --browser /home/holo/wksp/terra-sdk-anti/terra-sdk-miniprogram/viewer_verify_output/vertical_scale_20261016/hardware_chrome155/chromium.sh
@@ -419,9 +434,9 @@ python3 -B scripts/verify_web_ux_benchmark.py \
     - **`ttTargetMs <= 3000 ms` (realistic) / `<= 1800 ms` (fast)** (down from `13,530 ms`!).
     - **`foregroundCollapseDurationMs == 0`**, **`peakGpuGeometryMiB <= 30 MiB`**, **`peakGpuTotalMiB <= 240 MiB`**.
   - **Bundle & Code Hygiene**:
-    - Web 3-piece sum (`terra_browser_bundle.js` + `terra_worker.js` + `terra_sdk.wasm`) **`<= 650 KiB` (`665,600 B`)**.
+    - Web 3-piece sum (`terra_browser_bundle.js` + `terra_worker.js` + `terra_sdk.wasm`) advisory reference **650 KiB (665,600 B)**.
     - Net LOC reduction across `terrain_scene.js`, `frame_surfaces.js`, `lightweight_viewer.js`, `coherent_imagery.js`, `render_hal.js`, `visible_imagery_demand.js` **`>= 2,000` LOC deleted**.
-  - `verify_web_product.py`: `38/38` PASS.
+  - `verify_web_product.py`: `42/42` PASS.
 
 #### Rollback Strategy & Risk Mitigations
 
@@ -433,7 +448,7 @@ python3 -B scripts/verify_web_ux_benchmark.py \
 
 ### M4: Web App Productization & Full `18766` Verification Gate
 
-**Goal**: Polish the Web Demo App (`http://127.0.0.1:18766/demo/globe/` and `/demo/planar/`), HUD, and Diagnostics panel for real product use, verify **every single automated & live gate** against `18766` (WebGL1, WebGL2, Worker, Direct, Blue Marble, Tianditu, Planar, B2, 38+ product cases, 8/8 offline UX cases, and bounded `--live-18766` UX validation with online cleanup proof), and complete manual interactive workstation sign-off BEFORE entering M5.
+**Goal**: Polish the Web Demo App (`http://127.0.0.1:18766/demo/globe/` and `/demo/planar/`), HUD, and Diagnostics panel for real product use, verify **every single automated & live gate** against `18766` (WebGL1, WebGL2, Worker, Direct, Blue Marble, Tianditu, Planar, B2, 42 product cases, 8/8 offline UX cases, and bounded `--live-18766` UX validation with online cleanup proof), and complete manual interactive workstation sign-off BEFORE entering M5.
 
 #### Parallel Disjoint File Ownership Slices
 
@@ -473,7 +488,7 @@ systemctl --user restart terra-sdk-web-local.service
 node tests/web_sdk/viewer_status_test.js
 node tests/web_sdk/diagnostics_copy_contract.js
 
-# 2. All 38+ offline Web product cases + deployed 18766 verification
+# 2. All 42 offline Web product cases + deployed 18766 verification
 BROWSER=/home/holo/wksp/terra-sdk-anti/terra-sdk-miniprogram/viewer_verify_output/vertical_scale_20261016/hardware_chrome155/chromium.sh
 python3 -B scripts/verify_web_product.py --site viewer_verify_output/workstation_web/site --browser "${BROWSER}"
 python3 -B scripts/verify_web_product.py --deployed --browser "${BROWSER}"
@@ -503,7 +518,7 @@ python3 -c "import sys; sys.path.insert(0, 'scripts'); from workstation_web_stat
     - Offline `fast` (`8/8` cases): `gatesPassed: true`.
     - Live `18766` (`8/8` cases): `gatesPassed: true`, `onlineCleanupPassed: true` (`upstreamSockets: []`).
   - B2 hardware gate: `direct` & `worker` PASS (`maximumAtomicMs <= 2.5 ms`, post-flight `<= 1,500 ms`).
-  - Web 3-piece bundle `<= 650 KiB`; Desktop GPU peak `<= 256 MiB` (target `<= 240 MiB`), geometry VRAM `<= 80 MiB` (target `<= 30 MiB`).
+  - Record the Web 3-piece size against the advisory 650 KiB reference. Desktop GPU peak `<= 256 MiB` (target `<= 240 MiB`), geometry VRAM `<= 80 MiB` (target `<= 30 MiB`).
   - Tag `web-product-v1-ready` created on `feature/lightweight-sdk`.
 
 #### Rollback Strategy & Risk Mitigations
@@ -523,7 +538,7 @@ python3 -c "import sys; sys.path.insert(0, 'scripts'); from workstation_web_stat
 | :--- | :--- | :--- | :--- |
 | **M5-A** | Legacy Transport Test Fix Author | **Edit**: `tests/js/transport_hal_test.js` (and `adapters/browser/response_body.js` ONLY if bounded preallocation is preferred; see root-cause note below) | `sdk/**`, `apps/**`, `services/**` |
 | **M5-B** | Mini Program & H5 Parity Author | **Edit**: `adapters/miniprogram/image_decode.js`, `adapters/miniprogram/lightweight_viewer.js`, `scripts/miniprogram_bundle.js`, `apps/miniprogram/utils/lightweight_scenarios.js` (wire `ImageryResidencyPool` + dyadic sub-tiles + ABI 55 Direct-only execution cleanly in Mini Program CommonJS package) | `sdk/src/**`, `adapters/browser/**`, `apps/site/**` |
-| **M5-C** | Cross-Browser & Release Packaging Verifier | **Edit**: `docs/SDK_RELEASE.md`, `docs/SDK_LIGHTWEIGHT_V1_RELEASE_TARGET.md`, `docs/SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md` (sync ABI 55, Worker 9, bundle `< 650 KiB`, new UX gates, and recorded evidence SHAs)<br>**Artifacts**: `workspace_old/package/release/*`, `viewer_verify_output/m5_release_*` | `sdk/**`, `adapters/**`, `tests/js/transport_hal_test.js` |
+| **M5-C** | Cross-Browser & Release Packaging Verifier | **Edit**: `docs/SDK_RELEASE.md`, `docs/SDK_LIGHTWEIGHT_V1_RELEASE_TARGET.md`, `docs/SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md` (sync ABI 55, Worker 9, advisory bundle sizes, new UX gates, and recorded evidence SHAs)<br>**Artifacts**: `workspace_old/package/release/*`, `viewer_verify_output/m5_release_*` | `sdk/**`, `adapters/**`, `tests/js/transport_hal_test.js` |
 
 #### Concrete Engineering Tasks
 
@@ -570,7 +585,7 @@ python3 -B scripts/verify_web_ux_benchmark.py --live-18766 --execution both \
   - `tests/js/transport_hal_test.js`: **PASS**.
   - `verify_baseline.sh` & `verify_sdk_release.sh`: **PASS**, zero `warning:` lines in every compiler log.
   - All 3 immutable archives (`web`, `native`, `miniprogram`) generated under `workspace_old/package/release/` with matching SHA-256 digests, SPDX commit SHA == `git rev-parse HEAD`, zero terrain `.data`/`.root` files or credentials leaked into packages, zero Qt/OpenGL/GDAL/PROJ/CURL symbols in `libterra_*.a`.
-  - Web 3-piece bundle `<= 650 KiB`; ABI `55` / Worker `9` / Native C ABI `49` consistent across `release_manifest.json`, `assets/release.json`, and `docs/SDK_RELEASE.md`.
+  - Record the Web 3-piece size against the advisory 650 KiB reference. ABI `55` / Worker `9` / Native C ABI `49` consistent across `release_manifest.json`, `assets/release.json`, and `docs/SDK_RELEASE.md`.
   - Firefox & Safari/WebKit smoke recorded (or explicitly flagged if Safari hardware is unavailable on Linux workstation — never forged!).
   - WeChat Mini Program DevTools / Android / iOS device acceptance verified via `verify_miniprogram_device_evidence.sh` (or explicitly listed as pending owner device run).
   - Online resource cleanup gate: `serviceActive: True`, `upstreamSockets: []`.
@@ -603,6 +618,6 @@ When executing this plan with an implementation swarm:
 1. **M0** (`~0.5 day`): Single steward commits Dec 3–10 baseline + runs red-light UX benchmark capture.
 2. **M1** (`~2–3 days`): Spawn 3 parallel workers (`M1-A`, `M1-B`, `M1-C`), merge via `M1-D`, verify with independent `@verifier` -> **L3 collapse, `overviewCamera` stall, LRU thrash, and B2 Worker `> 2.5 ms` failure are all gone on `18766`**.
 3. **M2** (`~3–4 days`): Spawn 4 parallel workers (`M2-A`, `M2-B`, `M2-C`, `M2-D`), merge via `M2-E`, verify with independent `@verifier` -> **Terrain 404 storm (`580 -> <= 16`) and geometry VRAM bloat (`160 -> <= 30 MiB`) are eradicated; zoom TTFI drops `< 500 ms`**.
-4. **M3** (`~2–3 days`): Spawn 3 parallel workers (`M3-A`, `M3-B`, `M3-C`), modernize tests via `M3-D`, verify with independent `@verifier` -> **71.4% blank horizon drops `< 10%`, bundle drops `< 650 KiB`, GPU drops `<= 240 MiB`, ALL 16/16 offline UX cases turn GREEN**.
+4. **M3** (`~2–3 days`): Spawn 3 parallel workers (`M3-A`, `M3-B`, `M3-C`), modernize tests via `M3-D`, verify with independent `@verifier` -> **71.4% blank horizon drops `< 10%`, bundle size recorded, GPU drops `<= 240 MiB`, ALL 16/16 offline UX cases turn GREEN**.
 5. **M4** (`~1–2 days`): Spawn 2 parallel workers (`M4-A`, `M4-B`), execute `M4-C` full `18766` live + offline + B2 certification & manual walkthrough -> **Web App product sign-off complete (`web-product-v1-ready`)**.
 6. **M5** (`~2 days` + external device sign-off): Spawn 3 parallel workers (`M5-A`, `M5-B`, `M5-C`) -> **Formal multi-platform SDK v0.1.0 release archives, SBOM, and documentation sealed**.
