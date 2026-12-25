@@ -21,13 +21,13 @@ class FrameCoordinator {
     this.paused = false
     this.destroyed = false
     this.pendingCameraAt = null
-    this.pendingInputAt = null
+    this.pendingInputAt = this.pendingReceivedAt = null
     this.lastSubmittedAt = null
     this.lastDisplayTime = null
     this.lastSubmitMs = Infinity
     this.continuous = false
     this.metrics = {}
-    for (const name of ['animation', 'input', 'queue', 'frameWait', 'submit', 'notify', 'frame', 'continuousInterval', 'cameraToSubmit', 'inputToSubmit', 'inputToApply', 'workQueue', 'workTask']) {
+    for (const name of ['animation', 'input', 'queue', 'frameWait', 'submit', 'notify', 'frame', 'continuousInterval', 'cameraToSubmit', 'inputToSubmit', 'receivedToSubmit', 'inputToApply', 'workQueue', 'workTask']) {
       this.metrics[name] = new TimingSeries()
     }
   }
@@ -50,11 +50,15 @@ class FrameCoordinator {
     if (!this.paused && !this.destroyed && this.pendingCameraAt === null) this.pendingCameraAt = this.now()
   }
 
-  markInput(timestamp) {
+  markInput(timestamp, received) {
     const now = this.now()
     if (this.paused || this.destroyed || !Number.isFinite(timestamp) || timestamp < 0 || timestamp > now) return
     this.metrics.inputToApply.record(now - timestamp)
-    this.pendingInputAt = this.pendingInputAt === null ? timestamp : Math.min(this.pendingInputAt, timestamp)
+    // Pair both clocks with the same input even across a missed draw.
+    if (this.pendingInputAt === null || timestamp < this.pendingInputAt) {
+      this.pendingInputAt = timestamp
+      this.pendingReceivedAt = Number.isFinite(received) && received >= timestamp && received <= now ? received : null
+    }
   }
 
   invalidate() {
@@ -108,9 +112,14 @@ class FrameCoordinator {
       const interval = this.lastDisplayTime === null ? Infinity : displayTime - this.lastDisplayTime
       // A browser event can arrive just after a background redraw. Spend
       // spare submission credit once, without accelerating inertia or rAF.
+      // A terrain handoff can cost more than a camera-only draw. While
+      // the pointer is moving, price the second submission with the last
+      // input turn (including camera work). Expire it after three 60 Hz frames.
+      const now = this.now()
+      const estimate = now - this.inputFinishedAt <= 50 ? this.inputCost : this.lastSubmitMs
       const same = interval === 0 && Number.isFinite(inputTime) &&
-        inputTime <= this.now() && this.lastInputDisplay !== displayTime &&
-        this.lastSubmitMs * 2 <= this.options.cameraPreviewBudgetMs
+        inputTime <= now && this.lastInputDisplay !== displayTime &&
+        this.lastSubmitMs + estimate <= this.options.cameraPreviewBudgetMs
       if (Number.isFinite(displayTime) && (interval > 0 || same)) {
         this.lastInputDisplay = displayTime
         frame.previewDisplayTime = displayTime
@@ -197,8 +206,12 @@ class FrameCoordinator {
           this.lastSubmittedAt = submittedAt
           if (this.options.displayTime) this.lastDisplayTime = this.options.displayTime()
           if (this.pendingInputAt !== null) {
-            this.metrics.inputToSubmit.record(this.now() - this.pendingInputAt)
-            this.pendingInputAt = null
+            this.inputFinishedAt = submittedAt + elapsed
+            this.inputCost = this.inputFinishedAt - startedAt
+            const end = this.now()
+            this.metrics.inputToSubmit.record(end - this.pendingInputAt)
+            if (this.pendingReceivedAt !== null) this.metrics.receivedToSubmit.record(end - this.pendingReceivedAt)
+            this.pendingInputAt = this.pendingReceivedAt = null
           }
           if (cameraAt !== null) {
             this.metrics.cameraToSubmit.record(this.now() - cameraAt)
@@ -260,9 +273,10 @@ class FrameCoordinator {
 
   setPaused(paused) {
     this.paused = Boolean(paused)
+    this.inputFinishedAt = undefined
     this.lastSubmittedAt = null
     this.pendingCameraAt = null
-    this.pendingInputAt = null
+    this.pendingInputAt = this.pendingReceivedAt = null
     this.continuous = false
     if (this.paused) {
       if (this.frameHandle !== null) this.options.cancelFrame(this.frameHandle.handle)
@@ -292,7 +306,7 @@ class FrameCoordinator {
     for (const series of Object.values(this.metrics)) series.reset()
     this.lastSubmittedAt = null
     this.pendingCameraAt = null
-    this.pendingInputAt = null
+    this.pendingInputAt = this.pendingReceivedAt = null
     this.continuous = false
   }
 

@@ -1,4 +1,4 @@
-const { ImageryAdapter, createTmsImagerySource, createWmtsImagerySource } = require('../imagery/terra_imagery_adapter')
+const { ImageryGrid, createTmsImagerySource, createWmtsImagerySource } = require('../imagery/terra_imagery_adapter')
 const {
   clamp,
   finiteNumber,
@@ -311,7 +311,7 @@ class TerraViewer {
         }, detail))
       },
       onWheelInput: () => this.runtime.noteWheelTerrainInput && this.runtime.noteWheelTerrainInput(),
-      onInputApplied: time => this.runtime.frameClock.markInput(time),
+      onInputApplied: (time, received) => this.runtime.frameClock.markInput(time, received),
       onTap: (point) => this.handleTap(point)
       }))
     this.interaction = {
@@ -551,7 +551,7 @@ class TerraViewer {
     invariant(this.mode === 'globe' || JSON.stringify(nextTexture.bounds) ===
       JSON.stringify([[terrain.minimumU, terrain.minimumV], [terrain.maximumU, terrain.maximumV]]),
     'Planar imagery must align with the terrain extent')
-    new ImageryAdapter(nextTexture)
+    new ImageryGrid(nextTexture)
     if (this.runtime.switchImagerySource) {
       this.runtime.switchImagerySource(nextTexture, source)
       this.imagerySource = {id: source.id, attribution: source.attribution || ''}

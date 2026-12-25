@@ -178,6 +178,23 @@ module.exports = async function ({evaluate, call, deadline, socket}) {
         return {frames:s.frames,gaps:s.gaps}
       })()`)
       assert(report.motionCoverage.frames > 1 && report.motionCoverage.gaps === 0, 'Map coverage lost during input')
+      if (report.hud) {
+        const labels = await evaluate("['inputSubmit','receivedSubmit'].map(k => TerraSiteI18n.t('demo.debug.' + k))")
+        assert(labels.every(label => report.hud.includes(label + ' —')), 'Empty input window must not display 0 ms')
+        report.inputClocks = await evaluate(`(() => {
+          const {inputToSubmit: event, receivedToSubmit: received} = ${viewer}.diagnostics.snapshot().frameCoordinator
+          return {event, received}
+        })()`)
+        const {event, received} = report.inputClocks
+        assert(received.count > 0 && received.count === event.count && received.lastMs <= event.lastMs,
+          'Merged input must retain matching event and listener times')
+        await click('debug-toggle')
+        try {
+          const hud = await evaluate("document.getElementById('debug-text').textContent")
+          assert(labels.every(label => hud.split('\n').some(line => line.startsWith(label + ' ') && line.endsWith(' ms'))),
+            'Both input clocks must be visible after a gesture')
+        } finally { await click('debug-toggle') }
+      }
       if (!name.startsWith('deployed-') && name !== 'planar' && report.target?.scene !== 'planar') {
         await evaluate("document.getElementById('flight-destination').value='beijing'")
         if (name === 'globe-worker') await evaluate("fetch('/__fault/500',{method:'POST'}).then(r=>r.ok)")

@@ -83,15 +83,16 @@ function create(options) {
 }
 
 function testMoveDeadZoneAndFrameMerge() {
-  const value = create({ inertiaEnabled: false })
+  const pairs = []
+  const value = create({ inertiaEnabled: false, onInputApplied: (...args) => pairs.push(args) })
   value.controller.begin({ pointers: [pointer(1, 10, 10)], timeMs: 0 })
   assert(!value.events.some((event) => event.type === 'interactionstart'))
   value.controller.update({ pointers: [pointer(1, 12, 11)], timeMs: 10 })
   value.clock.tick()
   assert.strictEqual(value.camera.changes.length, 0)
   assert(!value.events.some((event) => event.type === 'interactionstart'))
-  value.controller.update({ pointers: [pointer(1, 20, 15)], timeMs: 20 })
-  value.controller.update({ pointers: [pointer(1, 40, 25)], timeMs: 30 })
+  value.controller.update({ pointers: [pointer(1, 20, 15)], timeMs: 20, receivedAtMs: 25 })
+  value.controller.update({ pointers: [pointer(1, 40, 25)], timeMs: 30, receivedAtMs: 31 })
   assert(value.events.some((event) => event.type === 'interactionstart'))
   assert.strictEqual(value.camera.changes.length, 0)
   value.clock.tick()
@@ -99,6 +100,7 @@ function testMoveDeadZoneAndFrameMerge() {
   assert.strictEqual(value.camera.changes[0].xPixels, 30)
   assert.strictEqual(value.camera.changes[0].yPixels, 15)
   assert.deepStrictEqual(value.camera.changes[0].panAnchor, {x: 10, y: 10, gesture:1})
+  assert.deepStrictEqual(pairs, [[20, 25]])
   value.controller.end({ pointers: [], timeMs: 40 })
   assert(value.events.some((event) => event.type === 'interactionstart'))
   assert(value.events.some((event) => event.type === 'interactionend'))
@@ -222,11 +224,13 @@ function testWheelBurstSettlement() {
 
 function testWheelGestureBoundaryWithMergedPackets() {
   const {controller, clock, camera} = create()
-  const wheel = deltaPixels => controller.wheel({deltaPixels,timeMs:clock.time,anchor:{x:100,y:75}})
-  wheel(-120)
-  wheel(-120)
+  const wheel = (deltaPixels, receivedAtMs) => controller.wheel({deltaPixels,timeMs:clock.time,receivedAtMs,anchor:{x:100,y:75}})
+  wheel(-120, 2)
+  clock.advance(3)
+  wheel(-120, 4)
   clock.tick()
   assert.strictEqual(camera.changes[0].wheelStart, true, 'Merged packets lost the gesture boundary')
+  assert.strictEqual(camera.changes[0].receivedAtMs, 2)
   wheel(120)
   clock.tick()
   assert(!camera.changes[1].wheelStart, 'Reversal within the same gesture began a new one')

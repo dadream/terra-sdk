@@ -5,13 +5,13 @@ const {FrameCoordinator} = require('../../sdk/js/runtime/frame_coordinator')
 const {TerrainScene} = require('../../sdk/js/terrain/terrain_scene')
 
 function display() {
-  let now = 0, visibleAt = 0, id = 0
+  let now = 0, visibleAt = 0, id = 0, cost = .4
   const requests = new Map(), draws = []
   const coordinator = new FrameCoordinator({now:() => now, displayTime:() => visibleAt,
     cameraPreviewBudgetMs:8,
     requestFrame(cb) { requests.set(++id,cb); return id },
     cancelFrame(handle) { requests.delete(handle) },
-    render() { draws.push({begin:now, displayAt:visibleAt}); now += .4; return true }})
+    render() { draws.push({begin:now, displayAt:visibleAt}); now += cost; return true }})
   function frame(at) {
     now = visibleAt = at
     const callbacks = [...requests.values()]
@@ -19,7 +19,7 @@ function display() {
     for (const cb of callbacks) cb()
   }
   coordinator.invalidate(); frame(100)
-  return {coordinator, draws, frame, setClock(t) { now=t }}
+  return {coordinator, draws, frame, setClock(t) { now=t }, setCost(t) { cost=t }}
 }
 
 async function verifyPresentations() {
@@ -50,6 +50,41 @@ async function verifyPresentations() {
   input.frame(116.7)
   assert.equal(input.draws.length, 3)
   input.coordinator.destroy()
+  // A short pointer turn, followed by a slower non-input redraw, then
+  // a new move in the same display interval as that redraw.
+  for (const mode of ['recent', 'stale', 'pause', 'expensive', 'combined', 'animation', 'failed']) {
+    const h = display(), c = h.coordinator
+    const draw = ts => { c.markInput(ts); c.invalidate() }
+    h.setClock(101)
+    h.setCost(mode === 'expensive' ? 5.5 : 2)
+    const render = c.options.render
+    if (mode === 'failed') c.options.render = () => (render(), false)
+    c.request('input', () => { if (mode === 'combined') h.setClock(104); draw(101) }, 101)
+    await Promise.resolve()
+    c.options.render = render
+    assert.equal(h.draws.length, 2)
+    if (mode === 'pause') { c.setPaused(true); c.setPaused(false) }
+    const at = mode === 'stale' ? 166.7 : 133.3
+    c.invalidate()
+    h.setCost(4.6)
+    h.frame(at)
+    assert.equal(h.draws.length, 3)
+    let animated = false
+    if (mode === 'animation') c.request('animation', () => { animated = true })
+    h.setClock(at + 5)
+    h.setCost(2)
+    c.request('input', () => draw(at + 5), at + 5)
+    await Promise.resolve()
+    assert.equal(h.draws.length, mode === 'recent' ? 4 : 3, mode)
+    assert(!animated)
+    c.request('input', () => draw(at + 7), at + 7)
+    await Promise.resolve()
+    assert.equal(h.draws.length, mode === 'recent' ? 4 : 3, 'At most one early submission')
+    h.frame(at + 16.7)
+    assert.equal(h.draws.length, mode === 'recent' ? 5 : 4)
+    assert.equal(animated, mode === 'animation')
+    c.destroy()
+  }
   for (const mode of ['camera','late','cancelled','input']) {
     const host = display(), coordinator = host.coordinator
     let active = true

@@ -601,6 +601,7 @@
     const status = state.viewer.getStatus(), limits = status.resources.limits || {}, core = resources.core?.lastCoreStats || {}
     const mib = bytes => number(bytes / 1048576, 1)
     const ground = status.cameraGround || {}
+    const p95 = series => series?.windowCount ? number(series.p95Ms, 1) + ' ms' : '—'
     const value = [
       text('demo.debug.modeLabel') + ' ' + status.profile + ' · ' + status.scene.status,
       text('demo.imagery') + ' ' + (status.imageryId || '—'),
@@ -611,7 +612,8 @@
           text('demo.debug.tilt') + ' ' + number(status.view.tiltDegrees, 1)) + '°'] : []),
       text('demo.draws') + ' ' + status.renderer.draws.submitted,
       text('demo.debug.handoff') + ' ' + status.renderer.transition.handoff.phase,
-      text('demo.debug.inputSubmit') + ' ' + number(timing.inputToSubmit.p95Ms, 1) + ' ms',
+      text('demo.debug.inputSubmit') + ' ' + p95(timing.inputToSubmit),
+      text('demo.debug.receivedSubmit') + ' ' + p95(timing.receivedToSubmit),
       'CPU ' + mib(resources.cpuBytes) + '/' + mib(limits.cpu) + ' MiB · GPU ' +
         mib(resources.gpuBytes) + '/' + mib(limits.gpu) + ' MiB',
       text('demo.debug.geometry') + ' ' + mib(resources.gpuGeometryBytes) + '/' + mib(limits.geometry) + ' MiB · ' +

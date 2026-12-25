@@ -228,7 +228,8 @@ const canvas = {addEventListener(k, fn) {listeners.set(k, fn)}, removeEventListe
   releasePointerCapture: id => pointers.delete(id)}
 const viewer = {camera: {getView: () => ({schema: 'terra.view-state.v2'})}, interaction: {}}
 for (const name of ['begin', 'update', 'end', 'wheel', 'cancel']) viewer.interaction[name] = p => calls.push([name, p])
-const binding = bindInteraction(viewer, canvas, {now: () => 100})
+let received = 100
+const binding = bindInteraction(viewer, canvas, {now: () => received, onStart() {received += 4}})
 const event = {pointerId: 1, clientX: 110, clientY: 220, timeStamp: 90, preventDefault() {}}
 listeners.get('pointerdown')(event)
 assert.deepStrictEqual(calls[0][1].pointers, [{id: 1, x: 100, y: 200}])
@@ -238,6 +239,7 @@ assert.strictEqual(pointers.size, 0)
 listeners.get('wheel')({...event, deltaY: 3, deltaMode: 1})
 assert.strictEqual(calls[calls.length - 1][1].deltaPixels, 48)
 assert.strictEqual(calls[calls.length - 1][1].timeMs, 90)
+assert.strictEqual(calls.at(-1)[1].receivedAtMs, 104, 'Wheel timing must include work in the start hook')
 listeners.get('pointerdown')(event)
 binding.destroy(); binding.destroy()
 assert.strictEqual(listeners.size, 0)
@@ -250,6 +252,7 @@ listeners.get('pointermove')({...event, clientX:111, timeStamp:91})
 listeners.get('pointermove')(sample)
 assert.strictEqual(calls.length, startCalls + 1)
 assert.strictEqual(calls.at(-1)[1].timeMs, 92)
+assert.strictEqual(calls.at(-1)[1].receivedAtMs, 100)
 listeners.get('pointermove')({...sample, clientX:115, timeStamp:94})
 assert.strictEqual(calls.length, startCalls + 2)
 listeners.get('pointercancel')(event)
@@ -263,14 +266,23 @@ assert.strictEqual(listeners.size, 0); assert.strictEqual(pointers.size, 0)
 let now = 100, frame, submitted = false
 const clock = new FrameCoordinator({now: () => now, requestFrame(fn) {frame = fn; return 1},
   cancelFrame() {frame = null}, render: () => submitted})
-clock.markInput(20); clock.markInput(90); clock.invalidate(); frame()
+clock.markInput(20, 94); clock.markInput(90, 99); clock.invalidate(); frame()
+assert.strictEqual(clock.snapshot(true).receivedToSubmit.count, 0)
 assert.strictEqual(clock.snapshot(true).inputToSubmit.count, 0, 'No draw recorded as an input response')
 submitted = true; now = 120; clock.invalidate(); frame()
 assert.strictEqual(clock.snapshot(true).inputToSubmit.lastMs, 100, 'Merged input lost its oldest timestamp')
 assert.strictEqual(clock.snapshot(true).inputToApply.maximumMs, 80)
-clock.markInput(110); clock.setPaused(true); clock.setPaused(false)
+assert.strictEqual(clock.snapshot(true).receivedToSubmit.lastMs, 26)
+clock.markInput(110, 118); clock.setPaused(true); clock.setPaused(false)
 now = 1000; clock.invalidate(); frame()
 assert.strictEqual(clock.snapshot(true).inputToSubmit.count, 1, 'Pause retained a stale input marker')
+for (const invalid of [undefined, 950, 1001, NaN]) {
+  clock.markInput(980, invalid); clock.markInput(985, 995); clock.invalidate(); frame()
+}
+assert.strictEqual(clock.snapshot(true).inputToSubmit.count, 5)
+assert.strictEqual(clock.snapshot(true).receivedToSubmit.count, 1, 'Paired different inputs or accepted wrong clock')
+clock.markInput(980, 988); clock.resetMetrics(); clock.invalidate(); frame()
+assert.strictEqual(clock.snapshot(true).receivedToSubmit.count, 0)
 clock.destroy()
 function createPreviewTestRuntime() {
   let now = 0, quietAt, angle, nextTimer = 0
@@ -315,6 +327,44 @@ function createPreviewTestRuntime() {
     viewer.scheduleInteractionRefresh(false,true)
   }
   return {advance, preview, viewer, selected}
+}
+{
+  for (const end of ['keep','rotate','release','jump','zoom','pan','layout','turn','pitch','cancel']) {
+    const {advance, preview, viewer, selected} = createPreviewTestRuntime()
+    viewer.interactionActive = true
+    const scene = viewer.scene
+    scene.view = scene.pipeline.surfaceStage.spec.camera = {range:10000,latitude:36,longitude:117,tilt:1,yaw:0}
+    if (end === 'layout' || end === 'cancel') {
+      scene.navigation.work = {cancelled:end === 'cancel'}
+      scene.pipeline.surfaceStage = null
+      scene.selectionProjection = {camera:{...scene.view, longitude:117.000000000001}}
+    }
+    preview(0, 0)
+    advance(10)
+    if (end === 'jump') scene.frame.reusesProjection = () => false
+    if (end === 'zoom') scene.view = {...scene.view,range:7000}
+    if (end === 'turn') scene.view = {...scene.view,yaw:0.2}
+    if (end === 'pitch') scene.view = {...scene.view,tilt:1.02}
+    if (end === 'keep' || end === 'layout') scene.view = {...scene.view,yaw:0.04}
+    if (end === 'pan') scene.view = {...scene.view,longitude:117.00001}
+    preview(95, .15)
+    advance(110)
+    const early = ['jump','zoom','pan','turn','pitch','cancel'].includes(end)
+    assert.equal(selected.length, early ? 2 : 1)
+    if (end === 'rotate') scene.pipeline.surfaceStage = null
+    if (end === 'release') {
+      viewer.interactionActive = false
+      viewer.scheduleRefresh(true)
+    }
+    advance(275)
+    assert.equal(selected.length, 2, end)
+    const [at, angle] = selected[1]
+    assert.equal(angle, .15)
+    if (end === 'keep' || end === 'layout') assert(at >= 250 && at < 267)
+    if (end === 'release') assert.equal(at, 110)
+    if (end === 'rotate') assert(at < 128)
+    viewer.frameClock.destroy()
+  }
 }
 {
   const {advance, preview, selected} = createPreviewTestRuntime()

@@ -55,6 +55,8 @@ export interface PointerValue {
 export interface PointerPacket {
   pointers: PointerValue[]
   timeMs: number
+  /** Optional listener arrival on the same monotonic clock as timeMs. */
+  receivedAtMs?: number
   mode?: 'move' | 'look'
 }
 
@@ -358,7 +360,7 @@ export interface InteractionApi {
   update(packet: PointerPacket): void
   end(packet: PointerPacket): void
   cancel(): void
-  wheel(packet: {deltaPixels: number; anchor: ScreenPoint; timeMs: number}): void
+  wheel(packet: {deltaPixels: number; anchor: ScreenPoint; timeMs: number; receivedAtMs?: number}): void
   setOptions(options: InteractionOptions): void
 }
 
@@ -398,6 +400,8 @@ export interface FrameStatistics {
    * Host timestamp must use the SDK monotonic clock. Not screen presentation. */
   inputToApply: TimingStatistics
   inputToSubmit: TimingStatistics
+  /** Listener arrival to the same draw, only for packets carrying a valid receivedAtMs. */
+  receivedToSubmit: TimingStatistics
   workQueue: TimingStatistics
   /** Synchronous background invocation; excludes asynchronous continuations. */
   workTask: TimingStatistics

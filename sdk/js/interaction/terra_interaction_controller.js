@@ -169,6 +169,7 @@ class TerraInteractionController {
     }
     const elapsed = Math.max(1, timeMs - (this.active.moved ? this.active.lastTime : this.active.startedAt))
     this.active.inputTimeMs = timeMs
+    this.active.receivedAtMs = packet.receivedAtMs
     if (this.active.semantic === 'pinch') {
       this.updatePinch(pointers)
     } else {
@@ -295,7 +296,7 @@ class TerraInteractionController {
     if (!previous) this.emit('interactionstart', {semantic: 'zoom'})
     if (this.destroyed || this.wheelActivity !== activity) return
     if (activity.repeated && !this.active && this.options.onWheelInput) this.options.onWheelInput()
-    this.queue({zoomScale: Math.exp(clamp(delta * 0.001, -20, 20)), anchor, wheelStart: !previous}, timeMs)
+    this.queue({zoomScale: Math.exp(clamp(delta * 0.001, -20, 20)), anchor, wheelStart: !previous}, timeMs, packet.receivedAtMs)
     activity.timer = this.setTimer(() => {
       if (this.wheelActivity !== activity) return
       // Apply a final pending input before settlement, even if rendering was
@@ -317,7 +318,11 @@ class TerraInteractionController {
     if (!this.active && !this.inertia && !this.wheelActivity) this.emit('camerasettle', {})
   }
 
-  queue(change, timeMs = this.active && this.active.inputTimeMs) {
+  queue(change, timeMs, receivedAtMs) {
+    if (timeMs === undefined && this.active) {
+      timeMs = this.active.inputTimeMs
+      receivedAtMs = this.active.receivedAtMs
+    }
     if (!this.pending) {
       this.pending = {
         xPixels: 0,
@@ -337,7 +342,10 @@ class TerraInteractionController {
     this.pending.headingDegrees += change.headingDegrees || 0
     this.pending.tiltDegrees += change.tiltDegrees || 0
     if (change.orbitGesture !== undefined) this.pending.orbitGesture = change.orbitGesture
-    if (Number.isFinite(timeMs) && !Number.isFinite(this.pending.inputTimeMs)) this.pending.inputTimeMs = timeMs
+    if (Number.isFinite(timeMs) && !Number.isFinite(this.pending.inputTimeMs)) {
+      this.pending.inputTimeMs = timeMs
+      this.pending.receivedAtMs = receivedAtMs
+    }
     if (this.frameHandle === null) {
       this.frameHandle = this.requestFrame(() => {
         this.frameHandle = null
@@ -369,7 +377,7 @@ class TerraInteractionController {
       }
     }
     if (this.options.onInputApplied && Number.isFinite(change.inputTimeMs)) {
-      this.options.onInputApplied(change.inputTimeMs)
+      this.options.onInputApplied(change.inputTimeMs, change.receivedAtMs)
     }
     this.emit('camerachange', {})
     this.settle()
