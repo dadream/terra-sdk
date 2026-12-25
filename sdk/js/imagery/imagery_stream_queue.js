@@ -12,7 +12,12 @@ class ImageryStreamQueue {
     this.disabled = false
   }
 
-  detach() { this.current = null }
+  // A replacement cut of the same view can still use a measured response
+  // during depth readback. Drain only unconsumed transfers. No refill.
+  detach(receive) {
+    const waiting = this.current?.waiting
+    this.current = receive && waiting?.size ? {waiting, receive} : null
+  }
 
   get waiting() {
     if (this.current?.waiting.size) return true
@@ -70,7 +75,9 @@ class ImageryStreamQueue {
     if (!current || this.work.cancelled) return
     const tile = current.waiting.get(key)
     if (tile) current.waiting.delete(key)
-    if (!current.signal) {
+    if (current.receive) {
+      if (tile && status === 200 && available) current.receive(tile)
+    } else if (!current.signal) {
       // Do not start another request for a preview when the bytes could
       // not be cached. Even an obsolete GET frees a slot in the new window.
       try {
@@ -84,6 +91,18 @@ class ImageryStreamQueue {
       }
       current.signal()
     }
+  }
+
+  // A measured, coarser cut may fill a few holes before the next
+  // terrain update. Keep the fine inputs already on the wire in this
+  // view's queue. No speculative expansion or change of priority.
+  retainDetail(queue, level, limit) {
+    if (!level || queue.length > limit || this.pending.size > limit) return false
+    for (const key of this.pending) {
+      const tile = this.current?.waiting.get(key)
+      if (tile?.level > level) queue.push(tile)
+    }
+    return true
   }
 
   // Keep the socket window independent of GPU preparation. A newer cut
@@ -118,7 +137,7 @@ class ImageryStreamQueue {
         const finish = lease => {
           this.handles.delete(h)
           lease?.release()
-          this.complete(key, lease?.status)
+          this.complete(key, lease?.status, !this.current?.receive || owner.entries.get(spec.key)?.state === 'ready')
         }
         this.work.wait(h).then(finish, () => finish())
       }

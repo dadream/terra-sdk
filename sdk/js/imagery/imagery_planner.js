@@ -295,8 +295,9 @@ function retainsZoom(before, view, radius, turning = false, inward = false) {
       before.width !== view.width || before.height !== view.height ||
       before.verticalFov !== view.verticalFov || before.targetHeight !== view.targetHeight) return false
   const x = ((view.longitude - before.longitude + 540) % 360 - 180) * Math.cos(before.latitude * Math.PI / 180)
+  const room = inward && before.range > view.range ? _mn(before.range - view.range, view.range) : view.range
   return Math.hypot(x, view.latitude - before.latitude) * Math.PI / 180 * radius <=
-    .5 * view.range * Math.tan(before.verticalFov / 2) * _mn(1, before.width / before.height)
+    .5 * room * Math.tan(before.verticalFov / 2) * _mn(1, before.width / before.height)
 }
 
 // Use the last measured footprint only to start relevant requests early.
@@ -437,26 +438,61 @@ function planPreview(view, radius, grid, target, ground, pool, unavailable, turn
     return {level, tiles:next}
   }
   if (turning) {
-    // Spend a moving pivot's first windows on shared coverage. If the
-    // parents are resident, predict only a single window of leaves.
-    const shared = withForegroundParents(tiles, pool, unavailable).filter(t => t.count)
-    if (shared.length) return preview(shared, early ? 8 : 16)
+    // An early sweep can stop one screen short or continue to the
+    // pitch limit. Keep only parents covering both forecasts, including
+    // when relief shifts the lower rows. The second sample lies halfway
+    // through the last fov/8 margin used above.
+    const end = early && zoomFootprint({...view, tilt:-1.4 + view.verticalFov / 16},
+      pool.uniformViews[0], radius, grid, target, ground, true)
+    const shared = withForegroundParents(tiles, pool, unavailable).filter(t => t.count &&
+      (!end || end.some(r => r.level === t.level + 1 && (r.row >> 1) === t.row && (r.column >> 1) === t.column)))
+    if (shared.length) return preview(shared, early ? 12 : 16)
     if (!early && pool.uniformViews[0].camera.range >= 1.8 * view.range)
       return preview(tiles, 8)
     return
   }
-  if (tiles.length >= 12) return oblique ? preview(withForegroundParents(tiles, pool, unavailable), 32) : {level, tiles}
+  if (tiles.length >= 12) {
+    if (!oblique) return {level, tiles}
+    const order = withForegroundParents(tiles, pool, unavailable)
+    // On release the pitch is fixed. Promote up to one window of leaves
+    // with resident parents, leaving room for new coverage in the preview.
+    const front = pending ? tiles.slice(0, 16).filter(t => pool.finestResident(t)?.effectiveLevel === level - 1).slice(0, 8) : []
+    return preview(front.concat(order.filter(t => !front.includes(t))), 32)
+  }
 }
 
-function gestureRequests(waves, pool, view, preview, limit) {
+function gestureRequests(waves, pool, view, preview, limit, radius) {
   // A uniform top-down view already covers the pivot. Between pitch
   // changes only bridge newly exposed ground. The moving footprint handles
   // the near band and the stationary depth pass selects the final leaves.
   const p = pool.uniformViews?.[0]?.camera
+  // When a centered zoom still fits the last measured footprint, its
+  // center needs no new coverage. The moving edges may be gone by the time
+  // another pair of speculative requests could reach the screen.
+  if (radius > 0 && p && view && !view.model && Math.abs(view.tilt) < .05 &&
+      p.range > view.range && retainsZoom(p, view, radius, false, true)) return []
   const tilting = p && view && p.tilt > view.tilt && p.yaw === view.yaw && p.model === view.model &&
     p.longitude === view.longitude && p.latitude === view.latitude && p.targetHeight === view.targetHeight &&
     p.range === view.range && p.width === view.width && p.height === view.height && p.verticalFov === view.verticalFov
-  return (preview || tilting ? waves.wave0 : waves.requests).slice(0, _mn(2, limit))
+  const starts = (preview || tilting ? waves.wave0 : waves.requests).slice(0, _mn(2, limit))
+  if (!tilting || !preview?.turning) return starts
+  // A transient bridge can move off screen between pitch updates. Keep
+  // filling root-only coverage and large deficits while the predicted
+  // parents handle the near band. Release uses the full measured plan.
+  return starts.filter(t => {
+    const z = pool.finestResident(t)?.effectiveLevel
+    return !z || t.level - z >= 3
+  })
+}
+
+// A terrain checkpoint can invalidate barely visible or undersampled
+// distant leaves. Keep bridges and the nearest three levels, then refill
+// from the complete plan if no newer cut arrives.
+function checkpointRequests(requests, settled, error, size) {
+  const c = settled.coherence
+  if (c.uniformLevel !== null) return requests.slice()
+  return requests.filter(r => !r.wave || r.effectiveLevel >= c.maximumLevel - 2 ||
+    r.error <= error && settled.tiles.get(r.key)?.pixels >= size ** 2 / 64)
 }
 
 function planProgressiveWaves(settled, pool, o = {}) {
@@ -473,7 +509,11 @@ function planProgressiveWaves(settled, pool, o = {}) {
     dk.add(t.key)
     if (pool?.getResident(t.level, t.row, t.column, !!t.atlas)) { ++rc; continue }
     const cz = pool?.finestResident(t, t.effectiveLevel)?.effectiveLevel ?? -1
-    const cw = t.centerWeight || 1, p = (t.pixels || 1) * t.error * cw
+    // A measured oblique cut already covers the horizon. Favor the two
+    // nearest bands in proportion to their linear sampling density, with
+    // a fourfold limit. The coverage reservation below is unchanged.
+    const band = near > 0 && t.pixels > 0 ? 2 ** _mn(2, _mx(0, t.effectiveLevel - near + 2)) : 1
+    const cw = t.centerWeight || 1, p = (t.pixels || 1) * t.error * cw * band
     // A gap fill can remove the large initial deficit for many leaves.
     // Charge only the remaining improvement to the final request.
     // A depth-tested sample is an actual screen area. A four-level cap
@@ -497,7 +537,12 @@ function planProgressiveWaves(settled, pool, o = {}) {
       }
       break
     }
-    wave1.push(mk(t, t.key, {priority: p * (2 ** (measured ? gap : _mn(gap, 2)) - 1), wave: 1, error: t.error, centerWeight: cw}))
+    // In a pitched view, adjacent leaves can stay visibly mismatched
+    // while unrelated two-level upgrades repeatedly take precedence.
+    // Give the same continuity credit after a shared parent is scheduled
+    // as when it is resident. Its weighted improvement is already in wave 0.
+    const detail = p * (2 ** (measured ? gap : _mn(gap, 2)) - 1)
+    wave1.push(mk(t, t.key, {priority: near > 0 && gap === 1 ? 2 * detail : detail, wave: 1, error: t.error, centerWeight: cw}))
   }
   // One measured child can finish in the same GET as its bridge. Give
   // that leaf all the gain and avoid an unnecessary intermediate upload.
@@ -508,12 +553,12 @@ function planProgressiveWaves(settled, pool, o = {}) {
   }
   const wave0 = [...w0.values()].sort(cmp), idleWarm = br?.length ? warmRequests(br, pool, u, new Set(dk)) : []
   wave1.sort(cmp)
-  // Reserve one start in four for coverage. When a measured bridge
-  // improves more pixels than four leaves, use up to half of the starts.
+  // Reserve one in eight starts for measured oblique coverage and one
+  // in four elsewhere. Urgent bridges can still use half of the starts.
   // Rank the merged order so a downstream priority heap preserves it too.
   const requests = [], count = wave0.length + wave1.length
   for (let i = 0, j = 0; requests.length < count;) {
-    const cover = i < wave0.length && (j === wave1.length || !(requests.length % 4) ||
+    const cover = i < wave0.length && (j === wave1.length || !(requests.length % (near > 0 ? 8 : 4)) ||
       depth?.measured && !(requests.length % 2) && wave0[i].priority > 4 * wave1[j].priority)
     const r = cover ? wave0[i++] : wave1[j++]
     r.priority = wp + count - requests.length
@@ -531,4 +576,4 @@ class ImageryPlanner {
   audit(i, o) { return auditCoherence(i, o || {}) }
 }
 
-module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, outwardCoverageLevel, planPreview, gestureRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}
+module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, outwardCoverageLevel, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}

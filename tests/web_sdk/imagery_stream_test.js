@@ -290,14 +290,37 @@ function forecast() {
     {uniformViews:[prior], finestResident:() => ({effectiveLevel:13}), hasResident:() => false},
     new Set(), true, pitch(30))
   const released = zoomFootprint(pitch(78), prior, 6378137, grid, 1.25, ridge)
-  const begin = before => planPreview(pitch(24), 6378137, grid, 1.25, ridge,
+  const begin = (before, terrain = ridge) => planPreview(pitch(24), 6378137, grid, 1.25, terrain,
     {uniformViews:[prior], finestResident:() => ({effectiveLevel:13}), hasResident:() => false},
     new Set(), true, before)
-  const initial = begin(pitch(15))
-  assert.equal(initial.tiles.length, 8)
-  assert(initial.tiles.every(t => t.level === 15 && t.count > 1))
+  for (const terrain of [null, ridge, ...[250, 500].map(h => ({sample:() => ({minimum:h, maximum:h, span:0})}))]) {
+    const initial = begin(pitch(15), terrain)
+    const goal = zoomFootprint(pitch(78), prior, 6378137, grid, 1.25, terrain)
+    const earlyStop = zoomFootprint(pitch(69), prior, 6378137, grid, 1.25, terrain)
+    assert.equal(initial.tiles.length, terrain?.sample().minimum === 500 ? 7 : 12)
+    assert(initial.tiles.every(t => earlyStop.some(c => c.level === t.level+1 &&
+      (c.row >> 1) === t.row && (c.column >> 1) === t.column)), 'Do not trade away the shorter sweep')
+    assert(initial.tiles.every(t => t.level === 15 && t.count > 1))
+    assert(initial.tiles.every(t => goal.some(c => c.level === t.level+1 &&
+      (c.row >> 1) === t.row && (c.column >> 1) === t.column)), 'A rapid pitch should start useful shared parents')
+  }
   assert(!begin(pitch(21)) && !begin(pitch(0)) && !begin({...pitch(15), yaw:.01}) &&
     !begin({...pitch(15), range:6400}), 'Only an established rapid pitch-only turn may start a window early')
+  const releaseAt = (angle, moving) => planPreview(pitch(angle), 6378137, grid, 1.25, ridge,
+    {uniformViews:[prior], finestResident:t => ({effectiveLevel:t.column % 2 ? 15 : 13}), hasResident:() => false},
+    new Set(), moving, moving ? pitch(angle-9) : undefined, new Set())
+  for (const angle of [60, 69, 78]) {
+    const sweep = releaseAt(angle, true)
+    assert(sweep.tiles.every(t => t.count > 1), 'Do not extrapolate fine detail past a moving pivot')
+    const pose = zoomFootprint(pitch(angle), prior, 6378137, grid, 1.25, ridge)
+    const covered = pose.slice(0, 16).filter(t => t.column % 2).slice(0, 8)
+    const after = releaseAt(angle, false)
+    assert(covered.length > 4 && covered.length <= 8)
+    assert.deepEqual(after.tiles.slice(0, covered.length), covered)
+    assert.equal(after.tiles.length, 32)
+    assert.equal(new Set(after.tiles.map(t => t.key)).size, 32)
+    assert(after.tiles.every(t => t.count || pose.some(c => c.key === t.key)))
+  }
   const firstParents = request.tiles.slice(0, 6)
   assert.equal(firstParents.length, 6)
   assert(firstParents.every(t => released.some(c => c.level === t.level+1 &&
@@ -410,6 +433,19 @@ async function getPreview(previousProxy = false) {
   // After orbit release every speculative slot may be on the wrong side.
   // Aborting that entire window must refill it even with no common key.
   p.imageryConcurrentRequests = 2
+  const draining = new ImageryStreamQueue(p, source, new TerrainWork())
+  const started = tasks.length, placed = []
+  const handoff = [{key:'first'}, {key:'second'}, {key:'unsent'}]
+  draining.attach(handoff, tileSpec, assert.fail, assert.fail)
+  draining.detach(t => placed.push(t.key))
+  owner.entries.set('first', {state:'ready'})
+  tasks[started].finish()
+  tasks[started+1].finish()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(placed, ['first'], 'Cached arrivals can be shown while the replacement cut is measured')
+  assert.equal(tasks.length, started+2, 'Do not start unsent demand from an obsolete cut')
+  assert.equal(draining.handles.size + draining.work.handles.size, 0)
+  draining.close()
   const turn = new ImageryStreamQueue(p, source, new TerrainWork())
   turn.prefetch([{key:'near-a'}, {key:'near-b'}], tileSpec, assert.fail)
   const received = []
@@ -432,7 +468,7 @@ async function centerPreview() {
   const pool = {sourceToken:source, maximumTextureBytes:100, gpuTextureBytes:40, hasResident:() => false,
     uniformViews:[{camera:{...view, range:18000}, error:.9, level:14}]}
   let frames = 0
-  const scene = {preferVisible:true, interactionActive:true, images:source, imageryPool:pool,
+  const scene = {_warmTiles:TerrainScene.prototype._warmTiles, preferVisible:true, interactionActive:true, images:source, imageryPool:pool,
     imageryJobs:new Set(), view, targetPixelError:1.25, manifest:{radius:6378137}, _mt:new Set(),
     adapter:{global:true, source:{maximum_level:17, level_zero_rows:1, level_zero_columns:2}},
     pipeline:{sources:new Map([[source, owner]]), imageryConcurrentRequests:8, terrainActive:true, physicalInFlight:5,

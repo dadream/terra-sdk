@@ -87,24 +87,51 @@ for(let u=0;u<=.5;u+=.05) for(let v=0;u+v<=.5;v+=.05) {
     pipeline:{rootForImages(){return null},geometryMetric:()=>metric,core:{geometryQuote:()=>({bytes:48,workspaceBytes:128})}}})
   const fragment={level:0,id:[0,0,0],fragment:0,visible:true,anchor:[0,0,0],heightRevision:1,uvPattern:0,origin:[0,0,0]}
   const capture={draws:[fragment,{...fragment,fragment:1}],revision:1}
-  const spec=finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1,false,new Set()))
-  assert.strictEqual(spec.draws[0].bindings[0].texture,'imagery/1/1/0/0')
-  assert.strictEqual(new Set(spec.draws[0].bindings.map(b=>b.rect.join('/'))).size,4)
+  const spec=finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1))
+  const {resolveQuadrant} = require('../../sdk/js/runtime/frame_surfaces')
+  function quadrants(cut) {
+    const d = cut.draws[0]
+    return [0,1,2,3].map(q => cut[resolveQuadrant](d,q))
+  }
+  const plain = quadrants(spec)
+  assert.strictEqual(plain[0].textureKey,'imagery/1/1/0/0')
+  assert.strictEqual(plain[0].texture.id,'t1')
+  assert.strictEqual(new Set(plain.map(b=>b.rect.join('/'))).size,4)
   assert(spec.resources.every(r=>r.kind!=='texture'),'Geometry build must not stage imagery textures')
+  const {TileBindingResolver} = require('../../sdk/js/imagery/tile_binding_resolver')
+  const {getSubtileIndexTable} = require('../../sdk/js/terrain/subtile_index_table')
+  scene._st = getSubtileIndexTable(3,64)
+  const native = finish(scene.build(capture,new Map([['n0',{value:{buffers:layout}}]]),false,1))
+  const first = native.draws[0]
+  assert(first.subtileCapable && !first.subtiles)
+  assert.deepEqual(quadrants(native),plain)
+  for (const draw of native.draws) draw.bindings = [0,1,2,3].map(q => native[resolveQuadrant](draw,q))
+  // A finer slot arrived after building geometry, before the first projection.
+  const detail = pool.admitTile({level:2,row:0,column:0,handle:{id:'new'}}).slot
+  const resolver = new TileBindingResolver({pool,adapter:scene.adapter})
+  resolver.resolveCut(native,{subtileTable:scene._st, enableFade:false})
+  assert(first.subtiles.some(s=>s.texture===detail.handle))
+  assert(first.subtiles.some(s=>s.texture.id==='t1'))
+  resolver.destroy()
+  pool.retireTile(detail,'replaced')
+  scene._st = null
   // A source switch followed by an immediate pullback must not treat a
   // single shared ancestor as the last completed local footprint.
-  const outward = () => finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1,false,new Set()))
+  const outward = () => finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1))
   scene._out=true
   assert.strictEqual(outward().coherentCap,undefined)
   pool.markSettled(new Set(['1/0/0']))
   assert.equal(outward().coherentCap,1, 'Keep a completed source coherent on outward zoom')
   scene._out=false
   pool.admitTile({level:1,row:0,column:0,atlas:true,handle:{id:'a1'}})
-  const atlas=finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1,false,new Set()))
-  assert.equal(atlas.draws[0].bindings[0].texture,'imagery/1/1/0/0/children')
-  assert.deepEqual(atlas.draws[0].bindings[0].rect,spec.draws[0].bindings[0].rect)
+  const atlas=finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1))
+  const composed = quadrants(atlas)
+  assert.equal(composed[0].textureKey,'imagery/1/1/0/0/children')
+  assert.equal(composed[0].texture.id,'a1')
+  assert.deepEqual(composed[0].rect,plain[0].rect)
+  assert.deepEqual(quadrants(spec),composed, 'A cut awaiting upload must see the newer atlas')
   const sparse={draws:[{...fragment,slot:37},{...fragment,fragment:1,slot:211}],revision:2}
-  const spSpec=finish(scene.build(sparse,new Map([['0',{value:{buffers:layout}}]]),false,2,true,new Set()))
+  const spSpec=finish(scene.build(sparse,new Map([['0',{value:{buffers:layout}}]]),false,2))
   assert.deepStrictEqual(spSpec.draws.map(d=>d.slot),[37,211],'Sparse native slots lost')
   pool.setEpoch(1)
   assert.equal(pool.settledVersion,undefined,'A restored pool must establish its own coverage')

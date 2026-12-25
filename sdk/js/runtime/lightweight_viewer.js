@@ -199,7 +199,16 @@ class LightweightViewerRuntime extends ViewCamera {
   refresh(continuous = false) {
     if (this.destroyed || this.paused || !this.scene) return
     this.previewSelectionAt = undefined
-    if (!this.scene.flightActive) this.flightEnded = false
+    // A new selection invalidates a pending view-restricted mesh. While
+    // rotating, give a still usable mesh a bounded chance to be presented.
+    // Camera submissions, incompatible projections and release never wait.
+    const s = this.scene, active = desktopFlight && continuous && this.interactionActive && this.manifest.radius
+    const p = active && s.pipeline?.surfaceStage?.spec, v = s.view, w = active && s.navigation.work
+    const c = p ? p.viewRestricted && p.camera : w && !w.cancelled && s.selectionProjection?.camera
+    if (c && !c.model && c.tilt === v.tilt && this.frameClock.now() - this.lastStreamSelectionAt < 250 && (!p || s.frame.reusesProjection(p, true))
+        && Math.abs(c.range - v.range) < 1e-5 && Math.hypot(c.longitude - v.longitude, c.latitude - v.latitude) < 1e-10 && !this.poseDeltaSignificant(v, c))
+      return this.frameClock.enqueueWork('selection', () => this.refresh(true), 1000 / 60)
+    if (!s.flightActive) this.flightEnded = false
     this.frameClock.markCamera()
     this.scene.targetPixelError = (this.options.imageryPixelError || this.budget.terrainPixelError) * this.budget.devicePixelRatio
     const projection = this.guardCamera(), input = this.cameraInput()
