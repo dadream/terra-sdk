@@ -2,6 +2,7 @@ import hashlib
 import json
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import unittest
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from report_web_candidate import (B2_CASE, B2_FILES, B2_FIXTURE, ROOT, b2_inputs
                                   COMMON_GATES, CURRENT_GATES, WEB_FILES, download_evidence, matching_terrain_fixture,
                                   EXECUTIONS, PHASES, SCENARIOS, UX_CASES, PRODUCT, ZERO, flight_results,
                                   frozen_reference, measured_targets, ordered_b2, phase_results, product_evidence,
-                                  runtime_id, ux_results)
+                                  runtime_id, summarize, ux_results)
 
 
 def replay():
@@ -98,6 +99,15 @@ def measured_replay(profile='fast'):
                 timestampToSubmitMs=dict(count=1, p95=16.7),
                 receipts=[dict(type='wheel', batch=1, submittedBatch=2, input=10, dom=10, applied=11, submitted=26.7)])
     return report
+
+
+def flight_replay():
+    return dict(hardware=True, rendererTraceRequested=True, acquisition=False, group='J',
+                postFlightLimitMs=1500, atomicLimitMs=2.5, cleanup=True, runnerExitCode=0,
+                processCleanup=dict(browserStopped=True, profileRemoved=True, fixtureServerStopped=True),
+                status='passed', rendererFrameBudgetStatus='passed',
+                cases=[dict(execution=mode, accepted=True, atomic=dict(maximumAtomicMs=2.5),
+                            phases=[dict(name='after-flight', stableFromMs=1500)]) for mode in EXECUTIONS])
 
 
 class CandidateChecks(unittest.TestCase):
@@ -391,7 +401,7 @@ class CandidateChecks(unittest.TestCase):
         ref = frozen_reference(product, original, fast, realistic)
         self.assertTrue(ref['complete'])
         self.assertFalse(ref['product']['passed'] or ref['realistic']['passed'] or ref['fast']['currentEvidence'])
-        self.assertEqual(ref['product']['casesPassed'], 37)
+        self.assertEqual(ref['product']['casesPassed'], 41)
         self.assertEqual(ref['realistic']['casesPassed'], 7)
         for obj, field, value in [(original, 'downloadSha256', 'another'), (original, 'repositoryMismatches', []),
                                   (original, 'terrainFixture', fixture_descriptor(True)), (original, 'passed', True),
@@ -401,18 +411,59 @@ class CandidateChecks(unittest.TestCase):
             saved, obj[field] = obj[field], value
             self.assertFalse(frozen_reference(product, original, fast, realistic)['complete'], field)
             obj[field] = saved
-        cases.pop('consumer')
+        cases['extra'] = cases.pop('interaction-outward-scale-worker')
+        self.assertFalse(frozen_reference(product, original, fast, realistic)['complete'])
+        cases.pop('extra')
         self.assertFalse(frozen_reference(product, original, fast, realistic)['complete'])
 
     def test_product_labels_and_cleanup(self):
         cases = {name: dict(status='passed', runnerExit=0, profileRemoved=True, cleanup=ZERO) for name in PRODUCT}
         report = dict(cases=cases, fixtureClosed=True, fixtureId='offline', repositoryMismatches=[], nativeExit=[0, 0])
-        self.assertEqual(len(cases), 38)
+        self.assertEqual(len(cases), 42)
         self.assertTrue(product_evidence(report, PRODUCT))
         cases['consumer']['cleanup'] = dict(ZERO, requests=1)
         self.assertFalse(product_evidence(report, PRODUCT))
         cases['extra'] = dict(cases.pop('consumer'), cleanup=ZERO)
         self.assertFalse(product_evidence(report, PRODUCT))
+
+    def test_summary_size_references_and_exact_product_suite(self):
+        args = SimpleNamespace(release=Path('sdk/manifest.json'), product=Path('product.json'),
+                               fast=Path('fast.json'), realistic=Path('realistic.json'),
+                               deployed=None, live=None, b2=[Path('flight.json')])
+        assets = {'terra_browser_bundle.js': b'j' * (500 * 1024), 'terra_worker.js': b'w',
+                  'terra_sdk.wasm': b'm' * (150 * 1024 + 1)}
+        manifest = dict(id='runtime', abi=55, protocol=9, files={
+            'web/' + k: hashlib.sha256(v).hexdigest() for k, v in assets.items()})
+        cases = {k: dict(status='passed', runnerExit=0, profileRemoved=True, cleanup=ZERO) for k in PRODUCT}
+        product = dict(suite='all', passed=True, cases=cases, fixtureClosed=True, nativeExit=[0, 0],
+                       terrainFixture=fixture_descriptor(False), repositoryMismatches=[], fixtureId='base')
+        reports = {args.product: product, args.fast: measured_replay(), args.realistic: measured_replay('realistic'),
+                   args.b2[0]: dict(flight_replay(), fixture=dict(sha256='fixture'))}
+        for report in reports.values():
+            report['release'] = 'runtime'
+        reports[args.release] = manifest
+        with patch('report_web_candidate.read', lambda p, *args: reports[p]), \
+             patch.object(Path, 'read_bytes', lambda p: assets[p.name]):
+            result = summarize(args)
+            bundle = result['checks']['bundle']
+            self.assertTrue(result['suppliedChecksPassed'])
+            self.assertFalse(result['currentCandidate']['automatedChecksPassed'])
+            self.assertEqual((bundle['bytes'], bundle['sizeReferenceBytes']), (665602, 665600))
+            self.assertEqual((bundle['wasmBytes'], bundle['wasmSizeReferenceBytes']), (153601, 153600))
+            self.assertFalse(bundle['withinSizeReference'])
+            self.assertFalse(bundle['wasmWithinSizeReference'])
+            added = {f'interaction-outward-{kind}-{mode}' for kind in ('scale', 'sweep') for mode in EXECUTIONS}
+            self.assertTrue(added <= PRODUCT)
+            for replaced in (False, True):
+                product['cases'] = {k: v for k, v in cases.items() if k not in added}
+                if replaced:
+                    product['cases'].update({'wrong-' + k: cases[k] for k in added})
+                with self.assertRaisesRegex(ValueError, 'Incomplete 42-case suite'):
+                    summarize(args)
+            product['cases'] = cases
+            assets['terra_sdk.wasm'] += b'changed'
+            with self.assertRaisesRegex(ValueError, 'Asset mismatch for terra_sdk.wasm'):
+                summarize(args)
 
     def test_m3_lru_requires_a_real_sample_without_rescoring_the_original(self):
         report = measured_replay()
@@ -526,12 +577,7 @@ class CandidateChecks(unittest.TestCase):
             ux_results(report, 'fast')
 
     def test_flight(self):
-        report = dict(hardware=True, rendererTraceRequested=True, acquisition=False, group='J',
-                      postFlightLimitMs=1500, atomicLimitMs=2.5, cleanup=True, runnerExitCode=0,
-                      processCleanup=dict(browserStopped=True, profileRemoved=True, fixtureServerStopped=True),
-                      status='passed', rendererFrameBudgetStatus='passed',
-                      cases=[dict(execution=mode, accepted=True, atomic=dict(maximumAtomicMs=2.5),
-                                  phases=[dict(name='after-flight', stableFromMs=1500)]) for mode in EXECUTIONS])
+        report = flight_replay()
         self.assertTrue(flight_results(report)['passed'])
         with self.assertRaisesRegex(ValueError, 'diagnostic'):
             flight_results({**report, 'allocationProfile': True})

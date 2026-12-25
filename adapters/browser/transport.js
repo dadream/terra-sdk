@@ -90,6 +90,16 @@ function createBinaryTransport(platform) {
   return streamTransport(platform)
 }
 
+// Keep the existing response bound for small modules and unbundled hosts.
+// The release build supplies the local file length, never an HTTP header.
+const maximumWasmBytes = typeof TERRA_WEB_WASM_BYTES === 'number' && TERRA_WEB_WASM_BYTES > 180 * 1024
+  ? TERRA_WEB_WASM_BYTES : 180 * 1024
+async function loadTerrainWasm(transport, url) {
+  const result = await transport.fetch(url, {maxBytes: maximumWasmBytes}).promise
+  if (result.status !== 200) throw Error('Terrain Wasm returned HTTP ' + result.status)
+  return result.data
+}
+
 function streamTransport(platform, deadlines, cacheFor) {
   return {
     fetch(url, options) {
@@ -158,4 +168,4 @@ function streamTransport(platform, deadlines, cacheFor) {
     }
   }
 }
-module.exports = {createBrowserTransport, createBinaryTransport}
+module.exports = {createBrowserTransport, createBinaryTransport, loadTerrainWasm}

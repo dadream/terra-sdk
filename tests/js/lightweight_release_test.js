@@ -1,6 +1,53 @@
 'use strict'
 const assert=require('assert'),fs=require('fs'),path=require('path')
-const {stage,verifyRelease}=require('../../scripts/stage_lightweight_sdk')
+const {stage,verifyRelease,webSizeReport,browser,worker}=require('../../scripts/stage_lightweight_sdk')
+const {moduleGraph}=require('../../scripts/sdk_modules')
+function section(id,data) {
+  const header=[id]
+  for(let length=data.length; ; length>>>=7) {
+    if(length<128) {header.push(length);break}
+    header.push((length&127)|128)
+  }
+  return Buffer.concat([Buffer.from(header),data])
+}
+async function checkDownloadBound(version,wasmBytes) {
+  const data=fs.readFileSync(path.join(version,'web/terra_sdk.wasm'))
+  const transport={fetch(url,options) {
+    assert.strictEqual(options.maxBytes,Math.max(180*1024,wasmBytes))
+    return {promise:Promise.resolve({status:200,data})}
+  }}
+  for(const [file,entries] of [['terra_browser_bundle.js',browser],['terra_worker.js',worker]]) {
+    // Exercise each minified transport, as in use_packaged_globe.js.
+    const ids=[...moduleGraph(path.resolve(__dirname,'../..'),entries).keys()].sort((a,b)=>a.localeCompare(b))
+    const source=fs.readFileSync(path.join(version,'web',file),'utf8')
+    const self={addEventListener(){},postMessage(){},close(){}}
+    require('vm').runInNewContext(source.replace('global.TerraWebSdk=','global.load=r;global.TerraWebSdk='),{self})
+    const {loadTerrainWasm}=self.load(ids.indexOf('adapters/browser/transport.js'))
+    assert.strictEqual(await loadTerrainWasm(transport,'/terrain.wasm'),data)
+  }
+}
+async function checkSizeAndExports(wasm,out) {
+  // A custom section leaves the ABI intact and crosses both size references.
+  const original=fs.readFileSync(wasm), padded=path.join(out,'padded.wasm')
+  const bytes=Buffer.concat([original,section(0,Buffer.alloc(650*1024))])
+  fs.writeFileSync(padded,bytes)
+  const version=await stage(padded,path.join(out,'padded'))
+  verifyRelease(version)
+  const report=webSizeReport(version)
+  assert.strictEqual(report.wasmBytes,bytes.length)
+  assert.strictEqual(report.sizeReferenceBytes,650*1024)
+  assert.strictEqual(report.wasmSizeReferenceBytes,150*1024)
+  assert.strictEqual(report.withinSizeReference,false)
+  assert.strictEqual(report.wasmWithinSizeReference,false)
+  await checkDownloadBound(version,bytes.length)
+
+  // A valid Wasm module can export one memory under 25 different terra_ names.
+  const exports=[25], excessive=path.join(out,'excessive.wasm')
+  for(let i=0;i<25;++i) exports.push(7,...Buffer.from('terra_'),65+i,2,0)
+  fs.writeFileSync(excessive,Buffer.concat([original.subarray(0,8),section(5,Buffer.from([1,0,1])),
+    section(7,Buffer.from(exports))]))
+  await assert.rejects(stage(excessive,out),/fewer than 25 terra_ exports/)
+}
 async function main() {
   const [wasm,out]=process.argv.slice(2)
   const version=await stage(wasm,out), current=path.join(out,'current'), manifest=verifyRelease(current)
@@ -18,11 +65,13 @@ async function main() {
   const jsBytes=graph.filter(n=>n.endsWith('.js')).reduce((n,file)=>n+fs.statSync(path.join(version,file)).size,0)
   const wasmBytes=fs.statSync(wasm).size
   const sizeReferenceBytes=512*1024
+  await checkDownloadBound(version,wasmBytes)
+  await checkSizeAndExports(wasm,out)
   const broken=path.join(out,'bad.wasm');fs.writeFileSync(broken,'invalid')
   await assert.rejects(stage(broken,out))
   assert.strictEqual(verifyRelease(current).id,manifest.id)
   assert.strictEqual(await stage(wasm,out),version)
-  console.log(JSON.stringify({abi:manifest.abi,protocol:manifest.protocol,sha256:manifest.id,miniFiles:graph.length,wasmBytes,minifiedMiniJs:jsBytes,coreBytes:jsBytes+wasmBytes,sizeReferenceBytes,withinSizeReference:jsBytes+wasmBytes<=sizeReferenceBytes,
+  console.log(JSON.stringify({abi:manifest.abi,protocol:manifest.protocol,sha256:manifest.id,web:webSizeReport(version),miniFiles:graph.length,wasmBytes,minifiedMiniJs:jsBytes,coreBytes:jsBytes+wasmBytes,sizeReferenceBytes,withinSizeReference:jsBytes+wasmBytes<=sizeReferenceBytes,
     miniRawBytes:graph.reduce((sum,n)=>sum+fs.statSync(path.join(version,n)).size,0)}))
 }
 main().catch(error=>{console.error(error);process.exitCode=1})

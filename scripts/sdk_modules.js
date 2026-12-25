@@ -207,7 +207,7 @@ function webSources(modules, entries) {
   })
 }
 
-async function webBundle(root, entries = browserExports) {
+async function webBundle(root, entries = browserExports, wasmBytes = 0) {
   const terser = require('terser')
   const modules = [...moduleGraph(root, entries)].sort(([a], [b]) => a.localeCompare(b))
   const ids = new Map(modules.map(([id], i) => [id, i]))
@@ -220,7 +220,7 @@ async function webBundle(root, entries = browserExports) {
     const src = sources[i].replace(requirePattern, (match, quote, request) =>
       `require(${ids.get(mod.dependencies[request])})`)
     const result = await terser.minify(`globalThis.__m=function(require,module,exports){\n${src}\n};`, {
-      compress: {passes: 3, global_defs: {TERRA_DESKTOP_WEB: true}},
+      compress: {passes: 3, global_defs: {TERRA_DESKTOP_WEB: true, TERRA_WEB_WASM_BYTES: wasmBytes}},
       mangle: {reserved: keepBoundary ? ['require', 'module', 'exports'] : []},
       keep_classnames: /^TerraViewer(?:Error)?$/, ecma: 2020,
       output: {comments: /^!|@preserve|@license|@cc_on/}

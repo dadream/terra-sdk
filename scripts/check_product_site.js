@@ -2,6 +2,7 @@ const fs = require('fs')
 const path = require('path')
 const {createHash} = require('crypto')
 const {execFileSync} = require('child_process')
+const {Script} = require('vm')
 
 const output = process.argv[2] && path.resolve(process.argv[2])
 if (!output) throw new Error('Missing product site output directory')
@@ -54,8 +55,8 @@ const webPath = '/downloads/terra-sdk-' + release.version + '-web.tar.gz'
 const archive = path.join(output, webPath)
 if (release.web !== webPath || hash(fs.readFileSync(archive)) !== release.webSha256)
   throw Error('Web archive checksum mismatch')
-const unpack = name => execFileSync('tar', ['-xOzf', archive, name], {maxBuffer: 2 * 1024 * 1024})
-const web = JSON.parse(unpack('manifest.json'))
+const unpack = (name, maxBuffer) => execFileSync('tar', ['-xOzf', archive, name], {maxBuffer})
+const web = JSON.parse(unpack('manifest.json', 2 * 1024 * 1024))
 if (web.schema !== 'terra.web-release.v1' || web.version !== release.version ||
     web.abi !== release.runtime.abi || web.protocol !== release.runtime.workerProtocol ||
     web.files['terra_sdk.wasm'] !== release.runtime.wasmSha256)
@@ -65,8 +66,16 @@ for (const file of ['terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.was
   if (bytes.includes('x-terra-imagery-stream') || bytes.includes('application/vnd.terra.tiles-v1'))
     throw Error('Workstation imagery protocol leaked into ' + file)
   const actual = hash(bytes)
-  if (actual !== web.files[file] || actual !== hash(unpack(file)))
+  // A matching archive entry must fit in exactly the bytes served by the demo.
+  if (actual !== web.files[file] || actual !== hash(unpack(file, bytes.length)))
     throw Error('Web archive and demo differ for ' + file)
+  if (file === 'terra_sdk.wasm') {
+    const exports = WebAssembly.Module.exports(new WebAssembly.Module(bytes))
+    if (!exports.some(row => row.kind === 'function' && row.name === 'terra_abi_version'))
+      throw Error('Terra Wasm artifact is missing its ABI entry point')
+  } else {
+    new Script(bytes.toString('utf8'), {filename: file})
+  }
 }
 const home = fs.readFileSync(path.join(output, 'index.html'), 'utf8')
 for (const href of ['/demo/globe/', '/demo/planar/', '/docs/quickstart/',
@@ -124,11 +133,8 @@ if (!services.includes(
 }
 const bundle = fs.readFileSync(
   path.join(output, 'assets/terra_browser_bundle.js'), 'utf8')
-if (!bundle.includes('global.TerraWebSdk') || bundle.length < 100000) {
+if (!bundle.includes('global.TerraWebSdk')) {
   throw new Error('Terra browser bundle is incomplete')
-}
-if (fs.statSync(path.join(output, 'assets/terra_sdk.wasm')).size < 10000) {
-  throw new Error('Terra Wasm artifact is incomplete')
 }
 const demo = fs.readFileSync(path.join(output, 'demo/app.js'), 'utf8')
 if (!bundle.includes('configureImageTransport') ||

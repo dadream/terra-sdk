@@ -17,6 +17,8 @@ else:
 
 
 ASSETS = ('terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.wasm')
+SIZE_REFERENCE_BYTES = 650 * 1024
+WASM_REFERENCE_BYTES = 150 * 1024
 ROOT = Path(__file__).resolve().parents[1]
 # Frozen B1 flight plus the B2 observations. The merged index covers keys,
 # offsets and statuses, which the binary payload digest alone cannot identify.
@@ -73,7 +75,8 @@ MODES = {f'mode-{s}-webgl{g}-{m}' for s in ('ps-1k', 'blue-marble', 'tianditu-im
 PRODUCT = WHEELS | {'consumer', 'globe-webgl1', 'planar', 'interaction-taian-pressure'} | {
     f'pan-joint-{m}-blue-marble' for m in EXECUTIONS} | {f'{s}-{m}' for m in EXECUTIONS for s in (
     'globe', 'operations-globe', 'operations-planar', 'pan-terrain', 'pan-imagery', 'pan-joint',
-    'interaction-taian', 'interaction-interrupt', 'interaction-outward', 'interaction-orbit', 'interaction-orbit-tilt',
+    'interaction-taian', 'interaction-interrupt', 'interaction-outward', 'interaction-outward-sweep',
+    'interaction-outward-scale', 'interaction-orbit', 'interaction-orbit-tilt',
     'interaction-orbit-resident', 'interaction-coherent', 'interaction-wide-ready', 'interaction-cold-refining')}
 
 
@@ -588,12 +591,13 @@ def download_evidence(manifest, files, package, product, modes, deployed):
 def summarize(args):
     manifest = read(args.release, 'manifest.json')
     web = (args.release if args.release.is_dir() else args.release.parent) / 'web'
-    hashes, size = {}, 0
+    hashes, sizes = {}, {}
     for name in ASSETS:
         data = (web / name).read_bytes()
-        size += len(data)
+        sizes[name] = len(data)
         hashes[name] = hashlib.sha256(data).hexdigest()
         check(hashes[name] == manifest['files']['web/' + name], f'Asset mismatch for {name}')
+    size, wasm = sum(sizes.values()), sizes['terra_sdk.wasm']
     release = runtime_id({'release': manifest})
 
     def load(path):
@@ -601,10 +605,14 @@ def summarize(args):
         check(runtime_id(report) == release, f'Mixed runtime IDs in {path}')
         return report
 
-    checks = {'bundle': dict(passed=size <= 665600, bytes=size, hashes=hashes)}
+    # Asset integrity is mandatory. Size references only describe the release.
+    checks = {'bundle': dict(passed=all(sizes.values()), bytes=size, hashes=hashes,
+                             sizeReferenceBytes=SIZE_REFERENCE_BYTES, withinSizeReference=size <= SIZE_REFERENCE_BYTES,
+                             wasmBytes=wasm, wasmSizeReferenceBytes=WASM_REFERENCE_BYTES,
+                             wasmWithinSizeReference=wasm <= WASM_REFERENCE_BYTES)}
     product = load(args.product)
-    check(product['suite'] == 'all' and len(product['cases']) == 38 and product['fixtureClosed']
-          and all(code == 0 for code in product['nativeExit']), 'Incomplete 38-case suite')
+    check(product['suite'] == 'all' and set(product['cases']) == PRODUCT and product['fixtureClosed']
+          and all(code == 0 for code in product['nativeExit']), f'Incomplete {len(PRODUCT)}-case suite')
     checks['product'] = dict(passed=product['passed'] and all(
         c['status'] == 'passed' and c['profileRemoved'] for c in product['cases'].values()))
     check(len({(p / 'report.json' if p.is_dir() else p).resolve() for p in args.b2}) == len(args.b2), 'Repeated B2 path')

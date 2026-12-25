@@ -3,14 +3,8 @@
 const {createBrowserTaskTimers} = require('./task_timers')
 const {installTerrainCoreWorker} = require('../wasm/lightweight/core_worker_bootstrap')
 const {instantiate} = require('../wasm/lightweight/packed_abi')
-const {createBinaryTransport} = require('./transport')
+const {createBinaryTransport, loadTerrainWasm} = require('./transport')
 
-const maximumWasmBytes = 180 * 1024
-async function loadTerrainWasm(transport, url) {
-  const result = await transport.fetch(url, {maxBytes: maximumWasmBytes}).promise
-  if (result.status !== 200) throw Error('Terrain Wasm returned HTTP ' + result.status)
-  return result.data
-}
 function install(scope) {
   let config, url, resolve
   const setup = new Promise(done => { resolve = done })

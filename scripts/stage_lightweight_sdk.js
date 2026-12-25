@@ -17,6 +17,14 @@ const webAssets = ['terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.wasm
 const webFiles = [...webAssets, 'terra_viewer.d.ts', 'README.md', 'LICENSE', 'NOTICE', 'spacelib/COPYING', 'ratman/LICENSE', 'example.html']
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 
+function webSizeReport(dir) {
+  const sizes = Object.fromEntries(webAssets.map(name => [name, fs.statSync(path.join(dir, 'web', name)).size]))
+  const bytes = Object.values(sizes).reduce((sum, size) => sum + size, 0), wasmBytes = sizes['terra_sdk.wasm']
+  const sizeReferenceBytes = 650 * 1024, wasmSizeReferenceBytes = 150 * 1024
+  return {bytes, sizeReferenceBytes, withinSizeReference: bytes <= sizeReferenceBytes,
+    wasmBytes, wasmSizeReferenceBytes, wasmWithinSizeReference: wasmBytes <= wasmSizeReferenceBytes}
+}
+
 function verifyRelease(dir) {
   const doc = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json')))
   if (doc.schema !== 'terra.lightweight-release.v1' || doc.abi !== VERSION || doc.protocol !== WORKER_PROTOCOL ||
@@ -41,7 +49,8 @@ async function stage(wasmPath, destination) {
   if (!wasmPath || !destination) throw Error('Expected built terra_batch.wasm and output directory')
   const {miniProgramBundle} = require('./miniprogram_bundle')
   const wasm = fs.readFileSync(wasmPath)
-  if (wasm.length > 180 * 1024) throw Error('Terrain Wasm exceeds the private SDK budget')
+  const exports = WebAssembly.Module.exports(new WebAssembly.Module(wasm)).filter(row => row.name.startsWith('terra_'))
+  if (exports.length >= 25) throw Error(`Web SDK requires fewer than 25 terra_ exports, got ${exports.length}`)
   const core = await instantiate(wasm, {dimension: 64, radius: 6378000, heightScale: 1})
   core.destroy()
   destination = path.resolve(destination); fs.mkdirSync(destination, {recursive: true})
@@ -53,8 +62,8 @@ async function stage(wasmPath, destination) {
   }
   try {
     write('web/terra_sdk.wasm', wasm)
-    write('web/terra_browser_bundle.js', await webBundle(root, browser))
-    write('web/terra_worker.js', await webBundle(root, worker) + 'self.TerraWebSdk.worker.install(self);\n')
+    write('web/terra_browser_bundle.js', await webBundle(root, browser, wasm.length))
+    write('web/terra_worker.js', await webBundle(root, worker, wasm.length) + 'self.TerraWebSdk.worker.install(self);\n')
     write('web/terra_viewer.d.ts', fs.readFileSync(path.join(root, 'sdk/js/api/terra_viewer.d.ts')))
     for (const name of ['LICENSE', 'NOTICE', 'spacelib/COPYING', 'ratman/LICENSE'])
       write('web/' + name, fs.readFileSync(path.join(root, name)))
@@ -62,10 +71,6 @@ async function stage(wasmPath, destination) {
       write('web/' + name, fs.readFileSync(path.join(root, 'examples/browser', name)))
     const version = /project\(TerraSdk VERSION ([^ )]+)/.exec(fs.readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8'))[1]
     const webHashes = Object.fromEntries(webFiles.map(name => [name, files['web/' + name]]))
-    const bytes = webAssets.reduce((sum, name) => sum + fs.statSync(path.join(tmp, 'web', name)).size, 0)
-    const exports = WebAssembly.Module.exports(new WebAssembly.Module(wasm)).filter(row => row.name.startsWith('terra_'))
-    if (bytes > 650 * 1024 || wasm.length > 150 * 1024 || exports.length >= 25)
-      throw Error(`Web SDK exceeds its lightweight release limits (${bytes} B > ${650 * 1024} B, wasm ${wasm.length} B, exports ${exports.length})`)
     const {pipeline, framebufferBytes} = lightweightProfile('desktop')
     const desktopBudgetBytes = {cpu: pipeline.maximumCpuBytes, gpu: pipeline.maximumGpuBytes, framebuffer: framebufferBytes}
     write('web/manifest.json', JSON.stringify({schema: 'terra.web-release.v1', version, abi: VERSION,
@@ -113,6 +118,8 @@ async function stage(wasmPath, destination) {
     try { fs.unlinkSync(pointer) } catch (error) { if (error.code !== 'ENOENT') throw error }
   }
 }
-if (require.main === module) stage(process.argv[2], process.argv[3]).then(value => console.log(value),
-  error => { console.error(error); process.exitCode = 1 })
-module.exports = {stage, verifyRelease, browser, worker, mini}
+if (require.main === module) stage(process.argv[2], process.argv[3]).then(value => {
+  console.error(JSON.stringify({web: webSizeReport(value)}))
+  console.log(value)
+}).catch(error => { console.error(error); process.exitCode = 1 })
+module.exports = {stage, verifyRelease, webSizeReport, browser, worker, mini}

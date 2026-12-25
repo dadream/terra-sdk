@@ -9,7 +9,7 @@ const {TerrainCoreWorkerFacade} = require('../wasm/lightweight/core_worker_facad
 const {instantiateViewer} = require('../wasm/lightweight/terra_abi')
 const {viewerRenderHAL} = require('../webgl/viewer_render_hal')
 const {createBrowserTaskRunner} = require('./task_runner')
-const {createBrowserTransport} = require('./transport')
+const {createBrowserTransport, loadTerrainWasm} = require('./transport')
 const {createBrowserImageDecoder, browserDecodeConcurrency} = require('./image_decode')
 const {browserRequest} = require('./browser_request')
 const {bindInteraction} = require('./interaction')
@@ -83,13 +83,12 @@ async function createRuntime(options) {
           throw error
         }
       }
-      const r = await http.fetch(wasmUrl, {maxBytes: 180 * 1024}).promise
-      if (r.status !== 200) throw Error('Terrain Wasm returned HTTP ' + r.status)
+      const bytes = await loadTerrainWasm(http, wasmUrl)
       // A 64-cell desktop globe typically grows to 31 MiB during the first
       // cut. Reserve the first working set before starting the geometry jobs.
       if (desktop && coreConfig.radius > 0 && coreConfig.dimension === 64 && coreConfig.maximumMemoryBytes >= 32 * 1048576)
         coreConfig.initialMemoryBytes = 32 * 1048576
-      const raw = await instantiateViewer(r.data, coreConfig, {webAssembly: view.WebAssembly})
+      const raw = await instantiateViewer(bytes, coreConfig, {webAssembly: view.WebAssembly})
       // LOD checks its deadline between edits. Reserve headroom for the
       // last height reconstruction and for packing the result on Direct.
       try { return new TerrainCoreFacade({tasks, core: raw, maximumLodStepMs: Math.min(desktop ? .6 : 1, tasks.maximumSliceMs / 2)}) } catch (error) { raw.destroy(); throw error }
