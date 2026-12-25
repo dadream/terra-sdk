@@ -169,7 +169,7 @@ window.panQualityOracle = function (scene, submission, committed = false, withMa
       spatial={visibleTextures:sampled.size,overlaps,coherent:!overlaps.length}
     }
     return {all,center,draws:submission.draws.length,prefix:submission.rootDepthPrefix||0,spatial,
-      ...(withMap?{levelMap:raw}: {})}
+      ...(withMap?{levelMap:raw,...(identity?{tags:metadata}:{})}: {})}
   } finally {
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,saved.draw);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,saved.read)
     gl.bindRenderbuffer(gl.RENDERBUFFER,saved.rb);gl.bindVertexArray(saved.vao);gl.bindBuffer(gl.ARRAY_BUFFER,saved.buffer)

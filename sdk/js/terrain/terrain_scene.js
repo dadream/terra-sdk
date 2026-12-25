@@ -6,7 +6,7 @@ const{ImageryGrid,tileKey:_tk}=require('../imagery/terra_imagery_adapter')
 const {ImageryStreamQueue}=require('../imagery/imagery_stream_queue')
 const{ImageryResidencyPool}=require('../imagery/imagery_residency_pool')
 const{TileBindingResolver,residentBinding}=require('../imagery/tile_binding_resolver')
-const{computeSettledTarget:_cst,indexSettledTarget,planProgressiveWaves:_ppw,planRegionalWarming,planForegroundWarming,planSourceCoverage,outwardCoverageLevel,planPreview,gestureRequests,checkpointRequests,retainsZoom,auditCoherence:_ac}=require('../imagery/imagery_planner')
+const{computeSettledTarget:_cst,indexSettledTarget,planProgressiveWaves:_ppw,planRegionalWarming,planForegroundWarming,planSourceCoverage,outwardPreview,planPreview,gestureRequests,checkpointRequests,retainsZoom,auditCoherence:_ac}=require('../imagery/imagery_planner')
 const{cameraSnapshot:_cs}=require('../camera/terra_camera_snapshot')
 const{depthEncoding:_de,projectionMatrix:_pm}=require('../camera/depth_encoding')
 const{sharedTables,explicitUV,layoutKey,planLayout,buildLayout}=require('./layout_assets')
@@ -216,18 +216,18 @@ class TerrainScene{
     if(p.root||!pl||pl.destroyed||p.spec.images!==pl.sourceToken){if(!p.spec._rs){t._sync(p,null);if(p.root)p.spec._rs=true}return{fading:false}}
     const w=t._wrap(p),pr=t.imageryProjection
     const c=p.spec.camera,view=pr?.camera
-    // A pitch change also moves the near band. Until the new cut is
-    // presented, allow the old geometry to bind newly resident detail.
+    // Reprojected geometry must follow detail exposed by the new camera.
     const reproject=df&&t.preferVisible&&!t.flightActive&&view&&c&&
       (_ab(view.range-c.range)>c.range*1e-6||_ab(view.yaw-c.yaw)>1e-6||_ab(view.tilt-c.tilt)>1e-6)
     if(reproject)p.spec.coherentTarget=false
     const s=!reproject&&t.settledImagery?.plan===p&&t.settledImagery.images===pl.sourceToken&&t.settledImagery.locked?t.settledImagery:null
     if(t.flightActive&&w.synced&&!w.activeFadeCount&&w.boundResidencyVersion===pl.residencyVersion&&w.boundSourceToken===pl.sourceToken&&w.boundEpoch===pl.epoch&&w.boundImageryVersion===pl.imageryVersion&&(s?w.sr===s:!w.sr)&&(!t._st||w.proj===pr))return{fading:false}
     const fs=++t._pf;pl.advanceFrame(fs)
-    // The visible pool owns the grid and level cap until source handoff.
-    const mx=t.tileResolver.adapter.source.maximum_level,ml=reproject?mx:p.spec.coherentCap??mx,so=t._subO(pr,w)
-    const o=s?{nowMs:f.time,frameSerial:fs,maxLevel:mx,targetByCell:s.lookup,settledTargets:s.doms,settledAncestors:s.anc,settledCoherent:true,allowDowngrade:true,enableFade:false,force:!w.synced,...so}
-      :{nowMs:f.time,frameSerial:fs,maxLevel:ml,enableFade:w.synced,...so}
+    // Reuse the scale preference for the lifetime of this projection.
+    let target=p.spec.previewTarget
+    if(reproject)target=view.range>c.range?pr.previewTarget||(pr.previewTarget=outwardPreview(pl,view)):undefined
+    const o={nowMs:f.time,frameSerial:fs,maxLevel:t.tileResolver.adapter.source.maximum_level,targetByCell:s?s.lookup:target,
+      settledTargets:s?.doms,settledAncestors:s?.anc,settledCoherent:!!s,allowDowngrade:!!s,enableFade:!s&&w.synced,force:!!s&&!w.synced,...t._subO(pr,w)}
     const r=t.tileResolver.resolveCut(w,o);w.sr=s;w.proj=pr
     if(r.changed||!w.synced)t._sync(p,w)
     const fd=r.activeFades>0;return{fading:fd,blendEnd:fd&&_if(f.time)?f.time+FADE:0}
@@ -348,7 +348,7 @@ class TerrainScene{
     t.snapshot=sn;t.view={...c};t.previewVersion=null
     const tan=_tn((c.verticalFov||_PI/6)/2),ip=t.imageryProjection=_pip(sn,t.view,tan)
     const inV=ip.intersectsBounds=_fv(sn.projectionView,ip.sides)
-    t.frame={projectionScale:[c.height/(c.width*tan),1/tan],projection:_pm(sn,dep),eyeOrigin:sn.cameraPosition,logDepth:dep.factor,
+    t.frame={globeCenter:t.manifest.radius&&t.view,projectionScale:[c.height/(c.width*tan),1/tan],projection:_pm(sn,dep),eyeOrigin:sn.cameraPosition,logDepth:dep.factor,
       resolveBindings:(p,f)=>t._resB(p,f),
       reusesProjection:(s,st)=>{
         if(st&&(pl.rootForImages(s.images)?.spec.images!==s.images||s.images!==t.images||s.viewVersion!==t.navigation.version))return false
@@ -479,16 +479,15 @@ class TerrainScene{
       }
     }
     if(pc)pc._pi=pi
-    const cCap=!rt&&t._out&&ds.length
-      ?(yield* outwardCoverageLevel(pool,ds,proj.camera,t.manifest.radius,a.source.maximum_level))||undefined:undefined
+    const previewTarget=!rt&&t._out?outwardPreview(pool,proj.camera):undefined
     // Geometry work can span several imagery changes. Choose each binding
     // once, against the live pool at resolution, before the first frame.
     const bind=(d,q)=>{
-      const c=d.quadrantCells[q],ch=pool.finestResident(c,rt?0:d.visible&&cCap||a.source.maximum_level)
+      const c=d.quadrantCells[q],ch=pool.finestResident(c,rt?0:a.source.maximum_level)
       if(!ch?.handle)throw _ae()
       ts.add(ch.key);return residentBinding(c,ch)
     }
-    return{id:String(++t.serial),[resolveQuadrant]:bind,dynamicBindings:true,hasBaseRing:br&&ds.some(d=>d.baseRing),coherentCap:cCap,fragmentBounds:df?retainedFragmentBounds:fragmentBounds,
+    return{id:String(++t.serial),[resolveQuadrant]:bind,dynamicBindings:true,hasBaseRing:br&&ds.some(d=>d.baseRing),previewTarget,fragmentBounds:df?retainedFragmentBounds:fragmentBounds,
       camera:proj.camera,revision:cap.revision,tiles:ts,images:im,fade:false,viewRestricted:vr,viewVersion:rt?-1:ver,
       imageryError:null,tileLimited:false,sourceLimited:false,anchorLimited:false,imageryMissing:false,mixedImageLevels:false,
       composedImagery:false,source:t.source,resources:[...res.values()],cpuAssets:[...ls.values()],groundIndex:gI,draws:ds}
@@ -670,6 +669,7 @@ class TerrainScene{
           if(!demands.length){plan.spec.imageryCoherence={coherent:false,measured:Boolean(fb)};t.scheduleFrame();return}
           settled=_cst(demands,{maximumLevel:src.maximum_level,targetPixelError:t.targetPixelError,
             maximumTiles:t.maximumTiles,maximumTextureBytes:tBud,tileBytes:tB,rootTiles:rts,unavailable:unav,measured:Boolean(fb)})
+          if(fb&&plan.spec.previewTarget)plan.spec.previewTarget=outwardPreview(pool,pr.camera,settled.coherence.uniformLevel)
         }
         if(attempts>=16)throw Error('Imagery target did not converge')
         const wv=_ppw(settled,pool,{unavailable:unav,rootTiles:rts,gapThresholdLevels:!t.preferVisible?99:3})
@@ -786,9 +786,9 @@ class TerrainScene{
         if(canMeasure()||busy&&!fb){settled=null;continue}
         if(settled.targetTiles.some(tl=>!pool.hasResident(tl.level,tl.row,tl.column,false))){++attempts;continue}
         const terrainPending=refining()
-        // The outward preview cap is only a bridge until this cut's coherent
+        // The outward preview is only a bridge until this cut's coherent
         // imagery is resident. A slow terrain checkpoint must not freeze it.
-        if(terrainPending&&plan.spec.coherentCap===undefined){
+        if(terrainPending&&plan.spec.previewTarget===undefined){
           t.scheduleFrame();await t._waitNav(w)
           continue
         }
@@ -799,7 +799,7 @@ class TerrainScene{
         t.tileResolver.resolveCut(wr,{nowMs:t.tasks.nowMs(),frameSerial:++t._pf,maxLevel:src.maximum_level,targetByCell:lookup,settledTargets:doms,settledAncestors:anc,settledCoherent:true,allowDowngrade:true,enableFade:false,force:true,...t._subO(t.selectionProjection||t.imageryProjection,wr)})
         t._sync(plan,wr)
         if(terrainPending){
-          plan.spec.coherentCap=undefined
+          plan.spec.previewTarget=undefined
           t.scheduleFrame();await t._waitNav(w)
           continue
         }
@@ -823,12 +823,12 @@ class TerrainScene{
         if(coh.coherent)pool.markSettled(settled.targetKeys)
         if(fb&&coh.uniformLevel>0&&coh.coherent&&settled.coherence.uniformLevel===coh.uniformLevel){
           const level=coh.uniformLevel
-          pool.uniformViews=[{camera:plan.spec.camera,level,error:settled.imageryError,tiles:settled.targetTiles},
+          pool.uniformViews=[{camera:plan.spec.camera,level,error:settled.imageryError},
             ...(pool.uniformViews||[]).filter(v=>v.level!==level)].slice(0,2)
         }
         Object.assign(plan.spec,{imageryError:settled.imageryError,tileLimited:settled.tileLimited,anchorLimited:settled.anchorLimited,
           sourceLimited:settled.sourceLimited,imageryMissing:settled.imageryMissing,imageryCoherence:coh,mixedImageLevels:coh.uniformLevel===null,
-          coherentTarget:Boolean(coh.coherent),coherentCap:undefined})
+          coherentTarget:Boolean(coh.coherent),previewTarget:undefined})
         await t._wFr(w);if(!t._id)break
       }
     }finally{if(guard){w.handles.delete(guard);guard.cancel()}stream?.close();fb?.release()}

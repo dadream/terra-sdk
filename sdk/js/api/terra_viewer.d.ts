@@ -189,7 +189,9 @@ export interface AtmosphereOptions {
   sunEnabled?: boolean
   fogEnabled?: boolean
   fogDensityMultiplier?: number
+  /** Clockwise from local north at the view target. */
   sunAzimuthDegrees?: number
+  /** Angle from local up at the view target. 0 is overhead, 90 is the horizon. */
   sunZenithDegrees?: number
   turbidity?: number
   exposure?: number

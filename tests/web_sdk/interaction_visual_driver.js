@@ -51,22 +51,62 @@ module.exports=async({evaluate,call,deadline})=>{
  async function inspectVisual(name,final){
   return evaluate(`(()=>{
    const a=window.__visualAudit,rows=a.pixels.filter(x=>x.label===${JSON.stringify(name)})
-   const target=rows.findLast(x=>x.current&&x.cut===${JSON.stringify(final.cut)})
+   const target=rows.findLast(x=>x.current&&x.target&&x.cut===${JSON.stringify(final.cut)})
    if(!target)throw Error('Final actual pixel witness absent')
-   const result=rows.map(x=>{
-    const m=x.map,t=target.map,compare=x.current&&x.geometry===target.geometry&&
-     Math.abs(x.range-target.range)<.001
-    let over=0,wrongCap=0,compared=0
-    if(compare)for(let i=0;i<m.length;i+=4){
-     if(!m[i+3]||!t[i+3]||m[i]<=1||t[i]<=1)continue
-     ++compared
-     const actual=m[i+1]-1,wanted=t[i+1]-1
-     if(actual>wanted)++over
-     if(actual!==Math.min(wanted,x.cap??wanted))++wrongCap
+   const tag=(m,i)=>m[i]+m[i+1]*256+m[i+2]*65536
+   // Independently reconstruct the available parent chain of each
+   // depth-tested destination texture, including its source generation.
+   const parents=target.tags.map(t=>{
+    if(!t)return []
+    const [kind,source,z,r,c]=t.texture.split('/'),keys=[]
+    for(let j=Number(z);j>=0;--j){
+     const scale=2**(z-j)
+     keys.push([kind,source,j,Math.floor(r/scale),Math.floor(c/scale)].join('/'))
     }
-    return {cut:x.cut,current:x.current,range:x.range,step:x.step,cap:x.cap,cover:x.cover,target:x.target,
+    return keys
+   })
+   let last
+   const result=rows.map(x=>{
+    const m=x.map,t=target.map,compare=x.current&&!x.fading&&x.geometry===target.geometry&&
+     Math.abs(x.range-target.range)<.001
+    // Test the ground retained at the off-center wheel pivot as well
+    // as every overlapping pixel after the wheel stops. The candidate's
+    // own level cap is not an independent lower bound on image quality.
+    const stopped=Math.abs(x.range-target.range)<.001,w=x.width,h=m.length/4/w
+    const expected=compare&&parents.map(keys=>x.target||x.label==='outward-warm'?keys[0]:keys.find(k=>x.resident.has(k)))
+    const parent=compare&&x.tags.map(t=>{
+     if(!t)return
+     const [kind,source,z,r,c]=t.texture.split('/')
+     return [kind,source,z-1,Math.floor(r/2),Math.floor(c/2)].join('/')
+    })
+    let over=0,missingParent=0,wrongAncestor=0,compared=0,regressed=0,retained=0,pivot=0,blurred=0
+    for(let y=Math.floor(.28*h);y<.34*h;y++)for(let u=Math.floor(.59*w);u<.65*w;u++){
+     const i=(y*w+u)*4
+     if(!m[i+3]||!t[i+3])continue
+     ++pivot
+     if(x.tags[tag(m,i)].imagery<target.tags[tag(t,i)].imagery)++blurred
+    }
+    if(stopped)for(let i=0;i<m.length;i+=4){
+     if(!m[i+3]||!t[i+3])continue
+     const actual=x.tags[tag(m,i)],id=tag(t,i),wanted=target.tags[id]
+     if(!actual.terrain||!wanted.terrain)continue
+     const prev=last&&last.tags[tag(last.map,i)]
+     if(prev?.terrain){
+      ++retained
+      if(actual.imagery<Math.min(prev.imagery,wanted.imagery))++regressed
+     }
+     if(!compare)continue
+     ++compared
+     if(actual.imagery>wanted.imagery){
+      ++over
+      if(!x.target&&parent[tag(m,i)]===wanted.texture&&!x.resident.has(wanted.texture))++missingParent
+     }
+     if(actual.texture!==expected[id])++wrongAncestor
+    }
+    if(stopped)last=x
+    return {cut:x.cut,current:x.current,range:x.range,step:x.step,cover:x.cover,target:x.target,pivot,blurred,retained,regressed,
      imagery:x.all.imagery,pixels:x.all.pixels,covered:x.all.covered,wrongSource:x.all.wrongSource,
-     rootTerrain:x.all.terrain['0']||0,rootImagery:x.all.imagery['0']||0,compared,over,wrongCap}
+     rootTerrain:x.all.terrain['0']||0,rootImagery:x.all.imagery['0']||0,compared,over,missingParent,wrongAncestor}
    })
    a.pixels=a.pixels.filter(x=>x.label!==${JSON.stringify(name)})
    return result
@@ -78,13 +118,16 @@ module.exports=async({evaluate,call,deadline})=>{
   for(const r of rows){
    assert(r.covered>=r.pixels*.99&&r.wrongSource===0,'Lost ground / wrong source: '+JSON.stringify(r))
    assert(r.rootTerrain<=r.covered*.05&&r.rootImagery<=r.covered*.05,'Global root in local outward preview: '+JSON.stringify(r))
+   assert(r.pivot>100&&r.blurred<=r.pivot*.001,'Wheel pivot fell below the destination level: '+JSON.stringify(r))
+   assert(r.regressed<=Math.max(8,r.retained*.001),'Retained ground flashed to a coarser ancestor: '+JSON.stringify(r))
    if(r.compared){
     assert(r.over<=Math.max(8,r.compared*.0001),'Old overfine interior survived: '+JSON.stringify(r))
-    assert(r.wrongCap<=Math.max(8,r.compared*.001),'Noncoherent ancestor publication: '+JSON.stringify(r))
+    assert(r.wrongAncestor<=Math.max(8,r.compared*.001),'Inconsistent or unnecessarily coarse ancestor: '+JSON.stringify(r))
    }
   }
   assert(rows.some(x=>x.cover),'Prepared local cover never actually painted')
   assert(rows.some(x=>x.current&&x.compared>0),'No same-geometry comparison')
+  assert(rows.some(x=>x.retained>0),'No consecutive pixel witnesses at the destination pose')
   assert(rows.some(x=>x.current&&x.target),'Exact target not published')
   if(warm)assert(new Set(rows.filter(x=>x.current&&x.compared>0).map(x=>x.cut)).size===1,'Warm exact target passed through an avoidable intermediate')
  }
@@ -142,15 +185,22 @@ module.exports=async({evaluate,call,deadline})=>{
     if(a.kind!=='outward'||!a.label.startsWith('outward-')||!spec||c===p.rootCut)return ok
     const current=c===p.displayedCut&&spec.viewVersion===n.version&&s.previewVersion===n.version
     const step=Math.round(Math.log(view.rangeMeters/${nearRange})/.12)
+    const pulse=a.label.startsWith('outward-stop-'),end=pulse?Number(a.label.split('-').pop()):12
     let key
-    if([1,4,8,12].includes(step)&&!a.keys.has(a.label+'-step-'+step))key=a.label+'-step-'+step
-    else if(current&&Math.abs(view.rangeMeters-${farRange})<.01&&!p.fading)key=a.label+'-cut-'+spec.id+(spec.coherentTarget?'-target':'')
+    if((pulse?step===end:[1,4,8,12].includes(step))&&!a.keys.has(a.label+'-step-'+step))key=a.label+'-step-'+step
+    else if(current&&step===end){
+     if(!p.fading)key=a.label+'-cut-'+spec.id+(spec.coherentTarget?'-target':'')
+     if((!key||a.keys.has(key))&&!spec.coherentTarget&&a.pixels.length<14&&performance.now()-a.lastRead>250)
+      key=a.label+'-delivery-'+s.imageryPool.residencyVersion
+    }
     if(!key||a.keys.has(key)||a.pixels.length>=30)return ok
-    a.keys.add(key)
+    a.keys.add(key);a.lastRead=performance.now()
     const g=JSON.stringify(spec.draws.map(d=>[d.positions,d.uv,d.cell,d.indices,d.origin]))
     if(!a.geometry.has(g))a.geometry.set(g,a.geometry.size+1)
-    const witness=window.panQualityOracle(s,submission,true,true),{levelMap,...counts}=witness
-    a.pixels.push({label:a.label,cut:spec.id,current,range:view.rangeMeters,step,cap:spec.coherentCap,
+    const witness=window.panQualityOracle(s,submission,true,true,true),{levelMap,...counts}=witness
+    const resident=new Set()
+    for(const tile of s.imageryPool.slots.values())if(tile.state==='resident')resident.add(tile.textureKey)
+    a.pixels.push({label:a.label,cut:spec.id,current,range:view.rangeMeters,step,fading:!!p.fading,resident,width:h.gl.drawingBufferWidth,
      cover:!spec.coherentTarget&&step<12,target:!!spec.coherentTarget,geometry:a.geometry.get(g),map:levelMap,...counts})
     return ok
    }
@@ -198,6 +248,32 @@ module.exports=async({evaluate,call,deadline})=>{
    report.final=await until('warm current target',terminal,45000)
    assert(await evaluate('window.__visualAudit.checkTarget()'),'Warm outward target lost a pinned GPU buffer or its source')
    const warm=await inspectVisual('outward-warm',report.final);report.visual.push({name:'warm',rows:warm,final:report.final});save();verifyVisual(warm,true)
+   // Stop after one notch, then cross the next two zoom levels with
+   // pauses. The cached wider footprint must not cap a closer view.
+   assert(await setDelay(false))
+   await act('return-before-stops',()=>wheel(-120,12))
+   await until('near before stops',s=>terminal(s)&&close(s.view.rangeMeters,nearRange,.03),35000)
+   assert(await setDelay(true))
+   report.stops=[]
+   let previous=0
+   for(const end of [1,6,12]){
+    const name='outward-stop-'+end
+    await act(name,()=>wheel(120,end-previous))
+    report.final=await until(name,s=>terminal(s)&&close(s.view.rangeMeters,nearRange*Math.exp(end*.12),.03),45000)
+    const rows=await inspectVisual(name,report.final)
+    report.stops.push({end,rows,final:report.final});save()
+    assert(rows.length>=2&&rows.some(x=>x.target&&x.current&&x.retained>0),'Missing stop witnesses')
+    for(const r of rows){
+     assert(r.covered>=r.pixels*.99&&!r.wrongSource,'Invalid stopped frame')
+     assert(r.pivot>100&&r.blurred<=r.pivot*.001&&r.regressed<=Math.max(8,r.retained*.001),
+       'Outward notch flashed at stop '+end+': '+JSON.stringify(r))
+     // At the intermediate L16 stop this fixture can have only L17
+     // and L15. Keep the child until its actual parent becomes available.
+     assert(r.over-r.missingParent<=Math.max(8,r.compared*.0001)&&
+       r.wrongAncestor-r.missingParent<=Math.max(8,r.compared*.001),'Stale imagery at stop '+end+': '+JSON.stringify(r))
+    }
+    previous=end
+   }
   }else{
    const cold=await act('cold-flatten',()=>tilt(40),150)
    await until('cold flattened latest',s=>Math.abs(s.view.tiltDegrees-85)<.1,4000)

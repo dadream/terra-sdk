@@ -6,6 +6,41 @@ const path = require('path')
 const diagnosticsCopy = require('./diagnostics_copy_contract')
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+// Sample the submitted framebuffer before Chromium discards it. The
+// geographic marker in the foreground has fixed, known albedo. Read the
+// real sky above the horizon without counting bright UI or labels.
+async function environmentPixels(options) {
+  const viewer = window.__terraProductDemo.viewer
+  const hal = viewer.runtime.scene.pipeline.renderHAL, draw = hal.drawBatch, gl = hal.gl
+  const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight
+  const data = new Uint8Array(w*h*4)
+  let timer
+  try {
+    await new Promise((resolve,reject) => {
+      timer = setTimeout(() => reject(Error('No environment frame submitted')), 4000)
+      hal.drawBatch = function (frame, offscreen) {
+        const ok = draw.call(this,frame,offscreen)
+        if (ok && !offscreen) {
+          gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,data)
+          resolve()
+        }
+        return ok
+      }
+      viewer.environment.setAtmosphere(options)
+    })
+  } finally { clearTimeout(timer); hal.drawBatch = draw }
+  let disk = 0, red = 0, ground = 0, blue = 0, sky = 0, stars = 0
+  for (let y = 0, i = 0; y < h; ++y) for (let x = 0; x < w; ++x, i += 4) {
+    if (y > h*.65 && data[i] > 242 && data[i+1] > 230 && data[i+2] > 200) ++disk
+    if (y > h*.9) {
+      blue += data[i+2]; ++sky
+      if (x>2 && x<w-3 && data[i] > Math.max(data[i-8],data[i+8])+36) ++stars
+    }
+    if (y > h*.18 && y < h*.4 && x > w*.4 && x < w*.6) { red += data[i]; ++ground }
+  }
+  return {disk, stars, groundRed:red/ground, skyBlue:blue/sky}
+}
+
 module.exports = async function ({evaluate, call, deadline, socket}) {
   const output = process.env.TERRA_PRODUCT_CASE_DIR
   const name = path.basename(output)
@@ -261,6 +296,30 @@ module.exports = async function ({evaluate, call, deadline, socket}) {
           await evaluate(`${viewer}.resume()`)
           await click('rotate-left')
           await until('interaction after restore', s => present(s) && s.current && Math.abs(s.view.headingDegrees)>1)
+        }
+        if (name.startsWith('globe-')) {
+          await click('observe-sun')
+          await until('observe sun', s => present(s) && s.current && s.scene.settled &&
+            Math.abs(s.view.rangeMeters-30000)<1 && s.view.tiltDegrees>=79.9)
+          await fullFrame('sun')
+          const capture = options => evaluate('('+environmentPixels+')('+JSON.stringify(options)+')')
+          const e = report.environment = {}
+          e.horizon = await capture({})
+          e.unlit = await capture({sunEnabled:false})
+          e.default = await capture({sunEnabled:true,sunAzimuthDegrees:135,sunZenithDegrees:35})
+          await fullFrame('default-light')
+          e.day = await capture({sunEnabled:true,sunZenithDegrees:0})
+          await fullFrame('day')
+          e.fog = await capture({fogEnabled:true})
+          e.night = await capture({sunZenithDegrees:115,fogEnabled:false})
+          assert(e.horizon.disk>=8 && !e.unlit.disk,'Observe Sun did not show a switchable solar disk')
+          assert(e.day.groundRed>e.night.groundRed*1.6 && e.day.groundRed>e.unlit.groundRed*.8,
+            'Local noon did not illuminate the terrain')
+          assert(e.day.skyBlue>e.night.skyBlue+64,'The visible sky did not change from night to day')
+          assert(!e.day.stars && !e.default.stars && e.night.stars>0,'Daylight must extinguish visible stars')
+          assert(e.default.groundRed<e.unlit.groundRed && e.default.groundRed>e.night.groundRed,
+            'Default lighting is indistinguishable from disabled lighting or night')
+          assert(Math.abs(e.fog.groundRed-e.day.groundRed)>2,'The optional fog did not reach the terrain')
         }
       }
     }

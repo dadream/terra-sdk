@@ -356,12 +356,12 @@ class WebGLRenderHAL {
     if (cull === 'none') g.disable(g.CULL_FACE); else { g.enable(g.CULL_FACE); g.cullFace(g.BACK); g.frontFace(cull === 'cw' ? g.CW : g.CCW) }
     g.enable(g.DEPTH_TEST); g.depthFunc(g.LEQUAL); g.depthMask(true)
     g.clearColor(...clearColor); g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT)
+    const sunV = frame.environment ? sunDirection(frame.environment, frame.globeCenter) : [0, 0, 1]
     if (frame.environment || frame.overlays) {
       if (!this.environmentPass) this.environmentPass = new ViewerEnvironment(g)
-      this.environmentPass.background(frame); if (cull !== 'none') g.enable(g.CULL_FACE)
+      this.environmentPass.background(frame, sunV); if (cull !== 'none') g.enable(g.CULL_FACE)
     }
     const rts = this._rts, prts = this._prts, bTex = this._bTex; bTex.fill(undefined)
-    const sunV = sh ? (frame.environment ? sunDirection(frame.environment) : [0, 0, 1]) : null
     let actP, mode, unit, lastD, bArr, lastM, lastEl, txV, oxV, defV = false
     const act = sub => {
       if (mode === sub) return actP

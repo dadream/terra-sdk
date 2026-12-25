@@ -119,9 +119,13 @@ for(let u=0;u<=.5;u+=.05) for(let v=0;u+v<=.5;v+=.05) {
   // single shared ancestor as the last completed local footprint.
   const outward = () => finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1))
   scene._out=true
-  assert.strictEqual(outward().coherentCap,undefined)
+  assert.strictEqual(outward().previewTarget,undefined)
   pool.markSettled(new Set(['1/0/0']))
-  assert.equal(outward().coherentCap,1, 'Keep a completed source coherent on outward zoom')
+  assert.strictEqual(outward().previewTarget,undefined,'A single resident ancestor cannot limit the whole view')
+  scene.view={...camera,range:400,longitude:0,latitude:0,tilt:0,yaw:0}
+  pool.uniformViews=[{camera:{...scene.view,range:100},level:3}]
+  const preview=outward().previewTarget
+  assert.deepEqual(preview({level:3,row:0,column:2}),{level:1,row:0,column:0})
   scene._out=false
   pool.admitTile({level:1,row:0,column:0,atlas:true,handle:{id:'a1'}})
   const atlas=finish(scene.build(capture,new Map([['0',{value:{buffers:layout}}]]),false,1))

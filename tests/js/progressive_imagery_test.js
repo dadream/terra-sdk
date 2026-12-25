@@ -12,6 +12,33 @@ const {ImageryStreamQueue} = require('../../sdk/js/imagery/imagery_stream_queue'
 const tileBytes = rgbaBytes(256, 256, false)
 const source = {id: 'test-source'}
 
+// The edge has only L8, the center has L17. A fourfold pullback uses
+// L15 where available and must not impose L8 on the entire view.
+{
+  const {outwardPreview} = require('../../sdk/js/imagery/imagery_planner')
+  const pool = new ImageryResidencyPool({sourceToken:source, maximumTextureBytes:16*tileBytes})
+  const add = (level,column) => pool.admitTile({level,row:0,column,handle:{level,column}}).slot
+  add(0,0); add(17,0); add(17,4); add(15,1); add(8,0)
+  const camera = {width:1920,height:1080,verticalFov:.5,range:1600,yaw:0,tilt:-.7,longitude:117,latitude:36}
+  const far = {...camera,range:6800}
+  pool.uniformViews = [{camera,level:17}]
+  const preview = outwardPreview(pool,far)
+  assert(!outwardPreview(pool,{...far,tilt:-.8}))
+  const resolver = new TileBindingResolver({pool})
+  const cut = {draws:[{visible:true,quadrantCells:[0,4,8,12].map(column=>({level:17,row:0,column}))}]}
+  const levels = () => {
+    resolver.resolveCut(cut,{maxLevel:17,targetByCell:preview,enableFade:false})
+    return cut.draws[0].bindings.map(b=>b.texture.level)
+  }
+  assert.deepEqual(levels(),[17,15,8,8])
+  const center = add(15,0)
+  assert.deepEqual(levels(),[15,15,8,8])
+  pool.retireTile(center,'replaced')
+  assert.deepEqual(levels(),[17,15,8,8])
+  resolver.destroy()
+  pool.destroy()
+}
+
 // Compare incremental residency changes with a fresh index. Siblings,
 // independent branches, replacements and atlases can share a grid key.
 {
@@ -473,7 +500,7 @@ async function checkpoint(releaseDuringScan, pressure = false, releaseDuringTran
   const resolver = new TileBindingResolver({pool})
   const draws = [{visible: true, quadrantCells: Array(4).fill(cell)}]
   const cut = {draws}
-  const spec = {draws, dynamicBindings: true, images: source, viewVersion: 7, revision: 3, coherentCap: 2,
+  const spec = {draws, dynamicBindings: true, images: source, viewVersion: 7, revision: 3, previewTarget: () => ({...root,level:2}),
     groundCapture: {retain() {return this}, release() {}}}
   const plan = {spec}
   resolver.resolveCut(cut, {maxLevel: 2, enableFade: false})
@@ -547,7 +574,7 @@ async function checkpoint(releaseDuringScan, pressure = false, releaseDuringTran
         return
       }
       assert.equal(pool.settledVersion, undefined, 'A provisional checkpoint displaced the settled view')
-      assert.equal(this.pipeline.displayedCut.spec.coherentCap, undefined)
+      assert.equal(this.pipeline.displayedCut.spec.previewTarget, undefined)
       assert.equal(draws[0].bindings[0].texture, sharp.handle)
       this.navigation.phase = 'settled'
     }
@@ -832,7 +859,7 @@ async function keepDisplayedSource() {
     const view = {range:12000,longitude:117,latitude:36,tilt:-.5}
     scene.view = plan.spec.camera = view
     scene.preferVisible = true
-    plan.spec.coherentCap = 13
+    plan.spec.previewTarget = () => ({level:13,row:0,column:0})
     scene.imageryProjection = {camera:{...view, tilt:-1.25}}
     scene._resB(plan, {time:1})
     assert.equal(target, undefined, 'Changing pitch must unlock the previous measured bindings')
@@ -841,7 +868,7 @@ async function keepDisplayedSource() {
     scene._resB(plan, {time:2})
     assert.equal(target, settled.lookup, 'The original pose must still use its settled terrain target')
     scene.imageryProjection = null
-    delete plan.spec.coherentCap
+    delete plan.spec.previewTarget
     settled.settled = {targetTiles:tiles}
     const requests = []
     const saved = scene._admit

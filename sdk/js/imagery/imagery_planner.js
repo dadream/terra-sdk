@@ -212,32 +212,23 @@ function planSourceCoverage(tiles, before, next) {
   return [...cells.values()].sort((a,b) => b.weight - a.weight).slice(0, 4)
 }
 
-// A quadrant can extend well beyond the viewport. A complete measured
-// footprint takes precedence over a common ancestor of those quadrants.
-// During source handoff a speculative overview is only a gap filler.
-function* outwardCoverageLevel(pool, draws, v, radius, limit) {
-  if (pool.settledVersion === undefined) return 0
-  const cover = pool.uniformViews?.find(({camera:c, tiles}) =>
-    c.width === v.width && c.height === v.height && c.verticalFov === v.verticalFov &&
-    Math.abs(c.yaw-v.yaw) < 1e-6 && Math.abs(c.tilt-v.tilt) < 1e-6 &&
-    c.range >= v.range * .999999 && c.range <= 4 * v.range &&
-    Math.hypot(c.longitude-v.longitude, c.latitude-v.latitude) * radius * Math.PI / 180 <
-      _mx(1, (c.range-v.range)*.4) && tiles.every(x => pool.hasResident(x.level,x.row,x.column,false)))
-  if (cover) return cover.level
-  for (;;) {
-    let next = limit
-    for (let i = 0; i < draws.length; ++i) {
-      const d = draws[i]
-      if (d.visible) for (const cell of d.quadrantCells) {
-        const slot = pool.finestResident(cell,limit)
-        if (!slot || !slot.effectiveLevel) return 0
-        next = _mn(next,slot.effectiveLevel)
-      }
-      if (!(i & 15)) yield
-    }
-    if (next === limit) return limit
-    limit = next
+// A newly exposed edge may only have a distant ancestor. Prefer the
+// measured scale per cell, never impose that ancestor on the whole view.
+// The lookup is a hint only: an absent tile leaves finer residents usable.
+function outwardPreview(pool, view, level) {
+  if (!level) {
+    const last = pool.uniformViews?.[0]
+    if (!last) return
+    const aligned = c => c.width === view.width && c.height === view.height && c.verticalFov === view.verticalFov &&
+      c.yaw === view.yaw && c.tilt === view.tilt && c.model === view.model
+    const prior = pool.uniformViews.find(({camera:v}) => aligned(v) && Math.abs(v.range-view.range)<.001 &&
+      Math.abs(v.longitude-view.longitude)+Math.abs(v.latitude-view.latitude)<.00001)
+    if (!prior && (!aligned(last.camera) || last.camera.range > view.range)) return
+    // Until feedback arrives, lose at most one level per doubling.
+    level = prior?.level ?? last.level - _fl(Math.log2(view.range / last.camera.range))
   }
+  const scratch = {}
+  if (level > 0) return cell => cell.level >= level ? parentCell(cell,level,scratch) : null
 }
 
 // A tilt can expose both sides of the near edge before the idle ring is
@@ -576,4 +567,4 @@ class ImageryPlanner {
   audit(i, o) { return auditCoherence(i, o || {}) }
 }
 
-module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, outwardCoverageLevel, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}
+module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, outwardPreview, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}

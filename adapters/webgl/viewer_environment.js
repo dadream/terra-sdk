@@ -20,9 +20,17 @@ function program(gl, vertex, fragment, uniforms) {
   finally { for (const shader of shaders) gl.deleteShader(shader) }
 }
 
-function sunDirection(options) {
-  const azimuth = options.sunAzimuthDegrees * Math.PI / 180, zenith = options.sunZenithDegrees * Math.PI / 180
-  return [Math.sin(zenith) * Math.sin(azimuth), Math.cos(zenith), Math.sin(zenith) * Math.cos(azimuth)]
+// Azimuth runs clockwise from local north. Terrain normals and sky rays
+// share the world-space direction at the view target, independent of yaw.
+function sunDirection(options, center) {
+  const rad = Math.PI / 180, {sin, cos} = Math
+  const a = options.sunAzimuthDegrees * rad, z = options.sunZenithDegrees * rad
+  const east = sin(z) * sin(a), north = sin(z) * cos(a), up = cos(z)
+  if (!center) return [east, north, up]
+  const lon = center.longitude * rad, lat = center.latitude * rad
+  const horizontal = up * cos(lat) - north * sin(lat)
+  return [east * cos(lon) + horizontal * sin(lon), north * cos(lat) + up * sin(lat),
+    horizontal * cos(lon) - east * sin(lon)]
 }
 
 // One immutable 16-float index buffer covers the fullscreen triangle and all
@@ -45,39 +53,39 @@ class ViewerEnvironment {
       attribute: v2 ? 'in' : 'attribute', send: v2 ? 'out' : 'varying', read: v2 ? 'in' : 'varying',
       output: v2 ? 'out vec4 pixel;\n' : '', color: v2 ? 'pixel' : 'gl_FragColor'}
   }
-  background(frame) {
+  background(frame, sun) {
     const gl = this.gl, e = frame.environment
     if (!frame.radius || !e || !e.enabled) return
     if (!this.sky) {
       const v = this.variants()
       const vertex = v.head + v.attribute + ' float a_index;' + v.send + ' vec2 uv;\n' +
         'void main(){uv = vec2(a_index == 1. ? 3. : -1., a_index == 2. ? 3. : -1.); gl_Position=vec4(uv,1.,1.);}'
-      // Analytic finite shell path with midpoint exponential density and
-      // Rayleigh/Henyey-Greenstein phase functions. Stars follow world rays.
+      // Sample the exponential density along the clipped shell segment.
+      // One midpoint far above a low observer misses most of the air.
+      // The default drawing buffer expects display-encoded sky radiance.
       const fragment = v.head + v.read + ' vec2 uv;\n' + v.output +
         'uniform mat3 u_basis; uniform vec2 u_scale; uniform vec3 u_eye,u_sun; uniform float u_exposure,u_turbidity,u_disk;\n' +
-        'float hash(vec3 x){return fract(sin(dot(x,vec3(13.1,97.3,43.7)))*43758.54);}\n' +
         'void main(){vec3 ray=normalize(u_basis*vec3(uv*u_scale,-1.)); float b=dot(u_eye,ray);' +
         'float det=b*b-dot(u_eye,u_eye)+1.025*1.025; vec3 cell=ray*850.;' +
-        'float star=step(.9975,hash(floor(cell)))*(1.-smoothstep(.05,.52,length(fract(cell)-.5)));' +
-        'vec3 light=vec3(.006,.011,.024)+vec3(star); float mu=dot(ray,u_sun);' +
+        'float star=step(.9975,fract(sin(dot(floor(cell),vec3(13.1,97.3,43.7)))*43758.54))*(1.-smoothstep(.05,.52,length(fract(cell)-.5)));' +
+        'vec3 light=vec3(.0001,.0002,.0005)+star;float mu=dot(ray,u_sun);' +
         'if(det>0.){float d=sqrt(det),a=max(0.,-b-d),z=max(a,-b+d);' +
         'float ground=b*b-dot(u_eye,u_eye)+1.; if(ground>=0. && -b-sqrt(ground)>a) z=min(z,-b-sqrt(ground));' +
-        'vec3 mid=u_eye+ray*((a+z)*.5); float h=max(0.,length(mid)-1.);' +
-        'float day=smoothstep(-.11,.12,dot(normalize(mid),u_sun));' +
-        'vec3 optical=vec3(4.8,10.5,22.)*(z-a)*exp(-h/.003);' +
-        'vec3 trans=exp(-optical); float rayleigh=.75*(1.+mu*mu);' +
+        'float ds=(z-a)*.25,rho=0.;' +
+        'for(int i=0;i<4;i++){vec3 p=u_eye+ray*(a+(float(i)+.5)*ds);rho+=exp(min(0.,1.-length(p))/.003);}' +
+        'float day=smoothstep(-.11,.12,dot(normalize(u_eye+ray*((a+z)*.5)),u_sun));' +
+        'vec3 trans=exp(-vec3(4.8,10.5,22.)*ds*rho);float rayleigh=.75*(1.+mu*mu);' +
         'float mie=.14*u_turbidity/pow(max(.06,1.49-1.4*mu),1.5);' +
-        'light=light*trans+(1.-trans)*(vec3(.47,.65,1.)*rayleigh+vec3(.16,.13,.1)*mie)*day;}' +
+        'light=light*trans*(1.-smoothstep(0.,.003,ds*rho*day))+(1.-trans)*(vec3(.47,.65,1.)*rayleigh+vec3(.16,.13,.1)*mie)*day;}' +
         'light+=vec3(6.,4.8,3.5)*u_disk*smoothstep(.99994,.999992,mu);' +
-        v.color + '=vec4(1.-exp(-light*u_exposure),1.);}'
+        v.color + '=vec4(pow(1.-exp(-light*u_exposure),vec3(1./2.2)),1.);}'
       this.sky = program(gl, vertex, fragment, ['basis','scale','eye','sun','exposure','turbidity','disk'])
     }
     const p = this.sky, snapshot = frame.snapshot, view = snapshot.viewMatrix
     gl.useProgram(p.id); this.indicesFor(p); gl.disable(gl.CULL_FACE); gl.disable(gl.DEPTH_TEST); gl.depthMask(false)
     gl.uniformMatrix3fv(p.basis, false, new Float32Array([view[0],view[1],view[2],view[4],view[5],view[6],view[8],view[9],view[10]]))
     gl.uniform2f(p.scale, 1 / frame.projectionScale[0], 1 / frame.projectionScale[1])
-    gl.uniform3fv(p.eye, snapshot.cameraPosition.map(v => v / frame.radius)); gl.uniform3fv(p.sun, sunDirection(e))
+    gl.uniform3fv(p.eye, snapshot.cameraPosition.map(v => v / frame.radius)); gl.uniform3fv(p.sun, sun)
     gl.uniform1f(p.exposure, e.exposure); gl.uniform1f(p.turbidity, e.turbidity); gl.uniform1f(p.disk, e.sunEnabled ? 1 : 0)
     gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthMask(true); gl.enable(gl.DEPTH_TEST)
   }

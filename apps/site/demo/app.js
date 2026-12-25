@@ -313,8 +313,8 @@
         state.viewer.environment.setAtmosphere(environmentOptions())
         state.viewer.camera.setView(Object.assign({}, view, {
           rangeMeters: 30000,
-          headingDegrees: 0,
-          tiltDegrees: 80
+          headingDegrees: Number(elements.sunAzimuth.value),
+          tiltDegrees: 83
         }), { animate: true, durationMs: 1200 })
         setEnvironmentPanelVisible(false)
       } catch (error) {

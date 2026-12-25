@@ -87,10 +87,10 @@ class TileBindingResolver{
     else t._cf(st,qs,1)
     t._sd(st,di,d);return true
   }
-  _pk(qs,ml,tgt,sc,ad){
+  _pk(qs,ml,tgt,ad){
     const p=this.pool,pr=qs.s
     const ok=!!(pr&&pr.sourceToken===p.sourceToken&&pr.epoch===p.epoch&&pr.state==='resident'&&cellCovers(pr,qs.c))
-    if(sc&&tgt){
+    if(tgt){
       const x=tgt.get?tgt.get(tileKey(qs.c)):typeof tgt==='function'?tgt(qs.c):null
       if(x){const ex=p.getResident(x.level,x.row,x.column,!!x.atlas);if(ex)return ex}
     }
@@ -129,7 +129,7 @@ class TileBindingResolver{
       const ck=cellId(cell.level,cell.row,cell.column)
       let cs=sb.cells.get(ck);if(!cs)sb.cells.set(ck,cs={key:ck,c:cell,s:null,ps:null,pb:null,t:-1,m:1})
       cs.seen=generation
-      const nx=t._pk(cs,_mn(ml,cap),tgt,sc,ad)||_rf(p,cell)
+      const nx=t._pk(cs,_mn(ml,cap),tgt,ad)||_rf(p,cell)
       if(!nx?.handle){cs.s=null;t._cf(st,cs,1);return null}
       const pr=cs.s
       if(pr!==nx){
@@ -369,7 +369,7 @@ class TileBindingResolver{
       for(let q=0;q<4;++q){
         const qs=st.qs[di*4+q]
         if(flt&&qs.s?.state==='resident'&&qs.s.epoch===p.epoch&&!flt.some(s=>cellCovers(s,qs.c)))continue
-        if(t._as(st,di,q,t._pk(qs,ml,tgt,sc,ad),now,ef,sc))++rb
+        if(t._as(st,di,q,t._pk(qs,ml,tgt,ad),now,ef,sc))++rb
       }
     }
     const fa=t._sf(st,now);st.dir=st.full=false;st.add.length=0;st.proj=proj

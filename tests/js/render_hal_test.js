@@ -6,6 +6,25 @@ const {createSurfaceProgram} = require('../../adapters/webgl/lightweight_surface
 const {SurfaceVertexArrays, locations} = require('../../adapters/webgl/surface_vertex_arrays')
 const {validateAfterDraw} = require('../../adapters/browser/fenced_validation')
 const {measureImagery} = require('../../adapters/webgl/visible_imagery_demand')
+const {sunDirection} = require('../../adapters/webgl/viewer_environment')
+
+{
+  const sun = (sunAzimuthDegrees, sunZenithDegrees, center) =>
+    sunDirection({sunAzimuthDegrees,sunZenithDegrees},center)
+  const close = (a,b) => assert(a.every((x,i)=>Math.abs(x-b[i])<1e-10), a+' != '+b)
+  close(sun(0,0),[0,0,1])
+  close(sun(90,90,{longitude:90,latitude:0}),[0,0,-1])
+  close(sun(0,90,{longitude:0,latitude:90}),[0,0,-1])
+  for (const [longitude,latitude] of [[117.1,36.2],[-75,-34],[180,0],[0,-90]]) {
+    const lon=longitude*Math.PI/180,lat=latitude*Math.PI/180
+    const up=[Math.sin(lon)*Math.cos(lat),Math.sin(lat),Math.cos(lon)*Math.cos(lat)]
+    close(sun(135,0,{longitude,latitude}),up)
+    for(const z of [35,89,115]){
+      const direction=sun(25,z,{longitude,latitude})
+      close([Math.hypot(...direction),direction.reduce((dot,x,i)=>dot+x*up[i],0)],[1,Math.cos(z*Math.PI/180)])
+    }
+  }
+}
 
 function observe(promise) {
   const result = {settled: false}
