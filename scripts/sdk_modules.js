@@ -228,13 +228,15 @@ async function webBundle(root, entries = browserExports) {
     if (result.error) throw result.error
     const head = result.code.match(/^globalThis\.__m=function\(([^)]*)\)\{/)
     if (!head) throw Error('Unexpected module wrapper for ' + id)
-    const body = result.code.slice(head[0].length).replace(/\}[\s;]*$/, '')
+    // The entire bundle runs in strict mode. A module factory inherits
+    // that directive from the enclosing function.
+    const body = result.code.slice(head[0].length).replace(/\}[\s;]*$/, '').replace(/^"use strict";/, '')
     const params = keepBoundary ? 'require, module, exports' : head[1]
     // These private module IDs must be non-integer keys. Object.keys keeps
     // them in graph order alongside the two named projector-proof boundaries.
     wrapped.push(keepBoundary
       ? `${JSON.stringify(id)}: function (${params}) {\n${body}\n}`
-      : `m${i}:function(${params}){${body}}`)
+      : `m${i}(${params}){${body}}`)
   }
   const ex = Object.entries(entries).map(([name, id]) => `${JSON.stringify(name)}:r(${ids.get(id)})`).join(',')
   return `(function(global){'use strict';const modules={\n${wrapped.join(',\n')}\n};\nconst cache = {};\nconst k=Object.keys(modules);function r(i){const n=typeof i==='number'?k[i]:i;if(!Object.prototype.hasOwnProperty.call(modules,n))throw Error('Unknown Terra module: '+i);if(!cache[n]){const m={exports:{}};cache[n]=m;modules[n](r,m,m.exports)}return cache[n].exports}global.TerraWebSdk={${ex}};})(typeof self!=='undefined'?self:window);\n`

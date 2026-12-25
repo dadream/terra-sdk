@@ -6,7 +6,7 @@ const{ImageryGrid,tileKey:_tk}=require('../imagery/terra_imagery_adapter')
 const {ImageryStreamQueue}=require('../imagery/imagery_stream_queue')
 const{ImageryResidencyPool}=require('../imagery/imagery_residency_pool')
 const{TileBindingResolver,residentBinding}=require('../imagery/tile_binding_resolver')
-const{computeSettledTarget:_cst,indexSettledTarget,planProgressiveWaves:_ppw,planRegionalWarming,planForegroundWarming,planSourceCoverage,previewLevel,planPreview,gestureRequests,checkpointRequests,retainsZoom,auditCoherence:_ac}=require('../imagery/imagery_planner')
+const{computeSettledTarget:_cst,indexSettledTarget,planProgressiveWaves:_ppw,planRegionalWarming,planForegroundWarming,planSourceCoverage,previewLevel,outwardLevel,planPreview,gestureRequests,checkpointRequests,retainsZoom,auditCoherence:_ac}=require('../imagery/imagery_planner')
 const{cameraSnapshot:_cs}=require('../camera/terra_camera_snapshot')
 const{depthEncoding:_de,projectionMatrix:_pm}=require('../camera/depth_encoding')
 const{sharedTables,explicitUV,layoutKey,planLayout,buildLayout}=require('./layout_assets')
@@ -331,7 +331,9 @@ class TerrainScene{
   }
   preview(c,proj,sel=false){
     const t=this,pl=t.pipeline;if(t.closed)throw Error('Scene destroyed')
-    if(t._zoom&&!retainsZoom(t._zoom.view,c,t.manifest.radius,t._zoom.turning,t._zoom.inward&&c.range<=t.view.range))t._stopZoom()
+    const zoom=t._zoom
+    if(zoom&&!(zoom.outward&&c.range>t.view.range&&outwardLevel(c,t.imageryPool.uniformViews?.[0])===zoom.level)&&
+       !retainsZoom(zoom.view,c,t.manifest.radius,zoom.turning,zoom.inward&&c.range<=t.view.range))t._stopZoom()
     t._cancelWarm()
     if(t.groundGrid.work)t.groundGrid.cancel(false)
     const sn=proj||snapFor(t.manifest,c)
@@ -367,6 +369,7 @@ class TerrainScene{
     t.preview(c,proj,!bud?.continuous);t.selectionProjection=t.imageryProjection
     if(ok&&bud?.continuous&&p?.range===c.range&&c.tilt<p.tilt&&p.tilt>=-1.3)t.previewZoom(true,p)
     if(ok&&bud?.continuous&&p?.range>c.range&&c.tilt===p.tilt&&c.yaw===p.yaw&&_ab(c.tilt)<.05)t.previewZoom(false,p)
+    if(ok&&bud?.continuous&&p?.range<c.range)t.previewZoom()
     const{displayedCut:dc,rootCut:rc,surfaceLost:sl}=pl
     const ret=!t.flightActive&&!sl&&dc&&rc&&dc!==rc&&dc.state==='displayed'&&rc.state==='displayed'&&dc.spec.images===rc.spec.images&&dc.spec.source===t.source&&rc.spec.source===t.source
     t.selectTerrain(c,thr,bud,Boolean(ret&&t.frame.reprojectsPan(dc.spec)))
@@ -598,7 +601,7 @@ class TerrainScene{
     // bounded center preview from received tiles without evicting any
     // coverage or treating the prediction as a measured target.
     const reset=()=>{if(t._zoom?.stream===stream)t._zoom=null}
-    t._zoom={view:v,stream,level:estimate.level,turning,inward}
+    t._zoom={view:v,stream,level:estimate.level,turning,inward,outward:estimate.outward}
     stream.prefetch(estimate.tiles,r=>t._texFor(r,'imagery/'+pool.imageryVersion+'/'+r.key,im).imageRequest,
       r=>{if(t._zoom?.stream===stream)t._warmTiles(pool,[r],null,work,true)},reset,turning)
     if(!stream.handles.size&&!old)reset()
@@ -661,17 +664,23 @@ class TerrainScene{
           }finally{gc.release()}
           w.check()
         }
+        const pullback=fb&&!t.flightActive&&a.global&&outwardLevel(plan.spec.camera,pool.uniformViews?.[0],true)!==undefined
         if(!settled){
           const pr=t.selectionProjection||_pip(t.snapshot,t.view)
           const {demands}=await w.wait(t.tasks.runBackground(t._demands(plan,pr,fb),'imagery-demand'));w.check()
           if(t._id||displaced()||canMeasure())continue
           if(!demands.length){plan.spec.imageryCoherence={coherent:false,measured:Boolean(fb)};t.scheduleFrame();return}
           settled=_cst(demands,{maximumLevel:src.maximum_level,targetPixelError:t.targetPixelError,
-            maximumTiles:t.maximumTiles,maximumTextureBytes:tBud,tileBytes:tB,rootTiles:rts,unavailable:unav,measured:Boolean(fb)})
-          if(fb&&plan.spec.previewTarget)plan.spec.previewTarget=previewLevel(pool,pr.camera,settled.coherence.uniformLevel)
+            maximumTiles:t.maximumTiles,maximumTextureBytes:tBud,tileBytes:tB,rootTiles:rts,unavailable:unav,measured:Boolean(fb),pullback:pullback&&pool})
+          if(fb&&plan.spec.previewTarget){
+            const level=settled.coherence.uniformLevel
+            if(pullback&&level===null)settled.index=indexSettledTarget(settled,pool,src.maximum_level)
+            plan.spec.previewTarget=previewLevel(pool,pr.camera,settled.index?.lookup||level)
+          }
         }
         if(attempts>=16)throw Error('Imagery target did not converge')
-        const wv=_ppw(settled,pool,{unavailable:unav,rootTiles:rts,gapThresholdLevels:!t.preferVisible?99:3})
+        const wv=_ppw(settled,pool,{unavailable:unav,rootTiles:rts,gapThresholdLevels:!t.preferVisible?99:3,
+          hasFiner:pullback?tile=>t.tileResolver.hasFiner(tile):null})
         const first=settled.residentAtPlan===undefined
         if(first)settled.residentAtPlan=wv.residentTargetCount
         if(fb&&pv.size&&pool.gpuTextureBytes>pool.maximumTextureBytes*.85)for(const s of pv)if(!wv.desiredKeys.has(s.key)){pool.retireTile(s,'replaced');pv.delete(s)}
@@ -791,7 +800,7 @@ class TerrainScene{
           t.scheduleFrame();await t._waitNav(w)
           continue
         }
-        const {doms,anc,lookup}=indexSettledTarget(settled,pool,src.maximum_level)
+        const {doms,anc,lookup}=settled.index||indexSettledTarget(settled,pool,src.maximum_level)
         t.settledImagery={plan,images:im,version:ver,settled,lookup,doms,anc,locked:true}
         const wr=t._wrap(plan)
         if(pv.size){if(pool.gpuTextureBytes>pool.maximumTextureBytes*.85)for(const s of pv)if(!settled.targetKeys.has(s.key))pool.retireTile(s,'replaced');pv.clear()}
@@ -820,9 +829,10 @@ class TerrainScene{
         const coh=_ac(ai,{measured:Boolean(fb)})
         if(t.previewVersion===ver&&t._zoom)t._stopZoom()
         if(coh.coherent)pool.markSettled(settled.targetKeys)
-        if(fb&&coh.uniformLevel>0&&coh.coherent&&settled.coherence.uniformLevel===coh.uniformLevel){
-          const level=coh.uniformLevel
-          pool.uniformViews=[{camera:plan.spec.camera,level,error:settled.imageryError},
+        if(fb&&coh.coherent&&(coh.uniformLevel>0||settled.index)&&settled.coherence.uniformLevel===coh.uniformLevel){
+          const level=coh.maximumLevel
+          pool.uniformViews=[{camera:plan.spec.camera,level,error:settled.peakError,target:t.targetPixelError,
+            tiles:settled.targetTiles,lookup:settled.index?.lookup},
             ...(pool.uniformViews||[]).filter(v=>v.level!==level)].slice(0,2)
         }
         Object.assign(plan.spec,{imageryError:settled.imageryError,tileLimited:settled.tileLimited,anchorLimited:settled.anchorLimited,

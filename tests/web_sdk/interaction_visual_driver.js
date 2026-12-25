@@ -103,12 +103,21 @@ module.exports=async({evaluate,call,deadline})=>{
      const [kind,source,z,r,c]=t.texture.split('/')
      return [kind,source,z-1,Math.floor(r/2),Math.floor(c/2)].join('/')
     })
-    let over=0,missingParent=0,wrongAncestor=0,compared=0,regressed=0,retained=0,pivot=0,blurred=0
+    let over=0,missingParent=0,wrongAncestor=0,compared=0,regressed=0,retained=0,pivot=0,blurred=0,bridge=0
     for(let y=Math.floor(.28*h);y<.34*h;y++)for(let u=Math.floor(.59*w);u<.65*w;u++){
      const i=(y*w+u)*4
      if(!m[i+3]||!t[i+3])continue
      ++pivot
-     if(x.tags[tag(m,i)].imagery<target.tags[tag(t,i)].imagery)++blurred
+     const actual=x.tags[tag(m,i)],id=tag(t,i),wanted=target.tags[id]
+     if(actual.imagery<wanted.imagery){
+      ++blurred
+      // At an intermediate stop, allow exactly the direct parent
+      // while the target is cold or blending in. Do not mask a drop
+      // below that parent or the loss of an available target.
+      if(!x.target&&actual.imagery===wanted.imagery-1&&
+         (actual.texture===parents[id][1]&&!x.resident.has(wanted.texture)||
+          x.fading&&actual.texture===wanted.texture))++bridge
+     }
     }
     if(stopped)for(let i=0;i<m.length;i+=4){
      if(!m[i+3]||!t[i+3])continue
@@ -123,12 +132,13 @@ module.exports=async({evaluate,call,deadline})=>{
      ++compared
      if(actual.imagery>wanted.imagery){
       ++over
-      if(!x.target&&parent[tag(m,i)]===wanted.texture&&!x.resident.has(wanted.texture))++missingParent
+      if(!x.target&&parent[tag(m,i)]===wanted.texture&&!x.resident.has(wanted.texture)&&
+         !x.resident.has(parents[id][1]))++missingParent
      }
      if(actual.texture!==expected[id])++wrongAncestor
     }
     if(stopped)last=x
-    return {cut:x.cut,current:x.current,range:x.range,step:x.step,cover:x.cover,target:x.target,pivot,blurred,retained,regressed,
+    return {cut:x.cut,current:x.current,range:x.range,step:x.step,cover:x.cover,target:x.target,pivot,blurred,bridge,retained,regressed,
      imagery:x.all.imagery,pixels:x.all.pixels,covered:x.all.covered,wrongSource:x.all.wrongSource,
      rootTerrain:x.all.terrain['0']||0,rootImagery:x.all.imagery['0']||0,compared,over,missingParent,wrongAncestor}
    })
@@ -200,7 +210,7 @@ module.exports=async({evaluate,call,deadline})=>{
     return result
    }
    h.drawBatch=(frame,offscreen)=>{const ok=draw(frame,offscreen);if(ok&&!offscreen)submission={...frame,draws:frame.draws.slice()};return ok}
-   a.read=()=>window.panQualityOracle(s,submission,true)
+   a.read=(identity=false)=>window.panQualityOracle(s,submission,true,false,identity)
    a.restart=[]
    a.sweep=[]
    s.render=function(time){
@@ -224,7 +234,7 @@ module.exports=async({evaluate,call,deadline})=>{
      })
      const w=h.gl.drawingBufferWidth,i=4*(Math.floor(h.gl.drawingBufferHeight*.31)*w+Math.floor(w*.62))
      const pivot=tags[m[i]+256*m[i+1]+65536*m[i+2]]
-     push('sweep',{cut:spec.id,range:view.rangeMeters,pivot:Number(pivot?.texture.split('/')[2]),
+     push('sweep',{at:performance.now(),cut:spec.id,range:view.rangeMeters,pivot:Number(pivot?.texture.split('/')[2]),
       incoming,outgoing,wrongSource:all.wrongSource,coverage:all.covered/all.pixels,root:c===p.rootCut})
      return ok
     }
@@ -281,24 +291,46 @@ module.exports=async({evaluate,call,deadline})=>{
    return true
   })()`)
   report.initial=await until('initial precise view',s=>terminal(s)&&close(s.view.rangeMeters,kind==='outward'?nearRange:4202.3),45000)
-  if(path.basename(dir).startsWith('interaction-outward-sweep-')){
-   // One unbroken 17.25-notch pullback. The range estimate is L15 but
-   // measurement gives L14. Keep the measured destination cold.
+  if(path.basename(dir).startsWith('interaction-outward-scale-')){
+   // A narrow foreground band needs L14, the rest fits L13. Keep the
+   // real request window and delays, with no timed pixel readbacks.
+   assert.equal(report.initial.scene.imagery.coherence.uniformLevel,17)
+   assert(await setDelay(true))
+   const move=await act('scale',()=>wheel(120,21))
+   const far=await until('regional pullback',s=>terminal(s)&&close(s.view.rangeMeters,nearRange*Math.exp(21*.12),.03))
+   assert(await setDelay(false))
+   const tileCount=await evaluate(viewer+'.runtime.scene.settledImagery.settled.targetTiles.length')
+   const pixels=await evaluate('window.__visualAudit.read(true)')
+   report.scale={tileCount,elapsedMs:far.at-move.end,far,pixels}
+   save()
+   assert(tileCount<=110&&report.scale.elapsedMs<=11000,'Pullback loaded a full screen at foreground density')
+   assert(far.scene.imagery.coherence.coherent&&far.scene.imagery.targetMet&&far.scene.imagery.errorPixels<=1.25)
+   assert(pixels.spatial.coherent&&!pixels.all.wrongSource&&pixels.all.covered>=pixels.all.pixels*.99)
+   assert.deepEqual(Object.keys(pixels.all.imagery),['13','14'])
+   assert(pixels.all.imagery[13]>.95*pixels.all.covered&&pixels.all.imagery[14]>0)
+   await act('return-inward',()=>wheel(-120,21))
+   report.final=await until('restore near',s=>terminal(s)&&close(s.view.rangeMeters,nearRange,.03))
+   assert.equal(report.final.scene.imagery.coherence.uniformLevel,17)
+  }else if(path.basename(dir).startsWith('interaction-outward-sweep-')){
+   // One unbroken 17.25-notch pullback with a cold destination.
    assert.equal(report.initial.scene.imagery.coherence.uniformLevel,17)
    assert(await setDelay(true))
    await coldTarget()
    const range=nearRange*Math.exp(17.25*.12)
-   await act('outward-sweep',async()=>{await wheel(120,17);await wheel(30,1)})
+   const sweep=await act('outward-sweep',async()=>{await wheel(120,17);await wheel(30,1)})
    try{
     report.final=await until('continuous pullback',s=>terminal(s)&&close(s.view.rangeMeters,range,.03),30000)
    }finally{
     report.sweep=await evaluate('window.__visualAudit.sweep')
     save()
    }
-   let sawMiddle=false,sawTarget=false,clearedFine=false,clearedMiddle=false
+   let sawMiddle=false,sawTarget=false,clearedFine=false,clearedMiddle=false,firstMiddle
    for(const f of report.sweep){
     assert(!f.root&&!f.wrongSource&&f.coverage>=.99&&f.pivot,'Lost coverage during sweep')
-    if(f.pivot===15)sawMiddle=true
+    if(f.range>=3300)assert(!f.incoming[17],'Old L17 interior persisted: '+JSON.stringify(f))
+    if(f.at>sweep.end+2000)assert(!f.incoming[15]&&!f.outgoing[15],'Late parent replacement: '+JSON.stringify(f))
+    if(f.pivot===15){sawMiddle=true;firstMiddle??=f.at}
+    if(f.at>firstMiddle+400)assert(!f.outgoing[17],'L17 fade persisted: '+JSON.stringify(f))
     if(sawMiddle)assert(!f.incoming[17]&&!f.incoming[16],'Fine imagery rebound: '+JSON.stringify(f))
     if(clearedFine)assert(!f.outgoing[17],'Old fade restarted: '+JSON.stringify(f))
     if(sawTarget)assert.equal(f.pivot,14,'Measured level lost on replacement: '+JSON.stringify(f))
@@ -344,10 +376,9 @@ module.exports=async({evaluate,call,deadline})=>{
     assert(rows.length>=2&&rows.some(x=>x.target&&x.current&&x.retained>0),'Missing stop witnesses')
     for(const r of rows){
      assert(r.covered>=r.pixels*.99&&!r.wrongSource,'Invalid stopped frame')
-     assert(r.pivot>100&&r.blurred<=r.pivot*.001&&r.regressed<=Math.max(8,r.retained*.001),
+     assert(r.pivot>100&&r.blurred-r.bridge<=r.pivot*.001&&r.regressed<=Math.max(8,r.retained*.001),
        'Outward notch flashed at stop '+end+': '+JSON.stringify(r))
-     // At the intermediate L16 stop this fixture can have only L17
-     // and L15. Keep the child until its actual parent becomes available.
+     // If the direct parent is resident, a fine child must not win.
      assert(r.over-r.missingParent<=Math.max(8,r.compared*.0001)&&
        r.wrongAncestor-r.missingParent<=Math.max(8,r.compared*.001),'Stale imagery at stop '+end+': '+JSON.stringify(r))
     }
@@ -378,9 +409,22 @@ module.exports=async({evaluate,call,deadline})=>{
     const frames=await evaluate('window.__visualAudit.restart.filter(f=>f.label==='+JSON.stringify(key)+')')
     report.restart.push({name,frames,end});save()
     assert(frames.length&&frames.some(f=>f.cut!==action.before.cut),'Missing replacement surface for '+key)
-    assert.equal(end.scene.imagery.coherence.uniformLevel,coarsen?14:15)
+    const im=end.scene.imagery
+    if(coarsen){
+     // The distant edge fits L13. The entire center still needs L14.
+     assert(im.targetMet&&im.errorPixels<=1.25&&im.coherence.coherent&&im.coherence.measured)
+     assert.equal(im.coherence.maximumLevel,14)
+     assert(im.coherence.minimumLevel>=13)
+     const center=frames.at(-1).center
+     assert(center[14]>=.999*Object.values(center).reduce((a,b)=>a+b,0))
+    }else assert.equal(im.coherence.uniformLevel,15)
     for(const f of frames){
-     assert(!f.wrongSource&&(f.center[15]>0||coarsen&&f.center[14]>0),'Lost settled coverage during '+key)
+     const covered=Object.values(f.center).reduce((a,b)=>a+b,0)
+     const aligned=(f.center[15]||0)+(coarsen?(f.center[14]||0)+(f.center[13]||0):0)
+     // The center spans half of each axis. Beyond a 2x pullback it
+     // includes new ground outside the previous view.
+     const retained=Math.min(1,(2*farRange/f.view.rangeMeters)**2)
+     assert(!f.wrongSource&&covered>0&&aligned>=.99*retained*covered,'Lost settled coverage during '+key)
      assert(!Object.keys(f.imagery).some(z=>Number(z)>15),'Old detail during '+key+' '+JSON.stringify(f))
     }
    }

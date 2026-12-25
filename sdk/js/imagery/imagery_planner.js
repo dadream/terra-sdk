@@ -123,7 +123,7 @@ function computeSettledTarget(demands, o = {}) {
   const {maximumLevel: mz = 17, targetPixelError: tp = 1.25, maximumTiles: mt = 96, maximumTextureBytes: mb = Infinity,
     tileBytes: tb = rgbaBytes(256, 256, false), composedTileBytes: cb = rgbaBytes(512, 512, false),
     canCompose: cc = false, rootTiles: rt = null, rootTileCount: rc0 = 0, unavailable: u = null, measured: m = false} = o
-  const gs = new Map(); let hi = 0
+  const gs = new Map(); let worst = 0
   if (demands) for (const it of demands) {
     if (!(it?.rootError > 0)) continue
     const c = it.cell || it; if (!_ii(c.level) || !_ii(c.row) || !_ii(c.column)) continue
@@ -134,14 +134,30 @@ function computeSettledTarget(demands, o = {}) {
     if (it.rootError > g.rootError) g.rootError = it.rootError
     g.centerWeight = _mx(g.centerWeight, _if(it.centerWeight) && it.centerWeight > 0 ? it.centerWeight : 1)
     if (_if(it.pixels) && it.pixels > 0) g.pixels += it.pixels
-    hi = _mx(hi, _dl(g.rootError, tp, mz))
+    worst = _mx(worst, g.rootError)
   }
   if (!gs.size) return {groups: [], assignments: new Map(), tiles: new Map(), targetTiles: [], targetKeys: new Set(),
     coherence: {coherent: false, uniformLevel: null, minimumLevel: null, maximumLevel: null, overlaps: 0, measured: !!m},
     imageryError: null, tileLimited: false, anchorLimited: false, sourceLimited: false, imageryMissing: false, estimatedBytes: 0}
   const rs = rt ? new Set(rt.map(tileKey)) : null, rc = rs ? rs.size : rc0
   const pr = {base: rc * tb, max: _mn(mb, mt * tb), cost: t => !t.level && !t.atlas && (rs ? rs.has(tileKey(t)) : rc > 0) ? 0 : (t.atlas ? cb : tb)}
-  const list = [...gs.values()], plan = _uc(list, hi, cc, u, pr) || _ac(list, mz, tp, cc, u, pr)
+  const hi = _dl(worst,tp,mz), list = [...gs.values()], uniform = _uc(list, hi, cc, u, pr)
+  let plan = uniform
+  if (!uniform || (m && o.pullback)) {
+    const regional = _ac(list, mz, tp, cc, u, pr)
+    // Avoid changing a warm uniform view for marginal savings. A mixed
+    // cut must save more than a quarter of the outstanding transfers
+    // and satisfy the original error bound in every visible domain.
+    const missing = p => {
+      let count = 0
+      for (const t of p.tiles.values())
+        if (!o.pullback.hasResident(t.level,t.row,t.column,t.atlas)) ++count
+      return count
+    }
+    if (!uniform || (regional.tiles.size < uniform.tiles.size &&
+        [...regional.tiles.values()].every(t => t.error <= tp) &&
+        missing(regional) < .75 * missing(uniform))) plan = regional
+  }
   let ie = 0, tl = false, al = false, sl = false, im = false
   for (const g of list) {
     const t = plan.assignments.get(g.key), e = g.rootError / 2 ** t.effectiveLevel; if (e > ie) ie = e
@@ -151,12 +167,13 @@ function computeSettledTarget(demands, o = {}) {
   // coverage assignments and sort only the missing requests below.
   const targetTiles = [...plan.tiles.values()]
   return {groups: list, assignments: plan.assignments, tiles: plan.tiles, targetTiles, targetKeys: new Set(plan.tiles.keys()),
+    peakError: worst / 2 ** hi,
     coherence: auditCoherence(targetTiles, {measured: m}), imageryError: _if(ie) ? ie : null,
     tileLimited: tl, anchorLimited: al, sourceLimited: sl, imageryMissing: im, estimatedBytes: plan.estimatedBytes}
 }
 
-// Build the binding index only once the cut can be shown. Siblings share
-// the rest of the path to the root, and the planner has indexed every leaf.
+// Share this index between a measured preview and its final cut. Siblings
+// share the rest of the path to the root.
 function indexSettledTarget({tiles, assignments}, pool, level) {
   const anc = new Set(), parent = {}
   for (const tile of tiles.values()) {
@@ -200,9 +217,13 @@ function warmRequests(tiles, pool, unavailable, seen, limit = Infinity) {
 function planSourceCoverage(tiles, before, next) {
   if (!before.global || !next.global || before.levelOffset !== next.levelOffset ||
       before.source.tile_size !== next.source.tile_size) return []
+  return parentRequests(tiles,next.source.maximum_level)
+}
+
+function parentRequests(tiles, level) {
   const cells = new Map()
   for (const t of tiles) {
-    const z = _mn(t.level, next.source.maximum_level)
+    const z = _mn(t.level, level)
     if (!z) continue
     const c = parentCell(t, z), k = tileKey(c)
     let item = cells.get(k)
@@ -212,6 +233,19 @@ function planSourceCoverage(tiles, before, next) {
   return [...cells.values()].sort((a,b) => b.weight - a.weight).slice(0, 4)
 }
 
+// Project the last measured worst texel, including the unused fraction
+// of its pixel budget. A change in pitch or viewport needs a new sample.
+function outwardLevel(view, last, keepMixed = false) {
+  const c = last?.camera
+  if (c && view && !view.model && c.model === view.model &&
+      (view.range > c.range || keepMixed && last.lookup && view.range === c.range) &&
+      c.tilt === view.tilt && c.yaw === view.yaw && c.width === view.width &&
+      c.height === view.height && c.verticalFov === view.verticalFov) {
+    const fraction = _mn(1,last.error / (last.target || 1.25) || 1)
+    return _mx(0,last.level + Math.ceil(Math.log2(c.range * fraction / view.range)))
+  }
+}
+
 // Keep the measured scale across gesture and terrain handoffs. A missing
 // parent still leaves finer residents usable, independently for each cell.
 // Reuse each lookup so the resolver can skip unchanged patches on a pan.
@@ -219,7 +253,7 @@ const levelLookups = []
 function previewLevel(pool, view, level) {
   // All cuts for one projection share its camera snapshot. Keep GPU
   // feedback separate from settled history until the tiles are ready.
-  if (level > 0) pool.measuredPreview = {view, level}
+  if (level) pool.measuredPreview = {view, level}
   else if (view && pool.measuredPreview?.view === view) level = pool.measuredPreview.level
   if (!level) {
     const last = pool.uniformViews?.[0]
@@ -229,15 +263,17 @@ function previewLevel(pool, view, level) {
     const prior = pool.uniformViews.find(({camera:v}) => compatible(v) &&
       v.yaw === view.yaw && v.tilt === view.tilt && abs(v.range-view.range)<.001 &&
       abs(v.longitude-view.longitude)+abs(v.latitude-view.latitude)<.00001)
-    if (prior) level = prior.level
+    if (prior) level = prior.lookup || prior.level
     else {
       const c = last.camera
       // A large pitch change exposes a different foreground footprint.
       if (!compatible(c) || abs(c.tilt-view.tilt) > view.verticalFov / 2) return
       const steps = Math.log2(c.range / view.range)
-      level = last.level + (steps > 0 ? Math.round(steps) : Math.ceil(steps))
+      level = outwardLevel(view,last) ?? last.level + (steps > 0 ? Math.round(steps) : Math.ceil(steps))
+      if (level === last.level && last.lookup) return last.lookup
     }
   }
+  if (typeof level === 'function') return level
   if (level > 0) {
     const scratch = {}
     return levelLookups[level] || (levelLookups[level] = cell =>
@@ -395,6 +431,15 @@ function withForegroundParents(tiles, pool, unavailable) {
 }
 
 function planPreview(view, radius, grid, target, ground, pool, unavailable, turning, previous, pending) {
+  const last = pool.uniformViews?.[0], out = outwardLevel(view,last)
+  const missing = r => !unavailable.has(r.key) && !pool.hasResident(r.level, r.row, r.column, false)
+  if (out && out < last.level && last.tiles) {
+    // The old interior remains visible through a pullback. Start only
+    // its largest shared parents, even before terrain feedback is ready.
+    const tiles = parentRequests(last.tiles,out).filter(missing)
+    if (tiles.length) return {level:out, tiles, outward:true}
+    return
+  }
   // During a steady pivot the view keeps moving while the first requests
   // are on the wire. A pitch-only sweep shares the pivot and heading,
   // so the near edge can be covered ahead of a fast pitch change.
@@ -420,9 +465,8 @@ function planPreview(view, radius, grid, target, ground, pool, unavailable, turn
     const lead = _mn(_mx(0, 1.4 + view.tilt - margin), limit, delta * (pivot ? 9 : 6))
     view = {...view, tilt:view.tilt - lead, yaw:view.yaw + lead * _mx(-1, _mn(1, yaw / delta))}
   }
-  const estimate = zoomFootprint(view, pool.uniformViews?.[0], radius, grid, target, ground, turning)
+  const estimate = zoomFootprint(view, last, radius, grid, target, ground, turning)
   if (estimate.length < 12) return
-  const missing = r => !unavailable.has(r.key) && !pool.hasResident(r.level, r.row, r.column, false)
   const oblique = estimate[0].weight > 0
   // A resident leading band is a successful prediction. Do not replace
   // those hits with lower-confidence edge requests on the return gesture.
@@ -448,11 +492,11 @@ function planPreview(view, radius, grid, target, ground, pool, unavailable, turn
     // when relief shifts the lower rows. The second sample lies halfway
     // through the last fov/8 margin used above.
     const end = early && zoomFootprint({...view, tilt:-1.4 + view.verticalFov / 16},
-      pool.uniformViews[0], radius, grid, target, ground, true)
+      last, radius, grid, target, ground, true)
     const shared = withForegroundParents(tiles, pool, unavailable).filter(t => t.count &&
       (!end || end.some(r => r.level === t.level + 1 && (r.row >> 1) === t.row && (r.column >> 1) === t.column)))
     if (shared.length) return preview(shared, early ? 12 : 16)
-    if (!early && pool.uniformViews[0].camera.range >= 1.8 * view.range)
+    if (!early && last.camera.range >= 1.8 * view.range)
       return preview(tiles, 8)
     return
   }
@@ -470,7 +514,8 @@ function gestureRequests(waves, pool, view, preview, limit, radius) {
   // A uniform top-down view already covers the pivot. Between pitch
   // changes only bridge newly exposed ground. The moving footprint handles
   // the near band and the stationary depth pass selects the final leaves.
-  const p = pool.uniformViews?.[0]?.camera
+  const last = pool.uniformViews?.[0], p = last?.camera, out = outwardLevel(view,last)
+  if (out !== undefined) return waves.requests.filter(t => t.level <= out && t.level < last.level).slice(0,_mn(2,limit))
   // When a centered zoom still fits the last measured footprint, its
   // center needs no new coverage. The moving edges may be gone by the time
   // another pair of speculative requests could reach the screen.
@@ -557,7 +602,12 @@ function planProgressiveWaves(settled, pool, o = {}) {
     dk.delete(key)
   }
   const wave0 = [...w0.values()].sort(cmp), idleWarm = br?.length ? warmRequests(br, pool, u, new Set(dk)) : []
-  wave1.sort(cmp)
+  if (o.hasFiner) {
+    // Keep bridge starts for newly exposed edges, but replace visible
+    // fine islands before ordinary detail upgrades in the leaf queue.
+    for (const t of wave1) t.replace = +o.hasFiner(t)
+    wave1.sort((a,b) => b.replace-a.replace || cmp(a,b))
+  } else wave1.sort(cmp)
   // Reserve one in eight starts for measured oblique coverage and one
   // in four elsewhere. Urgent bridges can still use half of the starts.
   // Rank the merged order so a downstream priority heap preserves it too.
@@ -581,4 +631,4 @@ class ImageryPlanner {
   audit(i, o) { return auditCoherence(i, o || {}) }
 }
 
-module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, previewLevel, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}
+module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, previewLevel, outwardLevel, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}

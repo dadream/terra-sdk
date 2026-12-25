@@ -102,9 +102,14 @@ class TileBindingResolver{
       if(x){
         const ex=p.getResident(x.level,x.row,x.column,!!x.atlas)
         if(ex)return ex
-        // A continuous pullback can cross several resident levels before
-        // settling. Prefer the closest finer cover, even on a fresh cut.
+        // When the exact parent is cold, match the neighbouring cover
+        // within one level. Never drop to a distant ancestor for this.
         const last=p.uniformViews?.[0]?.level
+        if(!ad&&last>x.level&&x.level>1){
+          const c=parentCell(x,x.level-1)
+          const lower=p.getResident(c.level,c.row,c.column)
+          if(lower)return lower
+        }
         for(let z=x.level+1;!ad&&z<=last&&z<=ml&&z<=qs.c.level;++z){
           const c=parentCell(qs.c,z)
           const held=p.getResident(z,c.row,c.column)
@@ -126,6 +131,7 @@ class TileBindingResolver{
       if(n)a.set(key,n);else a.delete(key)
     }
   }
+  hasFiner(c){return this._ra()?.has(cellId(c.level,c.row,c.column))}
   _ra(){
     const p=this.pool;if(!p?.residentByLevel)return null
     if(!this._ras||this._rav!==p.residencyVersion){

@@ -12,6 +12,50 @@ const {ImageryStreamQueue} = require('../../sdk/js/imagery/imagery_stream_queue'
 const tileBytes = rgbaBytes(256, 256, false)
 const source = {id: 'test-source'}
 
+// One near band can require twice the density of its neighbours. On
+// pullback preserve the demanding band without refining the whole view.
+{
+  const {previewLevel, planPreview, outwardLevel} = require('../../sdk/js/imagery/imagery_planner')
+  const pool = new ImageryResidencyPool({sourceToken:source,maximumTextureBytes:32*tileBytes})
+  const opts = {measured:true, maximumTiles:32, pullback:pool, targetPixelError:1.25}
+  const rows = Array.from({length:8}, (_,i)=>({
+    level:14, row:i%2, column:i>>1, pixels:100, rootError:2**14*(i===0 ? .8 : .6)
+  }))
+  const plan = computeSettledTarget(rows,opts)
+  assert.equal(plan.tiles.size,5)
+  assert(plan.coherence.coherent && !plan.tileLimited && plan.imageryError<=1.25)
+  assert(plan.tiles.has('13/0/1') && plan.tiles.has('14/0/0'))
+  assert.equal(computeSettledTarget(rows.map(g=>({...g,rootError:2**14*.8})),opts).tiles.size,8)
+  assert.equal(computeSettledTarget(rows,{...opts,measured:false}).tiles.size,8)
+  const camera = {range:1609,longitude:117,latitude:36,yaw:0,tilt:-.78,verticalFov:.52,width:1920,height:937}
+  const view = {...camera,range:6023}
+  const cells = [0,1,2,3].map(column=>({level:17,row:0,column,pixels:3}))
+  pool.uniformViews = [{camera,level:17,error:1.039,target:1.25,tiles:cells}]
+  assert.equal(previewLevel(pool,view)(cells[0]).level,15)
+  const preview = planPreview(view,6378000,{maximum_level:17},1.25,null,pool,new Set())
+  assert.deepEqual(preview.tiles.map(t=>t.key),['15/0/0'])
+  const starts = gestureRequests({requests:[{level:17},{level:16},{level:15},{level:13}]},pool,view,null,8,6378000)
+  assert.deepEqual(starts.map(t=>t.level),[15,13])
+  assert.equal(previewLevel(pool,camera)(cells[0]).level,17)
+  const lookup = indexSettledTarget(plan,pool,17).lookup
+  const measured = previewLevel(pool,view,lookup)
+  assert.equal(measured(rows[0]).level,14)
+  assert.equal(previewLevel(pool,view)(rows[7]).level,13)
+  assert.equal(previewLevel(pool,camera)(cells[0]).level,17)
+  const waves = planProgressiveWaves(plan,pool,{hasFiner:t=>t.key==='14/1/1'})
+  assert.equal(waves.wave1[0].key,'14/1/1')
+  const mixed = {camera:view,level:14,lookup,error:plan.peakError}
+  pool.uniformViews = [mixed,...pool.uniformViews]
+  const pan = {...view,longitude:117.001}
+  assert.equal(previewLevel(pool,pan)(rows[7]).level,13)
+  assert.equal(outwardLevel(pan,mixed,true),14)
+  assert.equal(outwardLevel(pan,mixed),undefined)
+  assert.equal(outwardLevel(camera,mixed,true),undefined)
+  for(const g of [...rows,{level:13,row:0,column:1}])pool.admitTile({...g,handle:{}})
+  assert.equal(computeSettledTarget(rows,opts).coherence.uniformLevel,14)
+  pool.destroy()
+}
+
 // The edge has only L8, the center has L17. A fourfold pullback uses
 // L15 where available and must not impose L8 on the entire view.
 {
@@ -33,6 +77,11 @@ const source = {id: 'test-source'}
   assert.deepEqual(levels(),[17,15,8,8])
   const center = add(15,0)
   assert.deepEqual(levels(),[15,15,8,8])
+  // The preferred L16 is cold. L15 already covers the same area as
+  // the old L17 interior and is also the level in the neighbouring cell.
+  const nearer = previewLevel(pool,{...camera,range:3306})
+  resolver.resolveCut(cut,{maxLevel:17,targetByCell:nearer,enableFade:false})
+  assert.deepEqual(cut.draws[0].bindings.map(b=>b.texture.level),[15,15,8,8])
   // Keep moving before L15 settles. Even with L16 and L17 in cache,
   // cold L14 must keep using L15 across geometry replacements.
   const middle = add(16,0)

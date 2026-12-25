@@ -347,6 +347,7 @@ def main():
     planar = ROOT/'testdata/datasets/ps_1k/reference'
     planar_responses = {}
     planar_imagery_levels = {}
+    delayed_imagery_levels = []
     mode_scripts = [] if args.suite == 'modes' else None
 
     def backend(dataset,route):
@@ -429,6 +430,7 @@ def main():
             if m:
                 z,x,y=map(int,m.groups()[1:])
                 if interrupt_case and delay_enabled:
+                    delayed_imagery_levels.append(z)
                     # Fixed measured latency distribution, no actual upstream:
                     # Taian live response P50=179ms, P95=725ms.
                     time.sleep(.725 if (z*31+x*17+y*7)%10==0 else .179)
@@ -507,6 +509,7 @@ def main():
         cases[f'interaction-interrupt-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
         cases[f'interaction-outward-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
         cases[f'interaction-outward-sweep-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
+        cases[f'interaction-outward-scale-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
         cases[f'interaction-orbit-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
         cases[f'interaction-orbit-tilt-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
         cases[f'interaction-orbit-resident-{execution}']='demo/globe/?imagery=tianditu-img-c&profile=desktop'+suffix
@@ -591,6 +594,7 @@ def main():
                 cold_ground_case = name.startswith('interaction-cold-refining-')
                 coherence_case = name.startswith(('interaction-coherent-', 'interaction-orbit-resident-', 'interaction-orbit-tilt-'))
                 delay_enabled = False
+                delayed_imagery_levels.clear()
                 failure_start,cancelled_start=len(failures),len(cancelled_unknown)
                 match_start = len(supplement_matches)
                 if mode_scripts is not None:
@@ -598,6 +602,8 @@ def main():
                 try:
                     exercise(out, name, f'http://127.0.0.1:{server.server_port}/{route}', args.browser, bootstrap, report,
                              calibrated=wheel_calibration, headed=args.headed, scripts=mode_scripts)
+                    if name.startswith('interaction-outward-scale-'):
+                        assert 0 < len(delayed_imagery_levels) <= 170, ('Excess imagery GETs', len(delayed_imagery_levels))
                 except AssertionError:
                     # Collect the remaining independent cases of the historical
                     # track. Keep the 503, failed case and nonzero suite exit.
@@ -607,6 +613,8 @@ def main():
                     print(name, 'failed (known frozen terrain gap)', flush=True)
                 finally:
                     if name in report['cases']:
+                        if name.startswith('interaction-outward-scale-'):
+                            report['cases'][name]['imageryGETs'] = delayed_imagery_levels.copy()
                         report['cases'][name]['fixtureMismatches']=failures[failure_start:]
                         report['cases'][name]['supplementMatches']=supplement_matches[match_start:]
                         report['cases'][name]['cancelledUncapturedBeforeResponse']=cancelled_unknown[cancelled_start:]
@@ -662,6 +670,8 @@ def check_pixels(case,name):
         assert data['final']['scene']['coverage']['current']
         if name.startswith('interaction-outward-sweep-'):
             assert data['sweep'] and data['final']['scene']['imagery']['coherence']['uniformLevel']==14
+        elif name.startswith('interaction-outward-scale-'):
+            assert data['scale']['tileCount'] <= 110 and data['scale']['elapsedMs'] <= 11000
         elif data['kind']=='outward':
             assert len(data['visual'])==2 and all(row['rows'] for row in data['visual'])
         else:
