@@ -62,12 +62,30 @@ async function exhaust(facade) {
   assert.strictEqual(state.jobs + state.captures, 0)
   assert.deepStrictEqual(facade.memoryBudget(), {maximumBytes: cap, highWaterBytes: cap, released: true})
 }
+async function geometryTraps(file) {
+  for (const operation of ['terra_sample_surface', 'terra_prepare_geometry']) {
+    const core = await instantiate(fs.readFileSync(file), {radius: 6378000, heightScale: .015625, maximumMemoryBytes: cap})
+    const invoke = operation === 'terra_sample_surface'
+      ? () => core.samplePage(1, 0, 0, 256)
+      : () => core.exports.terra_prepare_geometry(8, 1, 0, 512)
+    let calls = 0
+    core.nativeExports = {...core.nativeExports, [operation]() { ++calls; throw Error('injected geometry trap') }}
+    try {
+      assert.throws(invoke, e => e.code === 'core_fatal' && e.operation === operation && !e.retryable)
+      assert.throws(invoke, e => e === core.failure)
+      assert.throws(() => core.exports.terra_alloc(8), e => e === core.failure)
+      assert.strictEqual(calls, 1)
+    } finally { core.destroy() }
+    assert(core.stats().nativeDiscarded)
+  }
+}
 async function main() {
   const file = path.resolve(process.argv[2]), tasks = runner(), direct = await createCore(file, tasks, true)
   const healthy = await createCore(file, tasks, false), worker = new Worker(__filename, {workerData: file})
   const remote = new TerrainCoreWorkerFacade({worker, tasks})
   try {
     await remote.ready
+    await geometryTraps(file)
     await exhaust(direct); await exhaust(remote)
     assert.strictEqual(remote.stats().stopReceipt, 'drain')
     assert.strictEqual(worker.threadId, -1)

@@ -175,6 +175,28 @@ async function checkpointBackpressure(reserve) {
   await t.clean()
 }
 
+async function cancelDuringPinning() {
+  const t = setup({maximumGpuBytes: 1200})
+  t.cut('base', 1).start(true); await t.ready(); t.draw(); await t.drain()
+  const initial = t.p.stats()
+  t.tasks.maximumSteps = 1
+  const detail = t.cut('detail', 24).start(), plan = t.p.surfaceStage
+  for (let i = 0; i < 256; ++i) {
+    if (plan.state === 'admitting' && plan._ub > 0 && plan._ub < plan.admission.missingBytes) break
+    t.tasks.turn(); await flush()
+  }
+  assert(plan._ub > 0 && plan._ub < plan.admission.missingBytes, 'Expected a partially pinned cut')
+  detail.cancel(); await t.drain()
+  assert.strictEqual(detail.result.error.name, 'AbortError')
+  assert.strictEqual(plan.pinnedByName.size, 0)
+  assert.strictEqual(t.p.stats().gpuBytes, initial.gpuBytes)
+  assert.strictEqual(t.p.stats().gpuEntries, initial.gpuEntries)
+  assert(t.draw())
+  const retry = t.cut('detail', 24).start(); await t.ready(); t.draw(); await t.drain()
+  assert.strictEqual(retry.result.value, 'detail')
+  await t.clean()
+}
+
 async function relativeOriginsAndSnapshots() {
   const t = setup(), cut = t.cut('snapshot', 2, {dynamicBindings: true})
   const origin = Object.freeze([6378000.125, -3240000.375, 5.5])
@@ -1075,6 +1097,7 @@ async function decoupledPoolTextureAndResolveBindings() {
 async function main() {
   await checkpointBackpressure(false)
   await checkpointBackpressure(true)
+  await cancelDuringPinning()
   await relativeOriginsAndSnapshots()
   await geometryFenceOwnership()
   await closedHandoffAndFeedback(); await closedHandoffAndFeedback(100); await closedHandoffAndFeedback(100, 100)

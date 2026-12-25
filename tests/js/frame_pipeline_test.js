@@ -387,6 +387,28 @@ async function deferredBatchUnderPressure() {
   await clean(test)
 }
 
+async function competingInputHeads() {
+  const test = setup({maximumInputBytes: 64})
+  const {pipeline: p, source, time, transport} = test, photos = p.createSource('images')
+  const pinned = request(p, source, 'pinned', {maxBytes: 24})
+  await time.drain(); resolve(transport.calls[0], 24); await time.drain()
+  const image = (key, maxBytes, priority) => p.requestImageInput({source: photos, key, url: '/' + key, maxBytes}, priority)
+  const first = image('first', 16, 5), second = request(p, source, 'second', {priority: 5})
+  await time.drain()
+  assert.deepStrictEqual(transport.calls.map(c => c.url), ['/pinned', '/first'], 'Equal priority must preserve FIFO across queues')
+  const large = image('large', 24, 10)
+  resolve(transport.calls[1]); await time.drain()
+  assert.strictEqual(transport.calls[2].url, '/second', 'An unfunded high priority input must not block available work')
+  resolve(transport.calls[2]); await time.drain()
+  assert.strictEqual(transport.calls.length, 3)
+  pinned.result.value.release(); await time.drain()
+  assert.strictEqual(transport.calls[3].url, '/large')
+  assert.strictEqual(p.stats().evicted, 1)
+  resolve(transport.calls[3]); await time.drain()
+  for (const h of [first, second, large]) (await h.promise).release()
+  await clean(test)
+}
+
 async function disjointImageryInputs() {
   const test = setup({terrainConcurrentRequests:1, imageryConcurrentRequests:2})
   const {pipeline:p, source, time, transport} = test, photos = p.createSource('images')
@@ -478,6 +500,7 @@ async function main() {
   queueContract()
   await imageRenewalDuringTerrain()
   await previewAfterTerrain()
+  await competingInputHeads()
   await disjointImageryInputs()
   await streamedInputs()
   await deferredBatchUnderPressure()

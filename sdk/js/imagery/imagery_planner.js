@@ -143,7 +143,7 @@ function computeSettledTarget(demands, o = {}) {
   const pr = {base: rc * tb, max: _mn(mb, mt * tb), cost: t => !t.level && !t.atlas && (rs ? rs.has(tileKey(t)) : rc > 0) ? 0 : (t.atlas ? cb : tb)}
   const hi = _dl(worst,tp,mz), list = [...gs.values()], uniform = _uc(list, hi, cc, u, pr)
   let plan = uniform
-  if (!uniform || (m && o.pullback)) {
+  if (!uniform || (m && o.residency)) {
     const regional = _ac(list, mz, tp, cc, u, pr)
     // Avoid changing a warm uniform view for marginal savings. A mixed
     // cut must save more than a quarter of the outstanding transfers
@@ -151,11 +151,11 @@ function computeSettledTarget(demands, o = {}) {
     const missing = p => {
       let count = 0
       for (const t of p.tiles.values())
-        if (!o.pullback.hasResident(t.level,t.row,t.column,t.atlas)) ++count
+        if (!o.residency.hasResident(t.level,t.row,t.column,t.atlas)) ++count
       return count
     }
     if (!uniform || (regional.tiles.size < uniform.tiles.size &&
-        [...regional.tiles.values()].every(t => t.error <= tp) &&
+        [...regional.tiles.values()].every(t => t.error <= tp && (!o.adjacentOnly || t.effectiveLevel >= hi - 1)) &&
         missing(regional) < .75 * missing(uniform))) plan = regional
   }
   let ie = 0, tl = false, al = false, sl = false, im = false
@@ -167,6 +167,7 @@ function computeSettledTarget(demands, o = {}) {
   // coverage assignments and sort only the missing requests below.
   const targetTiles = [...plan.tiles.values()]
   return {groups: list, assignments: plan.assignments, tiles: plan.tiles, targetTiles, targetKeys: new Set(plan.tiles.keys()),
+    regionalSavings: !!uniform && plan !== uniform,
     peakError: worst / 2 ** hi,
     coherence: auditCoherence(targetTiles, {measured: m}), imageryError: _if(ie) ? ie : null,
     tileLimited: tl, anchorLimited: al, sourceLimited: sl, imageryMissing: im, estimatedBytes: plan.estimatedBytes}
@@ -244,6 +245,16 @@ function outwardLevel(view, last, keepMixed = false) {
     const fraction = _mn(1,last.error / (last.target || 1.25) || 1)
     return _mx(0,last.level + Math.ceil(Math.log2(c.range * fraction / view.range)))
   }
+}
+
+// Keep a measured, near-nadir wheel zoom eligible for the cheaper adjacent
+// levels. A pitch change, a new projection or an unmeasured cut still needs
+// the normal selection path. Pullbacks have their own replacement order.
+function inwardZoom(view, last) {
+  const c = last?.camera
+  return !!(view && c && !view.model && c.model === view.model && view.range < c.range &&
+    abs(view.tilt) < .5 && c.tilt === view.tilt && c.yaw === view.yaw &&
+    c.width === view.width && c.height === view.height && c.verticalFov === view.verticalFov)
 }
 
 // Keep the measured scale across gesture and terrain handoffs. A missing
@@ -501,7 +512,18 @@ function planPreview(view, radius, grid, target, ground, pool, unavailable, turn
     return
   }
   if (tiles.length >= 12) {
-    if (!oblique) return {level, tiles}
+    if (!oblique) {
+      // Near a change in scale the prior peak can predict one level too
+      // fine over most of the screen. Shared parents sharpen the center
+      // immediately. Let the depth pass decide which leaves need detail.
+      const atLevel = last.error * last.camera.range / view.range * 2 ** (last.level - level)
+      if (atLevel < .65 * target && level > last.level + 1) {
+        const shared = parentRequests(tiles, level - 1).filter(missing)
+        if (shared.length) return {level: level - 1, tiles: shared}
+        return
+      }
+      return {level, tiles}
+    }
     const order = withForegroundParents(tiles, pool, unavailable)
     // On release the pitch is fixed. Promote up to one window of leaves
     // with resident parents, leaving room for new coverage in the preview.
@@ -631,4 +653,4 @@ class ImageryPlanner {
   audit(i, o) { return auditCoherence(i, o || {}) }
 }
 
-module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, previewLevel, outwardLevel, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}
+module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, previewLevel, outwardLevel, inwardZoom, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}

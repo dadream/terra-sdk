@@ -1,19 +1,19 @@
 'use strict'
-const{max:_mx,min:_mn,abs:_ab,floor:_fl,hypot:_hy,fround:_fd,tan:_tn,ceil:_cl,log2:_lg,PI:_PI}=Math,{isFinite:_if,isInteger:_ii}=Number,{isArray:_ia}=Array,{freeze:_fr}=Object,_P=Promise
+const{max:_mx,min:_mn,abs:_ab,floor:_fl,hypot:_hy,fround:_fd,tan:_tn,PI:_PI}=Math,{isFinite:_if,isInteger:_ii}=Number,{isArray:_ia}=Array,_P=Promise
 const{FramePipeline}=require('../runtime/frame_pipeline')
 const{surfaceBuffer,surfaceImage,covers,resolveQuadrant}=require('../runtime/frame_surfaces')
 const{ImageryGrid,tileKey:_tk}=require('../imagery/terra_imagery_adapter')
-const {ImageryStreamQueue}=require('../imagery/imagery_stream_queue')
+const {ImageryStreamQueue,progressFrames}=require('../imagery/imagery_stream_queue')
 const{ImageryResidencyPool}=require('../imagery/imagery_residency_pool')
 const{TileBindingResolver,residentBinding}=require('../imagery/tile_binding_resolver')
-const{computeSettledTarget:_cst,indexSettledTarget,planProgressiveWaves:_ppw,planRegionalWarming,planForegroundWarming,planSourceCoverage,previewLevel,outwardLevel,planPreview,gestureRequests,checkpointRequests,retainsZoom,auditCoherence:_ac}=require('../imagery/imagery_planner')
+const{computeSettledTarget:_cst,indexSettledTarget,planProgressiveWaves:_ppw,planRegionalWarming,planForegroundWarming,planSourceCoverage,previewLevel,outwardLevel,inwardZoom,planPreview,gestureRequests,checkpointRequests,retainsZoom,auditCoherence:_ac}=require('../imagery/imagery_planner')
 const{cameraSnapshot:_cs}=require('../camera/terra_camera_snapshot')
 const{depthEncoding:_de,projectionMatrix:_pm}=require('../camera/depth_encoding')
 const{sharedTables,explicitUV,layoutKey,planLayout,buildLayout}=require('./layout_assets')
 const{nativeEvenLayoutSteps}=require('./quadrant_mesh')
-const{isEvenPattern:_iep,getSubtileIndexTable:_gsit,scanSubtileDemand,subtileCell:_sc,metricCorners:_mc,MINI_MAX_SUBTILE_DEPTH}=require('./subtile_index_table')
+const{isEvenPattern:_iep,getSubtileIndexTable:_gsit,subtileCell:_sc,metricCorners:_mc,MINI_MAX_SUBTILE_DEPTH}=require('./subtile_index_table')
 const{TerrainNavigation,TerrainWork,INTERMEDIATE_TERRAIN_THRESHOLD,sameCamera}=require('./terrain_navigation')
-const{prepareImageryProjection:_pip,projectedTexelBound:_ptb,feedbackValue:fbE,fragmentBounds,retainedFragmentBounds,frustumVisibility:_fv}=require('./imagery_error')
+const{prepareImageryProjection:_pip,feedbackValue:fbE,fragmentBounds,retainedFragmentBounds,frustumVisibility:_fv}=require('./imagery_error')
 const{oddSubtileLayoutSteps,oddSubtileRanges}=require('./odd_subtile_layout')
 const{GroundGrid}=require('./ground_grid')
 const{ResidentGroundIndex}=require('./resident_eye_ground')
@@ -22,7 +22,7 @@ const{TerrainHeightQueries}=require('./terrain_height_queries')
 const{rgbaBytes:_rb}=require('../imagery/texture_bytes')
 const{abortError:_ae}=require('../transport/hal_response')
 
-const unsc=_fr({uvScale:1})
+const {collectImageryDemand}=require('./imagery_demand')
 const df=typeof TERRA_DESKTOP_WEB==='undefined'||TERRA_DESKTOP_WEB
 const SCAN=2,FADE=150,NAT_B=110376,ODD_B=220000
 const isOdd=p=>_ii(p)&&p>=4&&p<=7
@@ -532,54 +532,8 @@ class TerrainScene{
       if(ls)for(const l of ls.values())l.release();cap?.release()
     }
   }
-  *_demands(pl,proj,fb){
-    const t=this,a=t.adapter,src=a.source,m=proj.snapshot.projectionView,dm=[],ev=[],tb=t._st
-    const pr=(p,r)=>m[r+3]+m[r]*p[0]+m[r+1]*p[1]+m[r+2]*p[2]
-    const cut={table:tb,levelOffset:a.levelOffset,source:src,projection:proj,feedback:fb,target:t.targetPixelError,
-      depth:t.maxSubGridDepth,stack:[],sample:{},steps:0,worst:0}
-    for(let i=0;i<pl.spec.draws.length;++i){
-      if(i&&!(i&3))yield
-      const d=pl.spec.draws[i];if(!d.visible){d.imageryMask=0;continue}
-      const met=t.pipeline.geometryMetric(t.source,d.positions)
-      const w=pr(d.worldOrigin,12),near=w>0&&proj.camera.range>0?_mn(2,_mx(.125,proj.camera.range/w)):1
-      const cw=near/(1+_mn(8,w>0?_hy(pr(d.worldOrigin,0),pr(d.worldOrigin,4))/w:4))
-      if(d.subtileCapable&&tb&&_iep(d.uvPattern)&&met){
-        const anchorLevel=d.anchor[0]+a.levelOffset
-        const patch={draw:d,metric:met,corners:_mc(met,d.uvPattern),centerWeight:cw,anchorLevel,
-          maxLevel:_mn(src.maximum_level,anchorLevel+t.maxSubGridDepth)}
-        d.imageryMask=0
-        patch.items=yield*scanSubtileDemand(cut,patch)
-        ev.push(patch);yield;continue
-      }
-      let mk=0
-      for(let q=0;q<4;++q){
-        const ue=fb?(fb.errors[4*d.slot+q]||0):_ptb(met,q,d.worldOrigin,proj.snapshot,proj.camera,unsc,src.tile_size,proj)
-        if(!(ue>0))continue;mk|=1<<q
-        const c=d.quadrantCells?d.quadrantCells[q]:a.quadrantCell(d.anchor,q)
-        if(d.oddSub&&fb?.subErrors&&ue>t.targetPixelError&&c.level<src.maximum_level){
-          const qx=q&1,qy=q>>1
-          for(let dy=0;dy<2;++dy)for(let dx=0;dx<2;++dx){
-            const se=fbE(fb,d.slot,2,qx*2+dx,qy*2+dy);if(!(se>0))continue
-            const sc1={level:c.level+1,row:c.row*2+dy,column:c.column*2+dx},re=se*2**c.level
-            cut.worst=_mx(cut.worst,re);dm.push({cell:sc1,rootError:re,centerWeight:cw,maxLevel:sc1.level,pixels:fbE(fb,d.slot,2,qx*2+dx,qy*2+dy,true)})
-          }
-          continue
-        }
-        const re=ue*2**c.level
-        cut.worst=_mx(cut.worst,re)
-        dm.push({cell:c,rootError:re,centerWeight:cw,maxLevel:d.oddSub?_mn(src.maximum_level,c.level+1):c.level,pixels:fbE(fb,d.slot,1,q&1,q>>1,true)})
-      }
-      d.imageryMask=mk
-    }
-    const hi=_mx(0,_mn(src.maximum_level,_cl(_lg(cut.worst/t.targetPixelError))))
-    const uOk=hi>0&&ev.length&&ev.every(e=>e.maxLevel>=hi&&hi-e.anchorLevel<=4)&&dm.every(x=>(x.maxLevel??x.cell.level)>=hi)
-    for(let i=0;i<ev.length;++i){
-      const e=ev[i]
-      if(uOk&&e.items.some(x=>x.cell.level<hi)){dm.push(...(yield*scanSubtileDemand(cut,e,hi)));yield}
-      else dm.push(...e.items)
-      if(!(i&15))yield
-    }
-    return{demands:dm}
+  _demands(plan,projection,feedback){
+    return collectImageryDemand(this,plan.spec.draws,projection,feedback)
   }
   _stopZoom(){if(this._zoom){this._zoom.stream.close();this._zoom=null}}
   previewZoom(turning=false,previous){
@@ -664,22 +618,27 @@ class TerrainScene{
           }finally{gc.release()}
           w.check()
         }
-        const pullback=fb&&!t.flightActive&&a.global&&outwardLevel(plan.spec.camera,pool.uniformViews?.[0],true)!==undefined
+        const last=fb&&!t.flightActive&&a.global&&pool.uniformViews?.[0]
+        const pullback=last&&outwardLevel(plan.spec.camera,last,true)!==undefined
         if(!settled){
           const pr=t.selectionProjection||_pip(t.snapshot,t.view)
           const {demands}=await w.wait(t.tasks.runBackground(t._demands(plan,pr,fb),'imagery-demand'));w.check()
           if(t._id||displaced()||canMeasure())continue
           if(!demands.length){plan.spec.imageryCoherence={coherent:false,measured:Boolean(fb)};t.scheduleFrame();return}
           settled=_cst(demands,{maximumLevel:src.maximum_level,targetPixelError:t.targetPixelError,
-            maximumTiles:t.maximumTiles,maximumTextureBytes:tBud,tileBytes:tB,rootTiles:rts,unavailable:unav,measured:Boolean(fb),pullback:pullback&&pool})
+            maximumTiles:t.maximumTiles,maximumTextureBytes:tBud,tileBytes:tB,rootTiles:rts,unavailable:unav,measured:Boolean(fb),
+            residency:(pullback||inwardZoom(plan.spec.camera,last))&&pool,adjacentOnly:!pullback})
           if(fb&&plan.spec.previewTarget){
             const level=settled.coherence.uniformLevel
-            if(pullback&&level===null)settled.index=indexSettledTarget(settled,pool,src.maximum_level)
+            if((pullback||settled.regionalSavings)&&level===null)settled.index=indexSettledTarget(settled,pool,src.maximum_level)
             plan.spec.previewTarget=previewLevel(pool,pr.camera,settled.index?.lookup||level)
           }
         }
         if(attempts>=16)throw Error('Imagery target did not converge')
-        const wv=_ppw(settled,pool,{unavailable:unav,rootTiles:rts,gapThresholdLevels:!t.preferVisible?99:3,
+        // A cold uniform overview already has its source roots. Do not
+        // compete with terrain for a one-level upgrade from those roots.
+        const overview=fb&&!t.flightActive&&a.global&&!last&&settled.coherence.uniformLevel!==null&&settled.coherence.maximumLevel<=3
+        const wv=_ppw(settled,pool,{unavailable:unav,rootTiles:rts,gapThresholdLevels:!t.preferVisible?99:overview?4:3,
           hasFiner:pullback?tile=>t.tileResolver.hasFiner(tile):null})
         const first=settled.residentAtPlan===undefined
         if(first)settled.residentAtPlan=wv.residentTargetCount
@@ -697,7 +656,7 @@ class TerrainScene{
           const def=_mn(tBud,(rough?_mn(conc,q.length):busy||partial?q.length:_mx(wv.wave0.length,wv.wave1.length))*tB)-pl.poolTextureCapacity().availableBytes-t._prb
           if(def>0)pool.evictForBytes(def,{excludeKeys:wv.desiredKeys,desiredVersion:pool.desiredVersion,
             allowPreviousView:!!fb&&!busy&&!provisional&&pool.needsPreviousView(settled.targetKeys,tB)})
-          let repl=false,tight=false,fatal=null,lp=-1,sf=0,wake
+          let repl=false,tight=false,fatal=null,wake
           const signal=()=>{if(wake){wake();wake=null}}
           const failed=(req,status)=>{
             if(w.cancelled||t.images!==im)return
@@ -731,6 +690,9 @@ class TerrainScene{
           // Drop those on replacement and keep view-owned streams reusable.
           const pass=df&&t.preferVisible&&(!fb||provisional&&!pending)?new TerrainWork():w
           if(pass!==w)w.handles.add(pass)
+          const frames=progressFrames(t.tasks,pass,fb&&!busy,()=>{
+            if(!t.closed&&t.images===im&&t.navigation.version===ver&&!displaced())t.scheduleFrame()
+          })
           const pump=()=>{
             pending?.pull?.()
             while(!repl&&!tight&&!t._id&&act.size<conc&&q.length){
@@ -743,7 +705,7 @@ class TerrainScene{
                 if(!res.alreadyResident){
                   if(!req.wave||!fb)pv.add(res.slot)
                   pl.surfaceMetrics.progressiveImageryCuts=(pl.surfaceMetrics.progressiveImageryCuts||0)+1
-                  ++sf;const now=t.tasks.nowMs();if(lp<0||now-lp>=60||sf>=4||(!pending?.waiting.size&&!q.length&&act.size<=2)){lp=now;sf=0;t.scheduleFrame()}
+                  frames.note(!pending?.waiting.size&&!q.length&&act.size<=2)
                 }
               },er=>{
                 if(w.cancelled||er.name==='AbortError')return
@@ -777,6 +739,7 @@ class TerrainScene{
             }else stream?.detach()
             if(pass!==w){w.handles.delete(pass);pass.cancel()}
             if(act.size)await _P.allSettled([...act])
+            frames.cancel()
           }
           if(fatal)throw fatal;w.check()
           if(t._id||displaced())continue

@@ -108,6 +108,14 @@ async function main() {
   const repeated = jpeg({progressive: true, entropy: Buffer.from([0xff, 0, 0xc0, 0xff, 0xd0]),
     after: [scan, Buffer.from([4, 0xff, 0, 5])]})
   assert.strictEqual(inspect(repeated).info.width, 16)
+  for (const n of [16382, 16383, 16384, 16385]) {
+    const entropy = Buffer.concat([Buffer.alloc(n, 0x32), Buffer.from([0xff, 0, 0xff, 0xff, 0xd3])])
+    const valid = jpeg({progressive: true, entropy, after: [scan, Buffer.alloc(16384)]})
+    assert.strictEqual(inspect(valid).info.height, 8)
+    rejects(valid.subarray(0, -1), 'invalid_image')
+    rejects(jpeg({entropy: Buffer.alloc(n), after: [jpegFrame(16, 8)]}), 'invalid_image')
+    rejects(jpeg({entropy, after: [segment(0xdc, Buffer.from([0x10, 0]))]}), 'unsupported_image')
+  }
 
   for (const little of [false, true]) {
     const plain = tiff(1, little), rotated = tiff(6, little)

@@ -168,12 +168,12 @@ const surfaceMethods={
       if([...p.surfacePlans].some(x=>x.state==='cancelled'||x.state==='closed'))err.code='surface_plan_pending'
       throw err
     }
-    const plan={spec,root,priority:prio,state:'planning',rows:[],draws:[],bytes:0,textureBytes:0,pending:0,_ap:0,
-      cpuAssets:p.borrowCpuAssets(spec.cpuAssets||[]),_al:0,pinnedByName:new Map(),releaseCalled:false,_rc:false,version:-1}
+    const plan={spec,root,priority:prio,state:'planning',rows:new Array(spec.resources.length),draws:new Array(spec.draws.length),bytes:0,textureBytes:0,pending:0,_ap:0,
+      cpuAssets:p.borrowCpuAssets(spec.cpuAssets||[]),_al:0,pinnedByName:null,releaseCalled:false,_rc:false,version:-1}
     plan.promise=new Promise((y,n)=>{plan.resolve=y;plan.reject=n})
     p.surfacePlans.add(plan);p.surfaceStage=plan
     p._planWork(plan,'task',(function*(){
-      const seen=new Map();let rr=0
+      const seen=new Map();let rr=0,resourceCount=0,drawCount=0
       for(const v of spec.resources){
         if(!v||!named(v.key)||seen.has(v.key)||v.kind!=='buffer'&&v.kind!=='texture'||
             !_is(v.bytes)||v.bytes<1||v.bytes>p.maximumSurfaceGpuBytes||
@@ -203,7 +203,7 @@ const surfaceMethods={
         }
         const{descriptor:desc,signature:sig}=row,ex=p.gpuEntries.get(desc.identity)
         if(ex&&ex.signature!==sig)throw Error('GPU identity changed')
-        plan.rows.push(row);seen.set(v.key,row);plan.bytes+=desc.bytes
+        plan.rows[resourceCount++]=row;seen.set(v.key,row);plan.bytes+=desc.bytes
         if(desc.kind==='texture')plan.textureBytes+=desc.bytes
         if(ch!==row||!resEnt(ex,p.surfaceEpoch)||++rr===RB){rr=0;yield}
       }
@@ -220,9 +220,10 @@ const surfaceMethods={
         if(!_ia(vals)||vals.length!==4||(prev&&(!_ia(prev)||prev.length!==4)))throw Error('Four bindings required')
         // A previous projection's slices cannot outlive their residency.
         // Keep only quadrant fallbacks until the first projected draw.
-        plan.draws.push({...d,subtiles:spec.dynamicBindings?null:d.subtiles,origin:snapV(d.origin||[]),bindings:spec.dynamicBindings&&spec[resolveQuadrant]?vals:snapBs(vals),previous:prev&&snapBs(prev)})
+        plan.draws[drawCount++]={...d,subtiles:spec.dynamicBindings?null:d.subtiles,origin:snapV(d.origin||[]),bindings:spec.dynamicBindings&&spec[resolveQuadrant]?vals:snapBs(vals),previous:prev&&snapBs(prev)}
         yield
       }
+      plan.rows.length=resourceCount;plan.draws.length=drawCount
       plan.resourceNames=seen;plan.state='waiting';p._asp(plan)
     })(),'surface-plan')
     return{promise:plan.promise,cancel:()=>{if(plan!==p.displayedCut&&plan!==p.rootCut)p.cancelSurfacePlan(plan)}}
@@ -367,6 +368,9 @@ const surfaceMethods={
   },
   _adp(plan){
     const p=this
+    // Replace each validated row with its pinned entry in the original
+    // name index. A large cut no longer grows a second map during handoff.
+    plan.pinnedByName=plan.resourceNames
     plan.state='admitting';plan._ub=plan.admission.missingBytes;plan._ut=plan.admission.missingTextures
     p.gpuTextureBytes+=plan._ut;p.gpuBytes+=plan._ub
     p.surfaceMetrics.peakGpuGeometryBytes=_mx(p.surfaceMetrics.peakGpuGeometryBytes,p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes)
@@ -386,7 +390,7 @@ const surfaceMethods={
     })(),'surface-pin')
   },
   _pse(plan,e,row){
-    const n=row.descriptor.key;if(plan.pinnedByName.has(n))return
+    const n=row.descriptor.key;if(e.pins.has(plan))return
     if(!e.available){e.descriptor=row.descriptor;++plan.pending}
     e.pins.add(plan);plan.pinnedByName.set(n,e)
   },
@@ -687,8 +691,12 @@ const surfaceMethods={
     if(pl._ut){p.gpuTextureBytes-=pl._ut;pl._ut=0}
     const cl=(function*(){
       if(pl.ownsDrawState)for(const d of pl.resolved){p.renderHAL.releaseDraw(d);yield}
+      if(!pl.pinnedByName)return
+      let skipped=0
       for(const e of pl.pinnedByName.values()){
-        e.pins?.delete(pl);pl.pinnedByName.delete(e.descriptor.key)
+        // Admission may have been cancelled between any two pins.
+        if(!e.pins){if(++skipped%RB===0)yield;continue}
+        e.pins.delete(pl);pl.pinnedByName.delete(e.descriptor.key)
         if(!e.poolOwned&&!e.pins.size){
           const isrc=e.descriptor.imageSource,ret=e.descriptor.kind==='texture'?p.retainTextures:p.retainGeometry
           if(ret&&e.available&&(!isrc||p.sources.has(isrc))&&p.sources.has(pl.spec.source)&&!p.destroyed&&!p.surfaceLost&&
@@ -699,6 +707,7 @@ const surfaceMethods={
         }
         yield
       }
+      if(skipped)pl.pinnedByName.clear()
     })()
     ++p.surfacePlanning
     const task=p.tasks.runBackground({[Symbol.iterator](){return this},next:()=>cl.next(),return:()=>cl.next()},'surface-release')

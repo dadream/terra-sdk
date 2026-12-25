@@ -17,7 +17,7 @@ const source = {id: 'test-source'}
 {
   const {previewLevel, planPreview, outwardLevel} = require('../../sdk/js/imagery/imagery_planner')
   const pool = new ImageryResidencyPool({sourceToken:source,maximumTextureBytes:32*tileBytes})
-  const opts = {measured:true, maximumTiles:32, pullback:pool, targetPixelError:1.25}
+  const opts = {measured:true, maximumTiles:32, residency:pool, targetPixelError:1.25}
   const rows = Array.from({length:8}, (_,i)=>({
     level:14, row:i%2, column:i>>1, pixels:100, rootError:2**14*(i===0 ? .8 : .6)
   }))
@@ -53,6 +53,54 @@ const source = {id: 'test-source'}
   assert.equal(outwardLevel(camera,mixed,true),undefined)
   for(const g of [...rows,{level:13,row:0,column:1}])pool.admitTile({...g,handle:{}})
   assert.equal(computeSettledTarget(rows,opts).coherence.uniformLevel,14)
+  pool.destroy()
+}
+
+// A previous near-nadir scale slightly above the rounding boundary
+// overpredicts detail at the edges. Keep its center first, then verify
+// the measured cut and its reverse-zoom lookup independently.
+{
+  const {inwardZoom, zoomFootprint, planPreview, previewLevel} = require('../../sdk/js/imagery/imagery_planner')
+  const camera = {range:45000,longitude:117,latitude:36,tilt:0,yaw:0,width:1920,height:1080,verticalFov:.52}
+  const view = {...camera,range:7438}
+  const last = {camera,level:12,error:.9}
+  const grid = {maximum_level:17,level_zero_rows:1,level_zero_columns:2}
+  const pool = new ImageryResidencyPool({sourceToken:source, maximumTextureBytes:128*tileBytes})
+  pool.uniformViews = [last]
+  assert(inwardZoom(view,last))
+  assert(!inwardZoom(view,undefined))
+  for (const change of [{width:960},{height:720},{tilt:-.1},{yaw:.2},{range:45000},{model:1},{verticalFov:1}])
+    assert(!inwardZoom({...view,...change},last))
+  assert(!inwardZoom({...view,tilt:-1},{camera:{...camera,tilt:-1}}))
+  const preview = () => planPreview(view,6378000,grid,1.25,null,pool,new Set())
+  const full = zoomFootprint(view,last,6378000,grid,1.25)
+  assert(full.length > 32)
+  const shared = preview()
+  assert.equal(shared.level,14)
+  assert.equal(shared.tiles.length,4)
+  for (const p of shared.tiles) {
+    assert.equal(p.level,14)
+    assert(full.some(t => (t.column >> 1) === p.column && (t.row >> 1) === p.row))
+  }
+  last.error = 1.18
+  assert.deepEqual(preview().tiles,full)
+  const cells = Array.from({length:32},(_,i) => ({
+    level:15,column:i>>2,row:i%4,pixels:50,rootError:2**15*(i===0 ? .8 : .6)
+  }))
+  const opts = {residency:pool,measured:true,adjacentOnly:true}
+  const result = computeSettledTarget(cells,opts)
+  assert.equal(result.tiles.size,11)
+  assert(result.regionalSavings && result.imageryError <= 1.25 && result.coherence.coherent)
+  const {lookup} = indexSettledTarget(result,pool,17)
+  assert.equal(previewLevel(pool,view,lookup)(cells[0]).level,15)
+  assert.equal(previewLevel(pool,view)(cells[31]).level,14)
+  assert.equal(previewLevel(pool,camera)(cells[0]).level,12)
+  for (const options of [{measured:false},{residency:null}])
+    assert.equal(computeSettledTarget(cells,{...opts,...options}).coherence.uniformLevel,15)
+  const wide = cells.map((g,i) => i ? {...g,rootError:2**15*.25} : g)
+  assert.equal(computeSettledTarget(wide,opts).coherence.uniformLevel,15)
+  for (const g of cells) pool.admitTile({...g,handle:{}})
+  assert.equal(computeSettledTarget(cells,opts).coherence.uniformLevel,15)
   pool.destroy()
 }
 
@@ -744,7 +792,7 @@ async function coarseJump() {
 // A displayed cut can be replaced while waiting for the depth fence.
 // Only its feedback becomes obsolete. The next cut still needs all 12
 // leaves. Reopening the transport here discards most of a zoom download.
-async function readbackHandoff(change) {
+async function readbackHandoff(change, clock) {
   const work = new TerrainWork(), requests = [], received = [], measured = []
   const zoom = change === 'zoom'
   const wide = ['checkpoint', 'tail', 'uniform', 'final'].includes(change)
@@ -829,6 +877,11 @@ async function readbackHandoff(change) {
     scene._zoom = {level:6, stream}
   }
   if (change === 'final') scene.navigation.phase = 'settled'
+  if (clock) {
+    scene.tasks.platform = clock
+    scene.tasks.nowMs = clock.nowMs
+    scene.scheduleFrame = clock.scheduleFrame
+  }
   const job = TerrainScene.prototype._stream.call(scene, 1, 2, .001, work)
   const rejected = assert.rejects(job, {name:'AbortError'})
   try {
@@ -861,6 +914,7 @@ async function readbackHandoff(change) {
     assert.equal(requests.length, 1)
     if (wide) {
       const first = requests[0]
+      if (clock) return await clock.replay(first, received)
       if (change === 'uniform' || change === 'final') {
         assert.equal(first.specs.length, demands.length)
         return
@@ -1204,8 +1258,58 @@ async function flightCoverage() {
   assert.equal(pipeline.surfaceMetrics.obsoleteProjectionPlans, 2)
 }
 
+// No more responses arrive during the long tail. A stationary camera
+// must still present tiles received just after the previous frame.
+async function delayedImageryFrame() {
+  const timers = new Map(), frames = []
+  let now = 100, serial = 0
+  const advance = ms => {
+    now += ms
+    for (const [id, timer] of [...timers]) if (timer.at <= now && timers.delete(id)) timer.fn()
+  }
+  await readbackHandoff('final', {
+    nowMs: () => now,
+    scheduleFrame() { frames.push(now) },
+    setTimer(fn, ms) { timers.set(++serial, {fn, at:now + ms}); return serial },
+    clearTimer(id) { timers.delete(id) },
+    async replay(batch, received) {
+      let next = 0
+      const arrive = async count => {
+        for (let i = 0; i < count; ++i) batch.emit(next++, 200)
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(received.length, next)
+      }
+      await arrive(1)
+      assert.deepEqual(frames, [100], 'Present the first tile immediately')
+      advance(20)
+      await arrive(4)
+      assert.equal(timers.size, 1, 'Bound the wait even when the remaining tiles stall')
+      advance(39)
+      assert.deepEqual(frames, [100])
+      advance(1)
+      assert.deepEqual(frames, [100, 160], 'Present the quiet burst within 60 ms of the last frame')
+      advance(10)
+      await arrive(11)
+      assert.equal(timers.size, 1)
+      assert.deepEqual(frames, [100, 160])
+      advance(5)
+      await arrive(1)
+      assert.deepEqual(frames, [100, 160, 175])
+      assert.equal(timers.size, 0, 'An early presentation must clear its pending timer')
+      advance(10)
+      await arrive(4)
+      assert.equal(timers.size, 1)
+      // The shared fixture cancels the selection while its batch is pending.
+    }
+  })
+  assert.equal(timers.size, 0, 'Cancelling the selection must clear its pending timer')
+  advance(1000)
+  assert.deepEqual(frames, [100, 160, 175])
+}
+
 Promise.all([flightCoverage(), coarseJump(), keepDisplayedSource(), checkpoint(false), checkpoint(true), checkpoint(true, true), checkpoint(true, false, true),
-  ...['zoom', 'published', 'displayed', 'camera', 'context', 'cancel', 'none', 'checkpoint', 'tail', 'uniform', 'final'].map(readbackHandoff),
+  ...['zoom', 'published', 'displayed', 'camera', 'context', 'cancel', 'none', 'checkpoint', 'tail', 'uniform', 'final'].map(change => readbackHandoff(change)),
+  delayedImageryFrame(),
   checkpoint(false, false, false, 28), checkpoint(true, true, false, 1),
   cancelledCapacityWait(), sharedAdmissionCancelled(), avoidGuardCollision(), geometryShortfall(), warmAfterFinalFrame()]).then(() =>
   console.log('Progressive imagery, held checkpoints, gesture release, coherent settle and tight-budget LRU passed')

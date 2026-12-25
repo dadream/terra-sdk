@@ -366,7 +366,11 @@ class TerrainNavigation {
       // the interval again when waiting on the network. The first and
       // final captures are independent of this coalescing window.
       const local=pool&&!waitingForData&&(pool.arrived.length||cur.state.workPending)
-      const interval=moving?120:!covered?250:local?500:Math.max(250,Math.min(500,cpDuration*2))
+      // A high pitch can expose hundreds of horizon patches in one
+      // refinement. Once covered, give ready heights time to converge
+      // before staging another large mesh and depth feedback pass.
+      const horizon=local&&this.prioritizeInitialPrecision&&view.camera.tilt < -1
+      const interval=moving?120:!covered?250:horizon?850:local?500:Math.max(250,Math.min(500,cpDuration*2))
       if (lastCpMs>=0&&now()-lastCpMs<interval) return
       // Once a local preview is covered, the captured geometry is immutable.
       // Submit newly arrived heights while the GPU prepares that surface.

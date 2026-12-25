@@ -202,4 +202,35 @@ class ImageryStreamQueue {
   }
 }
 
-module.exports = {ImageryStreamQueue}
+// Present the first and last arrivals immediately. On a still view a fast
+// burst can share a frame, but its last few tiles must not wait for another
+// network response. One timer belongs to this pass, never to a tile.
+function progressFrames(tasks, work, measured, present) {
+  const clock = tasks.platform
+  const batch = measured && clock?.setTimer ? 12 : 4
+  let last = -Infinity, count = 0, timer = null
+  const cancel = () => {
+    if (timer != null) clock.clearTimer(timer)
+    timer = null
+    work.handles.delete(handle)
+  }
+  const flush = () => {
+    cancel()
+    if (work.cancelled) return
+    count = 0
+    last = tasks.nowMs()
+    present()
+  }
+  const handle = {cancel, note(tail) {
+    if (work.cancelled) return
+    const remaining = 60 - (tasks.nowMs() - last)
+    if (tail || ++count >= batch || remaining <= 0) flush()
+    else if (measured && timer == null && clock?.setTimer) {
+      timer = clock.setTimer(flush, remaining)
+      work.handles.add(handle)
+    }
+  }}
+  return handle
+}
+
+module.exports = {ImageryStreamQueue, progressFrames}

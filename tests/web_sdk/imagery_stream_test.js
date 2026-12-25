@@ -564,31 +564,35 @@ async function centerPreview() {
   assert.equal(turn.handles.size + turn.work.handles.size, 0)
   // Use one center window for a deep rolling zoom, then expand the same
   // stream at the exact stopping pose. No automatic refill while moving.
-  requests.length = admitted.length = 0
-  pool.hasResident = () => false
-  pool.uniformViews = [{camera:{...view, range:45000, tilt:0}, error:.9, level:12}]
-  scene.view = {...view, range:19427, tilt:0}
-  TerrainScene.prototype.previewZoom.call(scene, false, {...scene.view, range:27845})
-  const center = scene._zoom.stream
-  assert.equal(requests.length, 8)
-  assert(requests.every(h => h.key.startsWith('13/')))
-  requests[0].finish()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(requests.length, 8)
-  const pose = scene.view
-  scene.view = {...pose, range:7438}
-  TerrainScene.prototype.previewZoom.call(scene, false, pose)
-  assert.equal(requests.length, 8)
-  TerrainScene.prototype.previewZoom.call(scene)
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(scene._zoom.stream, center)
-  assert.equal(center.left, 31)
-  assert(requests.slice(1, 8).every(h => h.cancelled))
-  assert.equal(requests.length, 16)
-  assert(requests.slice(8).every(h => h.key.startsWith('15/')))
-  TerrainScene.prototype._stopZoom.call(scene)
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(center.handles.size + center.work.handles.size, 0)
+  // Close to the scale boundary only shared parents are safe to start.
+  // A larger zoom still expands to a full detail window on release.
+  for (const [range, starts, level] of [[7438, 4, 14], [6000, 8, 15]]) {
+    requests.length = admitted.length = 0
+    pool.hasResident = () => false
+    pool.uniformViews = [{camera:{...view, range:45000, tilt:0}, error:.9, level:12}]
+    scene.view = {...view, range:19427, tilt:0}
+    TerrainScene.prototype.previewZoom.call(scene, false, {...scene.view, range:27845})
+    const center = scene._zoom.stream
+    assert.equal(requests.length, 8)
+    assert(requests.every(h => h.key.startsWith('13/')))
+    requests[0].finish()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(requests.length, 8)
+    const pose = scene.view
+    scene.view = {...pose, range}
+    TerrainScene.prototype.previewZoom.call(scene, false, pose)
+    assert.equal(requests.length, 8)
+    TerrainScene.prototype.previewZoom.call(scene)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(scene._zoom.stream, center)
+    assert.equal(center.left, 31)
+    assert(requests.slice(1, 8).every(h => h.cancelled))
+    assert.equal(requests.length, 8 + starts)
+    assert(requests.slice(8).every(h => h.key.startsWith(level + '/')))
+    TerrainScene.prototype._stopZoom.call(scene)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(center.handles.size + center.work.handles.size, 0)
+  }
 }
 
 async function main() {

@@ -357,29 +357,35 @@ class FramePipeline {
     const image = this.imageQueue.peek(), raw = this.queue.peek(), encoded = this.imageryInputs.peek()
     const core = this.coreCandidate(), cpu = this.cpuCandidate()
     if (!core && !cpu && !image && !raw && !encoded) return null
-    const candidates = []
-    if (core) candidates.push(core)
-    if (cpu) candidates.push(cpu)
+    let texture = null
     if (image) {
       const input = image.owner.entries.get(image.key), needsRequest = !input || input.state === 'queued'
       const needsEntry = !input && this.entries.size >= this.maximumEntries
       if ((!needsRequest || this.canStartInput(image.owner, true, image.priority)) && (!needsEntry || this.lruHead))
-        candidates.push({kind: 'image', entry: image, bytes: image.maximumQuote.workBytes + (needsRequest ? image.prepared.workspaceBytes : 0), needsEntry})
+        texture = {kind: 'image', entry: image, bytes: image.maximumQuote.workBytes + (needsRequest ? image.prepared.workspaceBytes : 0), needsEntry}
     }
     // A saturated imagery source must not hide a terrain record that
     // has its own free physical slot, or vice versa.
-    if (raw && this.canStartInput(raw.owner))
-      candidates.push({kind: 'input', entry: raw, bytes: raw.workspaceBytes})
-    if (encoded && this.canStartInput(encoded.owner, true, encoded.priority))
-      candidates.push({kind: 'input', entry: encoded, bytes: encoded.workspaceBytes})
-    if (candidates.length > 1)
-      candidates.sort((a, b) => b.entry.priority - a.entry.priority || a.entry.serial - b.entry.serial)
-    for (const candidate of candidates)
-      if (this.inputBytes() + candidate.bytes <= this.inputCapacity() && !candidate.needsEntry) return candidate
-    if (!candidates.length) return null
-    for (const candidate of candidates)
-      if (this.canEvictLruFor(candidate.bytes, candidate.needsEntry)) return {kind: 'evict', entry: this.evictionCandidate()}
-    return this.idleCpuEviction()
+    const input = raw && this.canStartInput(raw.owner) && {kind: 'input', entry: raw, bytes: raw.workspaceBytes}
+    const imagery = encoded && this.canStartInput(encoded.owner, true, encoded.priority) &&
+      {kind: 'input', entry: encoded, bytes: encoded.workspaceBytes}
+    if (!core && !cpu && !texture && !input && !imagery) return null
+    // All five heads share one credit snapshot. Compare only funded work
+    // using the request heap's priority and FIFO tie break.
+    const used = this.inputBytes(), capacity = this.inputCapacity()
+    let best = null, bytes = 0, needsEntry = false
+    for (const candidate of [core, cpu, texture, input, imagery]) {
+      if (!candidate) continue
+      if (!candidate.needsEntry && used + candidate.bytes <= capacity) {
+        if (!best || this.queue.before(candidate.entry, best.entry)) best = candidate
+      } else {
+        if (candidate.needsEntry) needsEntry = true
+        bytes = Math.max(bytes, candidate.bytes)
+      }
+    }
+    if (best) return best
+    // The LRU victim is independent of which blocked head needs room.
+    return this.canEvictLruFor(bytes, needsEntry) ? {kind: 'evict', entry: this.evictionCandidate()} : this.idleCpuEviction()
   }
   onInputCapacity(callback) {
     // Prepared geometry still owns input credit between CPU preparation

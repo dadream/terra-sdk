@@ -34,7 +34,7 @@ class PackedBatchCore {
     // A thrown Wasm call may have skipped C++ cleanup and left partial state.
     // Guard even the low-level alloc/free entry points exposed to contract tests.
     this.exports = Object.freeze(Object.fromEntries(Object.entries(instance.exports).filter(([, value]) => typeof value === 'function')
-      .map(([name]) => [name, (...args) => this.invoke(name, args)])))
+      .map(([name]) => [name, this.checkedExport(name)])))
     requireValue(typeof this.exports.terra_abi_version === 'function' && this.exports.terra_abi_version() === VERSION,
       'Unsupported terrain batch ABI')
     requireValue(allocation && allocation.memory && allocation.memory.buffer, 'Terrain core requires bounded imported memory')
@@ -75,15 +75,30 @@ class PackedBatchCore {
     if (this.failure) throw this.failure
     requireValue(!this.destroyed, 'Terrain core is destroyed')
   }
-  invoke(name, args) {
-    this.available()
-    try { return this.nativeExports[name](...args) }
-    catch (error) {
-      const bytes = this.memory ? this.memory.buffer.byteLength : 0
-      this.failure = Object.assign(Error('Terrain numeric instance failed during ' + name + ': ' + String(error.message || error)),
-        {code: 'core_fatal', retryable: false, operation: name, wasmMemoryBytes: bytes})
-      throw this.failure
+  checkedExport(name) {
+    // Hundreds of geometry slices can run per turn. Keep the two hot calls
+    // fixed-arity without retaining native exports after the core is closed.
+    if (name === 'terra_prepare_geometry') return (header, pass, first, count) => {
+      this.available()
+      try { return this.nativeExports.terra_prepare_geometry(header, pass, first, count) }
+      catch (error) { this.trap(name, error) }
     }
+    if (name === 'terra_sample_surface') return (context, handle, slot, first, count, output) => {
+      this.available()
+      try { return this.nativeExports.terra_sample_surface(context, handle, slot, first, count, output) }
+      catch (error) { this.trap(name, error) }
+    }
+    return (...args) => {
+      this.available()
+      try { return this.nativeExports[name](...args) }
+      catch (error) { this.trap(name, error) }
+    }
+  }
+  trap(name, error) {
+    const bytes = this.memory ? this.memory.buffer.byteLength : 0
+    this.failure = Object.assign(Error('Terrain numeric instance failed during ' + name + ': ' + String(error.message || error)),
+      {code: 'core_fatal', retryable: false, operation: name, wasmMemoryBytes: bytes})
+    throw this.failure
   }
   refresh() {
     const buffer = this.memory.buffer
@@ -244,7 +259,10 @@ class PackedBatchCore {
     return {...batch, draws: this.drawPage(rows, batch.written, packed)}
   }
   samplePage(handle, slot, first, count) {
-    const p = this.workspace(); this.ok('terra_sample_surface', handle, slot, first, count, p)
+    const p = this.scratch
+    const status = this.exports.terra_sample_surface(this.context, handle, slot, first, count, p)
+    this.refresh()
+    if (status !== STATUS.ok) throw Error('terra_sample_surface failed with status ' + status)
     return p
   }
   copySamples(handle, slot, first, count, field, data) {

@@ -1,6 +1,7 @@
 'use strict'
 const {reuseDemand, rememberDemand} = require('./resident_imagery_demand')
 const {linkProgram} = require('./lightweight_surface')
+const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
 const vert = '#version 300 es\nlayout(location=0)in vec3 pos;layout(location=1)in vec2 uv;uniform mat4 projection;uniform vec3 origin;out vec2 coord;out float eye;void main(){gl_Position=projection*vec4(pos+origin,1.);eye=gl_Position.w;coord=uv;}'
 const frag = '#version 300 es\nprecision highp float;precision highp int;in vec2 coord;in float eye;uniform float texels,depthFactor;uniform uint first,grid;out uvec4 pixel;void main(){float r=gl_FragCoord.w;vec2 dx=(dFdx(coord*r)-coord*dFdx(r))/r,dy=(dFdy(coord*r)-coord*dFdy(r))/r;float a=dot(dx,dx),b=dot(dy,dy),c=dot(dx,dy),e=sqrt(.5*(a+b+length(vec2(a-b,2.*c))))/(abs(dx.x*dy.y-dx.y*dy.x)*texels);uint bx=min(grid-1u,uint(max(coord.x,0.)*float(grid))),by=min(grid-1u,uint(max(coord.y,0.)*float(grid))),t=first+by*grid+bx,h=packHalf2x16(vec2(e,0.))&65535u;if(unpackHalf2x16(h).x<e)++h;pixel=uvec4(t&255u,t>>8u,h&255u,h>>8u);gl_FragDepth=depthFactor>0.?clamp(log2(1.+eye)*depthFactor,0.,1.):gl_FragCoord.z;}'
 const halfVal = c => { const e = c >> 10, f = c & 1023; return e ? (1 + f / 1024) * 2 ** (e - 15) : f * 2 ** -24 }
@@ -173,6 +174,9 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false, cacheQuadran
     G.readPixels(0, 0, w, h, G.RGBA_INTEGER, G.UNSIGNED_BYTE, 0); G.bindBuffer(G.PIXEL_PACK_BUFFER, null); G.bindFramebuffer(G.FRAMEBUFFER, null)
     await drain(); cur()
     const max = new Uint16Array(cells), pixels = new Uint32Array(cells), ck = new Uint8Array(ckB); let cov = 0
+    // RGBA8UI encodes two little-endian 16-bit words. Read them from
+    // the charged scratch buffer without copying or unpacking four bytes.
+    const pairs = littleEndian ? new Uint16Array(ck.buffer) : null
     let slice = performance.now()
     for (let o = 0; o < pxB; o += ckB) {
       cur(); const n = Math.min(pxB - o, ckB)
@@ -180,8 +184,8 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false, cacheQuadran
       for (let start = 0; start < n; start += block) {
         const end = Math.min(start + block, n)
         for (let j = start; j < end; j += 4) {
-          const t = ck[j] + ck[j + 1] * 256; if (!t) continue
-          const v = ck[j + 2] + ck[j + 3] * 256; if (t > max.length || !v || v >= 0x7c00) throw Error('s')
+          const t = pairs ? pairs[j >> 1] : ck[j] + ck[j + 1] * 256; if (!t) continue
+          const v = pairs ? pairs[(j >> 1) + 1] : ck[j + 2] + ck[j + 3] * 256; if (t > max.length || !v || v >= 0x7c00) throw Error('s')
           ++cov; ++pixels[t - 1]; if (v > max[t - 1]) max[t - 1] = v
         }
         if (performance.now() - slice >= 1 && o + end < pxB) { await turn(); cur(); slice = performance.now() }

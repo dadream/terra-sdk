@@ -1,6 +1,7 @@
 'use strict'
 
 const inspected = new WeakMap()
+const pngDepths = {0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16]}
 const crcTable = new Int32Array(256)
 for (let byte = 0; byte < 256; ++byte) {
   let crc = byte
@@ -67,7 +68,8 @@ function* png(data, limits) {
   let offset = 8, info = null, pixels = false, palette = false
   while (offset < data.length) {
     requireBytes(data, offset, 12)
-    const length = be32(data, offset), kind = text(data, offset + 4, 4), begin = offset + 8, end = begin + length
+    const length = be32(data, offset), begin = offset + 8, end = begin + length
+    const kind = String.fromCharCode(data[offset + 4], data[offset + 5], data[offset + 6], data[offset + 7])
     requireBytes(data, begin, length + 4)
     if (!/^[A-Za-z]{4}$/.test(kind)) throw invalid('Invalid PNG chunk type')
     let crc = -1
@@ -80,8 +82,7 @@ function* png(data, limits) {
     if (kind === 'IHDR') {
       if (info || length !== 13) throw invalid('Invalid or repeated PNG image header')
       const bits = data[begin + 8], color = data[begin + 9]
-      const depths = {0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16]}
-      if (!depths[color] || !depths[color].includes(bits) || data[begin + 10] || data[begin + 11] || data[begin + 12] > 1)
+      if (!pngDepths[color] || !pngDepths[color].includes(bits) || data[begin + 10] || data[begin + 11] || data[begin + 12] > 1)
         throw invalid('Invalid PNG pixel format')
       info = dimensions(be32(data, begin), be32(data, begin + 4), bits, 'image/png', data, limits)
     } else if (kind === 'PLTE') {
@@ -100,13 +101,25 @@ function* png(data, limits) {
   throw invalid('PNG has no image end')
 }
 
+// Keep the hot byte walk out of the suspended generator. Stop before any
+// marker prefix, including a stuffed byte or a fill run across a slice.
+function entropyEnd(data, offset, end) {
+  while (offset < end && data[offset] !== 0xff) ++offset
+  return offset
+}
+
 function* jpeg(data, limits) {
   let offset = 2, info = null, entropy = false, scan = false, components = 0, work = 0
   while (offset < data.length) {
     let marker
     if (entropy) {
-      if (++work >= 16384) { work = 0; yield offset }
-      if (data[offset++] !== 0xff) continue
+      const next = entropyEnd(data, offset, Math.min(data.length, offset + 16384 - work))
+      work += next - offset
+      offset = next
+      if (work === 16384) { work = 0; yield offset; continue }
+      if (offset === data.length) break
+      ++offset
+      if (++work === 16384) { work = 0; yield offset }
       while (offset < data.length && data[offset] === 0xff) {
         ++offset
         if (++work >= 16384) { work = 0; yield offset }
@@ -167,7 +180,7 @@ function* inspectEncodedImage(data, limits) {
     if (limits[field] !== undefined && (!Number.isInteger(limits[field]) || limits[field] < 1)) throw invalid('Invalid expected image shape')
   const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
   let info
-  if (bytes.length >= 8 && bytes[0] === 137 && text(bytes, 1, 7) === 'PNG\r\n\x1a\n') info = yield* png(bytes, limits)
+  if (bytes.length >= 8 && be32(bytes, 0) === 0x89504e47 && be32(bytes, 4) === 0x0d0a1a0a) info = yield* png(bytes, limits)
   else if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) info = yield* jpeg(bytes, limits)
   else throw unsupported('Only static PNG and baseline/progressive JPEG tiles are supported')
   inspected.set(info, {buffer: bytes.buffer, offset: bytes.byteOffset, bytes: bytes.byteLength})
