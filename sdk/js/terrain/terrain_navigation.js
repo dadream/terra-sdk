@@ -17,7 +17,7 @@ class TerrainWork {
 
 class TerrainFetchPool {
   constructor(pl,src,url,work) {
-    Object.assign(this,{pipeline:pl,source:src,recordUrl:url,work,inFlight:new Map(),arrived:[],waiters:[],error:null,cancelled:false})
+    Object.assign(this,{pipeline:pl,source:src,recordUrl:url,work,inFlight:new Map(),arrived:[],delivered:new Set(),waiters:[],error:null,cancelled:false})
     this.cancelHandle={cancel:()=>this.cancel()};work.handles.add(this.cancelHandle)
   }
   notify() {if (this.waiters.length) for (const fn of this.waiters.splice(0)) fn()}
@@ -29,7 +29,7 @@ class TerrainFetchPool {
     h.promise.then(r=>{
       if (this.inFlight.get(row.key)===s) this.inFlight.delete(row.key)
       if (this.cancelled){r.release();return}
-      this.arrived.push(r)
+      this.arrived.push(r);this.delivered.add(row.key)
       // A capture or core exchange can take several network round trips.
       // Keep filling free transport slots from this view's last request
       // queue, but never buffer more than one numeric batch.
@@ -44,10 +44,17 @@ class TerrainFetchPool {
     return true
   }
   pump(q) {
-    this.queue=q
+    // A queued key may sit behind a full transport window while its
+    // earlier GET moves from arrived to the core. Only a fresh numeric
+    // snapshot may request the same record again.
+    if (this.queue!==q) {
+      this.delivered.clear()
+      for (const r of this.arrived) this.delivered.add(r.row.key)
+      this.queue=q
+    }
     while (!this.cancelled&&!this.error&&q.length&&this.arrived.length+this.inFlight.size<MAX_BATCH) {
       const r=q.peek()
-      if (this.inFlight.has(r.key)||this.arrived.some(x=>x.row.key===r.key)){q.remove(r);continue}
+      if (this.inFlight.has(r.key)||this.delivered.has(r.key)){q.remove(r);continue}
       if (!this.startRow(r)) break
       q.remove(r)
     }
@@ -72,7 +79,7 @@ class TerrainFetchPool {
     if (this.cancelled) return
     this.cancelled=true;this.queue=null;this.work.handles.delete(this.cancelHandle)
     for (const s of this.inFlight.values()) s.handle.cancel()
-    this.inFlight.clear()
+    this.inFlight.clear();this.delivered.clear()
     for (const r of this.arrived) r.release()
     this.arrived.length=0;this.notify()
   }
@@ -142,7 +149,10 @@ class TerrainNavigation {
     ++this.version
     if (continuous&&ok&&this._ac&&this.work&&!this.work.cancelled&&this.phase==='refining'&&!this.paused&&!this.lost&&!this.restore) {
       this._tu=true;this._ap?.changeView()
-      if (!this.pipeline.interactionActive) this.cancelSupersededPresentation()
+      // A restricted stage cannot pass the new view's version check. Stop it
+      // before more buffers are built. A complete projection can still draw.
+      if (!this.pipeline.interactionActive || this.pipeline.surfaceStage?.spec?.viewRestricted)
+        this.cancelSupersededPresentation()
       return
     }
     this.invalidate()

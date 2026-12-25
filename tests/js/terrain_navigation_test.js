@@ -2,7 +2,8 @@
 
 const assert = require('assert'), fs = require('fs'), path = require('path')
 const {performance} = require('perf_hooks')
-const {TerrainNavigation, TerrainWork, INTERMEDIATE_TERRAIN_THRESHOLD} = require('../../sdk/js/terrain/terrain_navigation')
+const {RequestQueue} = require('../../sdk/js/runtime/request_queue')
+const {TerrainNavigation, TerrainWork, TerrainFetchPool, INTERMEDIATE_TERRAIN_THRESHOLD} = require('../../sdk/js/terrain/terrain_navigation')
 const {TerrainScene} = require('../../sdk/js/terrain/terrain_scene')
 const {instantiate} = require('../../adapters/wasm/lightweight/terra_abi')
 const {TerrainCoreFacade} = require('../../adapters/wasm/lightweight/core_facade')
@@ -490,11 +491,18 @@ async function verifyOutOfOrderStreamingAndCheckpoints(hold = '', waitForOldRequ
       assert.equal(cancelledFetches, 4)
       return
     }
-    if (hold === 'cancelledView' || hold === 'afterDraw' || hold === 'endGesture') {
+    if (hold === 'cancelledView' || hold === 'afterDraw' || hold === 'endGesture' || hold === 'stagedView') {
       // A displayed intermediate surface can still have a presentation
       // wait after the GPU stage has gone away (the Beijing wheel case).
-      pipeline.interactionActive = hold === 'endGesture'
+      pipeline.interactionActive = hold === 'endGesture' || hold === 'stagedView'
+      if (pipeline.interactionActive)
+        pipeline.surfaceStage = {spec:{viewVersion:nav.version, viewRestricted:hold === 'stagedView'}}
       nav.setView({...cameras[0], yaw:.25}, .001, {continuous:true}, {reuseDetailCut:true})
+      if (hold === 'stagedView') {
+        assert.equal(cancelledDisplays, 1, 'A stale restricted projection cannot enter the next view')
+        pipeline.surfaceStage = null
+        pipeline.interactionActive = false
+      }
       if (hold === 'endGesture') {
         assert.equal(cancelledDisplays, 0, 'Keep intermediate presentation available during movement')
         const scene = Object.assign(Object.create(TerrainScene.prototype), {
@@ -550,11 +558,54 @@ async function verifyOutOfOrderStreamingAndCheckpoints(hold = '', waitForOldRequ
   } finally { display.resolve(); await nav.destroy() }
 }
 
+// A new snapshot changes priorities while two requests from the previous
+// snapshot still fill the window. A response submitted to the core must not
+// restart when another response frees a socket before the next snapshot.
+async function verifyStreamingHandoff() {
+  const active = new Map(), started = [], released = []
+  const pool = new TerrainFetchPool({
+    fetchTerrainRecord(row) {
+      if (active.size === 2) return null
+      started.push(row.key)
+      const promise = new Promise(resolve => active.set(row.key, () => {
+        active.delete(row.key)
+        resolve({row, release: () => released.push(row.key)})
+      }))
+      return {promise, cancel: () => active.delete(row.key)}
+    }
+  }, {}, row => row.key, new TerrainWork())
+  const queue = keys => {
+    const q = new RequestQueue()
+    for (const key of keys) q.add({key, priority:-q.length, queueIndex:-1})
+    return q
+  }
+  pool.pump(queue('ab'))
+  const next = queue('cdab')
+  pool.pump(next)
+  active.get('a')()
+  await Promise.resolve()
+  assert.deepStrictEqual(started, ['a', 'b', 'c'])
+  const [handoff] = pool.takeArrived()
+  assert.strictEqual(handoff.row.key, 'a')
+  active.get('b')()
+  await Promise.resolve()
+  active.get('c')()
+  await Promise.resolve()
+  assert.deepStrictEqual(started, ['a', 'b', 'c', 'd'], 'Repeated terrain GET during the core exchange')
+  assert.strictEqual(next.length, 0)
+  handoff.release()
+  pool.pump(queue('bca'))
+  assert.deepStrictEqual(started, ['a', 'b', 'c', 'd', 'a'], 'Fresh demand must remain eligible after handoff')
+  pool.cancel()
+  assert.deepStrictEqual(released, ['a','b','c'])
+  assert.strictEqual(active.size, 0)
+}
+
 const deadline=setTimeout(()=>{throw Error('Navigation did not drain')},170000)
-verifyArrivalLiveness().then(verifyCapacityLiveness).then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit)
+verifyStreamingHandoff().then(verifyArrivalLiveness).then(verifyCapacityLiveness).then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit)
   .then(async () => {
     await verifyOutOfOrderStreamingAndCheckpoints('', true)
-    for (const hold of ['', 'success', 'failure', 'earlyFailure', 'expensive', 'local', 'changedView', 'cancelledView', 'afterDraw', 'endGesture', 'cancel'])
+    for (const hold of ['', 'success', 'failure', 'earlyFailure', 'expensive', 'local', 'changedView', 'cancelledView', 'afterDraw', 'endGesture', 'stagedView', 'cancel'])
       await verifyOutOfOrderStreamingAndCheckpoints(hold)
     await main(false)
     await main(true)
