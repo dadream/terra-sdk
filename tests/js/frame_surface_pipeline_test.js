@@ -3,6 +3,7 @@
 const assert = require('assert')
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 const {FramePipeline} = require('../../sdk/js/runtime/frame_pipeline')
+const {resolveQuadrant} = require('../../sdk/js/runtime/frame_surfaces')
 const {TerrainFetchPool, TerrainWork} = require('../../sdk/js/terrain/terrain_navigation')
 const {RequestQueue} = require('../../sdk/js/runtime/request_queue')
 const {createBrowserImageDecoder} = require('../../adapters/browser/image_decode')
@@ -180,11 +181,25 @@ async function relativeOriginsAndSnapshots() {
   const [a, b] = cut.spec.draws
   a.origin = origin
   b.origin = origin.slice()
+  cut.spec.resources.at(-1).workspaceBytes = 92
   cut.start(true); await t.ready()
   b.origin[0] = b.bindings[0].rect[0] = 42
   const eyeOrigin = [6378000, -3240000, 5]
   t.p.renderFrame({eyeOrigin})
   const [first, second] = t.p.displayedCut.resolved
+  const pinned = t.p.displayedCut.pinnedByName
+  assert.strictEqual(pinned.get(a.uv).signature, pinned.get(a.cell).signature)
+  assert.notStrictEqual(pinned.get(a.uv).handle, pinned.get(a.cell).handle)
+  assert.notStrictEqual(pinned.get(a.positions).signature, pinned.get(b.positions).signature,
+    'Different workspace quotes must have different buffer signatures')
+  for (const [input, draw] of [[a, first], [b, second]]) {
+    assert.notStrictEqual(input, draw)
+    assert.strictEqual(draw.positionsKey, input.positions)
+    assert.notStrictEqual(draw.positions, input.positions)
+    assert.notStrictEqual(input.bindings, draw.bindings)
+    assert.equal(typeof input.indices, 'string')
+    assert(Object.isFrozen(draw.anchorOrigin) && Object.isFrozen(draw.bindings[0]))
+  }
   assert.strictEqual(first.anchorOrigin, origin)
   assert.deepStrictEqual(second.anchorOrigin, origin)
   assert.strictEqual(second.bindings[0].rect[0], 1)
@@ -637,7 +652,7 @@ async function decoupledPoolWarmingAndCancellation() {
   await t.drain()
   const tile = await warm.promise
   while (t.jobs.length) await t.gpu()
-  const entry = t.p.poolTextureEntry(tile.handle)
+  const entry = t.p.poolTextureByHandle.get(tile.handle)
   assert(entry && entry.poolOwned && entry.available && entry.state === 'resident')
   assert.strictEqual(t.p.displayedCut.spec.id, 'root')
   assert.strictEqual(t.p.surfaceStage, null)
@@ -892,7 +907,7 @@ async function decoupledPoolTextureAndResolveBindings() {
   assert.strictEqual(closes, 1, 'Decoded image lease must release after upload completion')
 
   // Telemetry check: pool texture is visible in gpuEntries with poolOwned=true, available=true, state='resident'.
-  const entry = t.p.poolTextureEntry(tile.handle)
+  const entry = t.p.poolTextureByHandle.get(tile.handle)
   assert(entry && entry.poolOwned && entry.available && entry.state === 'resident')
   assert.strictEqual(entry.descriptor.kind, 'texture')
   assert.strictEqual(entry.descriptor.key, 'imagery/1/10/2/3')
@@ -926,14 +941,29 @@ async function decoupledPoolTextureAndResolveBindings() {
   const geomOnly = t.cut('geom-only', 1, {dynamicBindings: true})
   geomOnly.spec.resources = geomOnly.spec.resources.filter(r => r.kind !== 'texture')
   geomOnly.spec.draws[0].bindings = Array.from({length: 4}, () => ({texture: tile.key, handle: tile.handle, rect: [1, 1, 0, 0]}))
+  const expired = {retired:true}
+  const geometry = geomOnly.spec.draws[0]
+  geometry.bindings[1].handle = expired
+  geometry.subtiles = [{texture: expired}]
+  let fallbackCount = 0
+  geomOnly.spec.fallbackBinding = (draw, q) => {
+    ++fallbackCount
+    assert(Object.isFrozen(draw) && Object.isFrozen(draw.bindings[q]))
+    assert.strictEqual(q, 1)
+    return geometry.bindings[0]
+  }
   const geomStage = geomOnly.start()
   await t.ready()
+  assert.strictEqual(fallbackCount, 1)
+  assert.strictEqual(geometry.bindings[1].handle, expired)
   let mutatedInPlace = false
   t.p.renderFrame({
     projection: new Float32Array(16),
     time: 300,
     resolveBindings(painted) {
       const draw = painted.resolved[0]
+      assert.strictEqual(draw.bindings[1].texture, tile.handle)
+      assert(!draw.subtiles, 'Retired subtile slices must not reach the first frame')
       assert(!Object.isFrozen(draw.bindings), 'dynamicBindings cut must expose mutable per-draw bindings array')
       assert(!draw.immutableBindings)
       draw.bindings[0] = Object.freeze({texture: tile.handle, rect: Object.freeze([0.5, 0.5, 0, 0])})
@@ -948,6 +978,40 @@ async function decoupledPoolTextureAndResolveBindings() {
   assert.strictEqual(t.p.fading, false)
   assert.strictEqual(entry.state, 'resident', 'Pool texture must remain resident across cut changes')
   assert(t.handles.has(tile.handle))
+
+  // The scene chooses the quadrants as soon as the geometry is ready. A
+  // texture observed before the upload can already be gone by that point.
+  const lateCut = (id, lookup) => {
+    const cut = t.cut(id, 1, {dynamicBindings: true, [resolveQuadrant]: lookup})
+    cut.spec.resources = cut.spec.resources.filter(r => r.kind !== 'texture')
+    cut.spec.draws[0].bindings = new Array(4)
+    return cut.start()
+  }
+  const resolved = []
+  const upload = t.hal.canUpload
+  t.hal.canUpload = () => false
+  let chosen = expired
+  const deferredCut = lateCut('deferred', (d, q) => {
+    resolved.push(q)
+    return Object.freeze({texture:chosen, rect:Object.freeze([1, 1, 0, 0])})
+  })
+  await t.drain()
+  assert.deepStrictEqual(resolved, [])
+  chosen = tile.handle
+  t.hal.canUpload = upload
+  t.p.wake()
+  await t.ready()
+  assert.deepStrictEqual(resolved, [0,1,2,3])
+  t.p.renderFrame({projection:new Float32Array(16), time:325, resolveBindings(plan) {
+    assert(plan.resolved[0].bindings.every(b => b.texture === chosen && Object.isFrozen(b)))
+  }})
+  await t.drain()
+  assert.strictEqual(deferredCut.result.value, 'deferred')
+  const lostCut = lateCut('expired', () => ({texture:expired, rect:[1,1,0,0]}))
+  await t.drain()
+  for (let i = 0; i < 20 && !lostCut.result.settled; ++i) await t.gpu()
+  assert.match(String(lostCut.result.error), /Cut lost GPU resource/)
+  assert.strictEqual(t.p.displayedCut.spec.id, 'deferred')
 
   // Replace geom-only cut to confirm cancelSurfacePlan skips poolOwned mirrors in pinnedByName without retiring the pool texture.
   const thirdCut = t.cut('third-geom', 1).start()

@@ -324,13 +324,13 @@ function testCrossFadeAndZeroIdleCost() {
   pool.advanceFrame(1)
   const s0 = pool.admitTile({level: 0, row: 0, column: 0, handle: makeHandle('f-root')}).slot
   const s10 = pool.admitTile({level: 10, row: 0, column: 0, handle: makeHandle('f-10')}).slot
-  const res1 = resolver.resolveCut(cut, {nowMs: now, frameSerial: 1})
+  const res1 = resolver.resolveCut(cut, {nowMs: now, frameSerial: 1, enableFade: false})
   assert.equal(res1.skipped, false)
   assert.equal(cut.draws[0].bindings[0].textureKey, 'imagery/3/10/0/0')
   assert.equal(cut.draws[0].previous, null)
   assert.equal(cut.draws[0].mix, 1)
 
-  // Idle check: zero allocations / immediate skip when residency unchanged and no active fades
+  // Switching on fades after the first presentation must reuse this cut.
   const idle = resolver.resolveCut(cut, {nowMs: now + 16, frameSerial: 2})
   assert.equal(idle.skipped, true)
   assert.equal(idle.changed, false)
@@ -461,13 +461,9 @@ function testAtomicSourceSwitchAndZeroLeak() {
   const adapter = makeAdapter()
   const roots = adapter.rootTiles()
 
+  const options = {epoch: 1, maximumTextureBytes: 8 * TILE_BYTES, tileSize: 256, mipmaps: true}
   const poolA = new ImageryResidencyPool({
-    sourceToken: {id: 'source-A'},
-    imageryVersion: 0,
-    epoch: 1,
-    maximumTextureBytes: 8 * TILE_BYTES,
-    tileSize: 256,
-    mipmaps: true,
+    ...options, sourceToken: {id: 'source-A'}, imageryVersion: 0,
     retireHandle: h => retiredA.push(h.id)
   })
   const resolver = new TileBindingResolver({pool: poolA, adapter, fadeDurationMs: 150, nowMs: () => 0})
@@ -478,15 +474,19 @@ function testAtomicSourceSwitchAndZeroLeak() {
   resolver.resolveCut(cut, {nowMs: 0})
   assert.equal(cut.draws[0].bindings[0].textureKey, 'imagery/0/2/0/0')
 
-  // Stage new source offscreen while poolA keeps painting!
-  const poolB = poolA.createStagingPool({
-    sourceToken: {id: 'source-B'},
+  // Match TerrainScene's source switch. Allocate an independent pool with
+  // the new source's tile size and keep the current image live until swap.
+  const poolB = new ImageryResidencyPool({
+    ...options, sourceToken: {id: 'source-B'}, imageryVersion: poolA.imageryVersion + 1, tileSize: 128,
     retireHandle: h => retiredB.push(h.id)
   })
   assert.equal(poolB.imageryVersion, 1)
   assert.equal(poolB.hasAllRoots(roots), false)
   for (const r of roots) poolB.admitTile({...r, handle: makeHandle(`B-0-${r.column}`)})
   assert.equal(poolB.hasAllRoots(roots), true)
+  assert.equal(poolA.tileSize, 256)
+  assert.equal(poolB.tileSize, 128)
+  assert(poolB.gpuTextureBytes < poolA.gpuTextureBytes)
   // Active cut is still untouched on Source A
   assert.equal(cut.draws[0].bindings[0].texture.id, 'A-2-0-0')
 

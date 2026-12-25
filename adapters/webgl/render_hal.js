@@ -13,7 +13,6 @@ const sameR = (v, o, r) => v[o] === r[0] && v[o + 1] === r[1] && v[o + 2] === r[
 const updR = (v, o, r) => sameR(v, o, r) ? false : (v.set(r, o), true)
 const tileRect = (g, u, r, prev) => {
   if (prev && sameR(prev, 0, r)) return prev
-  // Subtile transforms are already packed Float32Array values.
   if (r instanceof Float32Array) g.uniform4fv(u, r)
   else g.uniform4f(u, r[0], r[1], r[2], r[3])
   return r
@@ -87,7 +86,10 @@ class WebGLRenderHAL {
       (g && g.transferred || this.hasCompletionCredit()) && this.resources.size + n <= this.maximumResources
   }
   canJoinUploadGroup(n) { const g = this.uploadGroup; return !!g && !g.closed && g.count + n <= g.policy.maximumEntries }
-  get collectingUploads() { return !!this.uploadGroup && !this.uploadGroup.sealed }
+  canFlushUploads(more) {
+    const g = this.uploadGroup, delay = more && g?.policy.textureDelayMs
+    return !!g && !g.sealed && !(delay && g.count === 1 && !g.hasBuffers && this.nowMs() - this.lastDrawAt >= delay)
+  }
   flushUploadGroup(more = false) {
     const g = this.uploadGroup
     if (!g) return
@@ -173,8 +175,7 @@ class WebGLRenderHAL {
     let g = this.uploadGroup, ts
     const buffers = hs.some(h => h.kind === 'buffer')
     if (!g) {
-      // A terrain cut is published as a unit. An improving image, however,
-      // must not wait for an open-ended sequence of later HTTP responses.
+      // After an idle gap only the first image may wait for a second one, until this deadline.
       const delay = buffers ? pol.delayMs : pol.textureDelayMs ?? pol.delayMs
       g = {epoch: ep, policy: pol, collectUntil: pol.interactive || !buffers && pol.textureDelayMs ? this.nowMs() + delay : Infinity, count: 0, batches: [], error: null, timer: null, sealed: false, closed: false, drawVersion: this.drawVersion}
       if (pol.interactive) { g.transferred = new Promise(r => { g.resolveTransfer = r }); ts = new Promise(r => { g.resolveTransferStarted = r }) }
@@ -289,23 +290,21 @@ class WebGLRenderHAL {
     for (const c of this.completions) this.complete(c, 'finish-' + reason)
   }
   setViewport(w, h) { this.usable(); this.gl.viewport(0, 0, pos(w, 32768, 'w'), pos(h, 32768, 'h')) }
-  ensureSubtileIndexBuffer(k, d = DEFAULT_DIMENSION, tbl = null) {
+  ensureSubtileIndexBuffer(k, d = DEFAULT_DIMENSION) {
     this.usable(); const key = d === DEFAULT_DIMENSION ? k : d + ':' + k; let e = this.subtileBuffers.get(key); if (e) return e
-    const lv = (tbl || getSubtileIndexTable(Math.max(k, desktopWeb ? DESKTOP_MAX_SUBTILE_DEPTH : MINI_MAX_SUBTILE_DEPTH), d)).levels[k]
+    const lv = getSubtileIndexTable(Math.max(k, desktopWeb ? DESKTOP_MAX_SUBTILE_DEPTH : MINI_MAX_SUBTILE_DEPTH), d).levels[k]
     if (!lv) throw Error('depth')
     const g = this.gl, nat = g.createBuffer(); if (!nat) throw fault('gpu_allocation', 'alloc')
     g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, nat); g.bufferData(g.ELEMENT_ARRAY_BUFFER, lv.indices, g.STATIC_DRAW)
     e = {native: nat, bytes: lv.bytes, indexCount: lv.indices.length, k, dimension: d}
     this.subtileBuffers.set(key, e); this.subtileIndexBytes += lv.bytes; return e
   }
-  ensureSubtileIndexBuffers(md = desktopWeb ? DESKTOP_MAX_SUBTILE_DEPTH : MINI_MAX_SUBTILE_DEPTH, d = DEFAULT_DIMENSION) {
-    this.usable(); const tbl = getSubtileIndexTable(md, d)
-    for (let k = 1; k <= md; ++k) this.ensureSubtileIndexBuffer(k, d, tbl)
-    return this.subtileIndexBytes
-  }
   prepareDraw(d, pk, up) {
     this.validateDraw(d); this.preparedDraws.add(d)
-    return this.vertexArrays && !Array.isArray(d.subtiles) ? this.vertexArrays.prepare(d, pk, up) : false
+    // Projected slices are resolved at draw time. The quadrant VAO
+    // cannot be reused for either kind of dynamic index range.
+    return this.vertexArrays && !d.subtileCapable && !d.oddSub && !Array.isArray(d.subtiles)
+      ? this.vertexArrays.prepare(d, pk, up) : false
   }
   releaseDraw(d) { this.preparedDraws.delete(d); if (this.vertexArrays) this.vertexArrays.release(d) }
   validateDraw(d) {

@@ -70,6 +70,11 @@ async function boundedTextureGroup() {
     const batch = hal.uploadBatch([entry()], true)
     const count = gl.queries
     assert.equal(delay, deadline)
+    hal.lastDrawAt = time - 90
+    assert.equal(hal.canFlushUploads(), true, 'Never wait for an image after the last response')
+    assert.equal(hal.canFlushUploads(true), entry === buffer, 'Only a lone idle image can wait for the next one')
+    hal.lastDrawAt = time - 8
+    assert.equal(hal.canFlushUploads(true), true, 'Keep streaming during visible progress')
     if (flushEarly) {
       hal.flushUploadGroup(true)
       assert.equal(hal.canUpload(), entry === pixels, 'A late image cannot extend a flushed terrain presentation')
@@ -78,6 +83,7 @@ async function boundedTextureGroup() {
       time += 48
       assert.equal(hal.canUpload(), entry === buffer)
       alarm()
+      assert.equal(hal.canFlushUploads(true), false)
     }
     await flush()
     assert.equal(gl.queries,count, 'No GL validation before a physical receipt')
@@ -94,9 +100,10 @@ async function boundedTextureGroup() {
   for (const entry of [pixels, buffer]) {
     const before = gl.queries
     const first = hal.uploadBatch([entry(), entry()], true)
-    assert.equal(hal.collectingUploads, true)
+    hal.lastDrawAt = time - 90
+    assert.equal(hal.canFlushUploads(true), true)
     const second = hal.uploadBatch([entry(), entry()], true)
-    assert.equal(hal.collectingUploads, entry === buffer)
+    assert.equal(hal.canFlushUploads(true), entry === buffer)
     if (entry === buffer) hal.flushUploadGroup()
     assert.equal(hal.canUpload(), false)
     p.signal()
@@ -233,8 +240,9 @@ async function completionModes() {
   const end = fair.hal.retire(first.handles.concat(second.handles)); fair.hal.finishPending('destroy'); await end; fair.hal.destroy()
 }
 
-async function coldTextureValidation(suspended, period = 16, useClock = false, firstFenceMs = 0) {
-  let now = 0, probes = 0, issuedAt
+async function coldTextureValidation(suspended, period = 16, useClock = false, firstFenceMs = 0, idle = false) {
+  const start = idle ? period * 10 + 4 : 0
+  let now = start, probes = 0, issuedAt
   const scheduled = new Set(), checks = []
   const schedule = (callback, delay) => {
     const item = {callback, at:now + delay}
@@ -248,13 +256,16 @@ async function coldTextureValidation(suspended, period = 16, useClock = false, f
       scheduleFrame:cb => schedule(() => cb(now), suspended ? 200 : period), cancelFrame:h => scheduled.delete(h)},
     runBackground:iter => ({promise:Promise.resolve(iter.next().value)})
   }
-  const hal = {epoch:1, drawVersion:0, completions:new Set(), canRetire:() => true,
+  const hal = {epoch:1, drawVersion:idle ? 1 : 0, lastDrawAt:idle ? start - 90 : undefined,
+    completions:new Set(), canRetire:() => true,
     startFence() { const sync = {mode:'sync', at:now}; ++probes; issuedAt = now; this.completions.add(sync); return sync },
     poll() {
       if (probes === 1 && now < issuedAt + firstFenceMs) return
       this.completions.clear()
     }}
-  const result = observe(validateAfterDraw(tasks, hal, () => checks.push(now), 0, 1))
+  const result = observe(validateAfterDraw(tasks, hal, () => checks.push(now), hal.drawVersion, 1))
+  // An initialized canvas can issue a fence before scheduling a timer.
+  await flush()
   for (let i = 0; i < 32 && !result.settled; ++i) {
     const next = [...scheduled].sort((a,b) => a.at - b.at)[0]
     assert(next)
@@ -264,8 +275,12 @@ async function coldTextureValidation(suspended, period = 16, useClock = false, f
     await flush()
   }
   assert.equal(result.value, 1)
-  assert.equal(probes, firstFenceMs >= period ? 2 : 1)
-  assert(checks[0] >= (suspended ? 34 : 2 * period) && checks[0] <= 40 + firstFenceMs)
+  assert.equal(probes, firstFenceMs >= period || idle && firstFenceMs > 6 ? 2 : 1)
+  if (idle) {
+    if (firstFenceMs <= 6) assert.equal(issuedAt, start, 'Issue a non-blocking probe before the synchronous window opens')
+    assert(checks[0] >= start + firstFenceMs && checks[0] <= start + 25)
+    assert(checks[0] % period <= period - 6, 'Preserve the full end margin after an idle frame')
+  } else assert(checks[0] >= (suspended ? 34 : 2 * period) && checks[0] <= 40 + firstFenceMs)
   if (useClock) {
     const phase = checks[0] % period / period
     assert.equal(Math.floor(checks[0] / period), Math.floor(issuedAt / period), 'Stale compositor receipt')
@@ -456,8 +471,11 @@ async function uploadValidationFrameWindow({suspended = false, lateFrame = false
     assert(checks[0] >= probes[1] && checks[0] < hal.lastDrawAt + 34)
   } else {
     const nextFrame = fading && (lateFrame || readyAt >= 100 + framePeriod)
-    assert.strictEqual(probes.length, redraw || nextFrame ? 2 : 1)
-    if (nextFrame) assert(probes[1] >= 106 + framePeriod && checks[0] > probes[1],
+    const presenting = freshDraw && fading
+    assert.strictEqual(probes.length, 1 + Number(redraw || nextFrame) + Number(presenting))
+    if (presenting) assert(probes[1] >= hal.lastDrawAt + 6 && probes[1] < checks[0],
+      'A fresh fade draw needs a post-draw receipt before checking GL')
+    if (nextFrame) assert(probes.at(-1) >= 106 + framePeriod && checks[0] > probes.at(-1),
       'A receipt from the last display frame cannot cover this compositor pass')
     if (redraw) assert(probes[1] > hal.lastDrawAt && probes[1] < checks[0], 'Only a fresh probe can cover a replacement draw')
     if (freshDraw) assert.equal(probes[0], 102.5, 'The draw issues its receipt without another timer')
@@ -607,6 +625,13 @@ async function dynamicBindingValidationInDrawBatch() {
       count: 3, vertexCount: 3, origin: [0, 0, 0], shaded: false,
       bindings: bind(texA.handles[0]), previous: null, mix: 1
     }
+    const priorArrays = hal.vertexArrays
+    hal.vertexArrays = {prepare: () => assert.fail('Allocated a quadrant VAO for projected slices')}
+    for (const flags of [{subtileCapable:true}, {oddSub:{}}]) {
+      assert.strictEqual(hal.prepareDraw({...draw,...flags}), false)
+      assert.throws(() => hal.prepareDraw({...draw,...flags,count:6}), /extents/)
+    }
+    hal.vertexArrays = priorArrays
     hal.prepareDraw(draw)
     const queriesBefore = gl.queries
     const projection = new Float32Array(16)
@@ -658,6 +683,8 @@ async function main() {
   await coldTextureValidation(false, 8, true, 8)
   await coldTextureValidation(false, 16, true, 5)
   await coldTextureValidation(false, 16, true, 32)
+  await coldTextureValidation(false, 1000 / 60, true, 0, true)
+  await coldTextureValidation(false, 1000 / 60, true, 8, true)
   await quietUploadChecksOnlyLastDraw()
   await quietUploadChecksOnlyLastDraw(0)
   await interruptedGeometryNearVsync()

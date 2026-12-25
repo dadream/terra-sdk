@@ -6,7 +6,7 @@ const {LightweightViewerRuntime} = require('../../sdk/js/runtime/lightweight_vie
 const {viewerRequestTransport, viewerManifest} = require('../../sdk/js/transport/viewer_request')
 const {TerrainCoreFacade} = require('../wasm/lightweight/core_facade')
 const {TerrainCoreWorkerFacade} = require('../wasm/lightweight/core_worker_facade')
-const {instantiate} = require('../wasm/lightweight/terra_abi')
+const {instantiateViewer} = require('../wasm/lightweight/terra_abi')
 const {viewerRenderHAL} = require('../webgl/viewer_render_hal')
 const {createBrowserTaskRunner} = require('./task_runner')
 const {createBrowserTransport} = require('./transport')
@@ -15,7 +15,7 @@ const {browserRequest} = require('./browser_request')
 const {bindInteraction} = require('./interaction')
 const {measureImagery} = require('../webgl/visible_imagery_demand')
 
-const idleUploadGroup = Object.freeze({maximumEntries:2048, delayMs:250, textureDelayMs:80, interactive:false})
+const idleUploadGroup = Object.freeze({maximumEntries:2048, delayMs:250, textureDelayMs:48, interactive:false})
 const interactiveUploadGroup = Object.freeze({maximumEntries:32, delayMs:16, interactive:true})
 
 async function createRuntime(options) {
@@ -89,7 +89,7 @@ async function createRuntime(options) {
       // cut. Reserve the first working set before starting the geometry jobs.
       if (desktop && coreConfig.radius > 0 && coreConfig.dimension === 64 && coreConfig.maximumMemoryBytes >= 32 * 1048576)
         coreConfig.initialMemoryBytes = 32 * 1048576
-      const raw = await instantiate(r.data, coreConfig, {webAssembly: view.WebAssembly})
+      const raw = await instantiateViewer(r.data, coreConfig, {webAssembly: view.WebAssembly})
       // LOD checks its deadline between edits. Reserve headroom for the
       // last height reconstruction and for packing the result on Direct.
       try { return new TerrainCoreFacade({tasks, core: raw, maximumLodStepMs: Math.min(desktop ? .6 : 1, tasks.maximumSliceMs / 2)}) } catch (error) { raw.destroy(); throw error }

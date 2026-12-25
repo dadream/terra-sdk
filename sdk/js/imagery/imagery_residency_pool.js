@@ -12,7 +12,6 @@ const cmpE = (a, b, dv) => (a.lastDesiredVersion >= dv ? 1 : 0) - (b.lastDesired
   (a.lastSettled || 0) - (b.lastSettled || 0) ||
   a.lastUsedFrame - b.lastUsedFrame || b.effectiveLevel - a.effectiveLevel ||
   a.arrivedAtMs - b.arrivedAtMs || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
-const CP = 'epoch maximumTextureBytes tileSize mipmaps retireHandle retireHandles onCancelSlot nowMs'.split(' ')
 const ST = 'sourceToken imageryVersion epoch residencyVersion gpuTextureBytes peakGpuTextureBytes maximumTextureBytes residentCount fadePinnedCount rootPinnedCount admissions evictions destroyed'.split(' ')
 const fnOrNull = v => !v || typeof v === 'function'
 
@@ -199,11 +198,6 @@ class ImageryResidencyPool {
   }
   retireTile(s, r = 'manual') { const x = this._get(s); return x?.state === 'resident' ? (this._ret([x], r), true) : false }
   hasAllRoots(r) { return Array.isArray(r) && r.length > 0 && r.every(x => this.hasResident(x.level, x.row, x.column, !!x.atlas)) }
-  createStagingPool(o = {}) {
-    this._ok(); const c = {imageryVersion: this.imageryVersion + 1}
-    for (const k of CP) c[k] = this[k]
-    return new ImageryResidencyPool({...c, ...o})
-  }
   _drain(r, n, l) {
     this.uniformViews = null
     this.settledVersion = undefined

@@ -54,7 +54,10 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     const frame = tasks.platform.displayTime?.()
     if ((tasks.workPriority || tasks.isPreviewActive?.()) &&
         (!Number.isFinite(frame) || hal.lastDrawAt < frame || hal.lastDrawAt - frame >= period - margin() - gestureTail())) return
-    startProbe(true, !quietGroup && interruptedGroup?.() || !tasks.workPriority && !tasks.isPreviewActive?.() ? frame : undefined)
+    // A draw fence only covers the submitted commands. During an idle
+    // fade the compositor can still be presenting them. Let pollMotion
+    // take a fresh receipt after the post-draw margin before getError.
+    startProbe(true, !quietGroup && interruptedGroup?.() ? frame : undefined)
   }
   function pending() {
     if (!active()) return false
@@ -65,16 +68,19 @@ async function validateAfterDraw(tasks, hal, check, version, epoch, interruptedG
     if (Number.isFinite(frame)) {
       const elapsed = now - frame, slack = margin()
       if (idleDeadline === undefined) idleDeadline = now + GROUP_QUIET_MS
-      // A current-frame probe can finish after a long compositor pass.
-      // Use that receipt while there is still one atomic step of headroom.
-      const tail = !tasks.workPriority && probeFrame === frame && probe?.mode === 'sync' ? Math.min(2.5, slack) : slack
+      // For textures on a stationary view, start the asynchronous fence
+      // earlier. Keep both margins for the synchronous error query, even
+      // if the transfer and fence finished on this display frame.
+      const idle = !interruptedGroup && !tasks.workPriority && now - hal.lastDrawAt >= GROUP_QUIET_MS
+      const lead = idle && !probe ? slack / 2 : slack
+      const tail = !idle && !tasks.workPriority && probeFrame === frame && probe?.mode === 'sync' ? Math.min(2.5, slack) : slack
       // A timer firing exactly at the margin can round down when the
       // callback timestamp is subtracted. Avoid a spurious extra timer.
       // After the deadline, still avoid the *start* of the next frame.
       // One extra leading margin is bounded even on a suspended timeline.
-      if (elapsed >= 0 && elapsed < period && (elapsed + .001 < slack && now < idleDeadline + period ||
+      if (elapsed >= 0 && elapsed < period && (elapsed + .001 < lead && now < idleDeadline + period ||
           elapsed >= period - tail && now < idleDeadline)) {
-        waitMs = Math.max(1, (elapsed < slack ? 0 : period) + slack - elapsed)
+        waitMs = Math.max(1, (elapsed < lead ? 0 : period) + lead - elapsed)
         return true
       }
     }

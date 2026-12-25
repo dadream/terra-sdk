@@ -30,7 +30,7 @@ function* geometryMetric(lay, packed) {
 
 function fragmentBounds(m, o) {
   if (!m) return null
-  const b = []
+  const b = [0, 0, 0, 0, 0, 0]
   for (let a = 0; a < 3; ++a) {
     let lo = Infinity, hi = -Infinity
     for (let i = a; i < m.length; i += F) { lo = Math.min(lo, m[i]); hi = Math.max(hi, m[i + 3]) }
@@ -96,31 +96,30 @@ function extractPatchCorners(pos, d = 64, st = 3, pad = 0) {
 
 function subtileBox(m, pat, k, sc, sr, cn = null, box = []) {
   if (!m) return null
-  box[0] = box[1] = box[2] = Infinity
-  box[3] = box[4] = box[5] = -Infinity
-  box[6] = 0
-  // The four bins of a quadrant are contiguous. A finer cell only touches one.
+  // The four bins of a quadrant are contiguous. Initialize from the
+  // first occupied bin. A finer cell copies just one bin, with no union.
   const sh = Math.max(0, k - 2), bx = sc >> sh, by = sr >> sh
-  const start = (k === 1 ? (sc + 2 * sr) * B : ((bx >> 1) + (by >> 1) * 2) * B + (bx & 1) + 2 * (by & 1)) * F
-  for (let i = start, end = start + (k === 1 ? B : 1) * F; i < end; i += F) {
+  let i = (k === 1 ? (sc + 2 * sr) * B : ((bx >> 1) + (by >> 1) * 2) * B + (bx & 1) + 2 * (by & 1)) * F
+  const end = i + (k === 1 ? B : 1) * F
+  while (i < end && !Number.isFinite(m[i])) i += F
+  if (i === end) return null
+  for (let j = 0; j < F; ++j) box[j] = m[i + j]
+  for (i += F; i < end; i += F) {
     if (!Number.isFinite(m[i])) continue
     for (let a = 0; a < 3; ++a) { if (m[i + a] < box[a]) box[a] = m[i + a]; if (m[i + 3 + a] > box[3 + a]) box[3 + a] = m[i + 3 + a] }
     if (m[i + 6] > box[6]) box[6] = m[i + 6]
   }
-  if (!Number.isFinite(box[0])) return null
   if (cn?.length >= 10 && cn[9] >= 0 && Number.isFinite(cn[9]) && k >= 2) {
     const g = 1 << k, mx = g - 1, pad = cn[9]
     const lx = pat === 0 ? sc : pat === 1 ? mx - sc : pat === 2 ? mx - sr : sr
     const ly = pat === 0 ? sr : pat === 1 ? mx - sr : pat === 2 ? sc : mx - sc
     const count = lx + ly === mx ? 3 : 4
     for (let a = 0; a < 3; ++a) {
-      let lo = Infinity, hi = -Infinity; const p0 = cn[a], ex = (cn[3 + a] - p0) / g, ey = (cn[6 + a] - p0) / g
-      for (let j = 0; j < count; ++j) {
-        const value = p0 + ex * (lx + (j & 1)) + ey * (ly + (j >> 1))
-        if (value < lo) lo = value
-        if (value > hi) hi = value
-      }
-      box[a] = Math.max(box[a], lo - pad); box[3 + a] = Math.min(box[3 + a], hi + pad)
+      const p0 = cn[a], ex = (cn[3 + a] - p0) / g, ey = (cn[6 + a] - p0) / g
+      const left = p0 + ex * lx, right = p0 + ex * (lx + 1), top = ey * ly, bottom = ey * (ly + 1)
+      const a0 = left + top, a1 = right + top, a2 = left + bottom, a3 = count === 4 ? right + bottom : a2
+      box[a] = Math.max(box[a], Math.min(a0, a1, a2, a3) - pad)
+      box[3 + a] = Math.min(box[3 + a], Math.max(a0, a1, a2, a3) + pad)
     }
   }
   return box

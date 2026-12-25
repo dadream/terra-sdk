@@ -3,19 +3,27 @@
 const ranges = new WeakMap()
 const oddSubtileRanges = indices => ranges.get(indices)
 
-function* oddSubtileLayoutSteps(uv, st) {
+function* oddSubtileLayoutSteps(uv, st, native = false) {
   // Clip a polygon against one UV boundary. Interpolate the three
   // barycentric coordinates along with UV so each surface can reuse the
   // layout to sample positions and normals from its own source triangle.
+  // Ping-pong the two polygons. An intersection may survive multiple
+  // clipping planes, so only reuse points on the next triangle/cell.
+  const rings = [[], []], points = []
+  let point = 0
   const clp = (inp, ax, v, gt) => {
-    const o = []
+    const o = inp === rings[0] ? rings[1] : rings[0]
+    o.length = 0
     for (let i = 0; i < inp.length; ++i) {
       const a = inp[i], b = inp[(i + 1) % inp.length],
         ia = gt ? a[ax] >= v : a[ax] <= v,
         ib = gt ? b[ax] >= v : b[ax] <= v
       if (ia) o.push(a)
       if (ia !== ib) {
-        const f = (v - a[ax]) / (b[ax] - a[ax]), p = a.map((x, j) => x + (b[j] - x) * f)
+        const f = (v - a[ax]) / (b[ax] - a[ax])
+        if (point === points.length) points.push([0,0,0,0,0])
+        const p = points[point++]
+        for (let j = 0; j < 5; ++j) p[j] = a[j] + (b[j] - a[j]) * f
         p[ax] = v
         o.push(p)
       }
@@ -26,14 +34,25 @@ function* oddSubtileLayoutSteps(uv, st) {
   // quadtree of contiguous index ranges. Adjacent subtiles in the same
   // quadrant share both original vertices and boundary intersections.
   const depth=4,n=1<<depth,bks=Array.from({length:n*n},()=>[])
-  const org=new Map(),srcs=[],wts=[],uvs=[],cls=[];let tris=0,sTris=0
+  // Each native 64-cell diagonal pattern has 2,145 original points,
+  // 256 crossings and 65 quadrant duplicates. The native strip is fixed.
+  const vertices = 2145 + 256 + 65
+  const sources = native ? new Uint16Array(3 * vertices) : []
+  const weights = native ? new Float64Array(3 * vertices) : []
+  const coords = native ? new Float32Array(2 * vertices) : []
+  const cells = native ? new Uint8Array(2 * vertices) : []
+  const org=new Map();let tris=0,sTris=0
   const addV=(ids,p,q)=>{
     // The native 64-cell grid uses 1/128 UV increments on diagonal
     // edges. Two 8-bit fractional fields and two quadrant bits suffice.
     const key=(p[1]*256+p[0])*1024+q,prev=org.get(key)
     if(prev!==undefined)return prev
-    const i=uvs.length/2;org.set(key,i)
-    srcs.push(ids[0],ids[1],ids[2]);wts.push(p[2],p[3],p[4]);uvs.push(p[0],p[1]);cls.push(q&1,q>>1)
+    const i=org.size;org.set(key,i)
+    for (let j = 0; j < 3; ++j) {
+      sources[3*i+j] = ids[j]
+      weights[3*i+j] = p[j+2]
+    }
+    coords[2*i]=p[0];coords[2*i+1]=p[1];cells[2*i]=q&1;cells[2*i+1]=q>>1
     return i
   }
   const ids=[0,0,0],poly=[[0,0,1,0,0],[0,0,0,1,0],[0,0,0,0,1]]
@@ -60,6 +79,7 @@ function* oddSubtileLayoutSteps(uv, st) {
     const r0=Math.max(0,Math.min(n-1,Math.floor(y0*n))),r1=Math.max(r0,Math.min(n-1,Math.floor(y1*n-1e-9)))
     let pcs=0
     for(let cy=r0;cy<=r1;++cy)for(let cx=c0;cx<=c1;++cx){
+      point = 0
       let ps=poly
       if(c0!==c1){
         if(cx>c0)ps=clp(ps,0,cx/n,true)
@@ -81,6 +101,7 @@ function* oddSubtileLayoutSteps(uv, st) {
     if(pcs>1)++sTris
   }
   yield
+  if (native && org.size !== vertices) throw Error('Diagonal layout changed')
   let tot=0;for(const bk of bks)tot+=bk.length
   const indices=new Uint16Array(tot);let off=0
   const range=(k,x,y)=>{
@@ -97,9 +118,9 @@ function* oddSubtileLayoutSteps(uv, st) {
   yield
   ranges.set(indices,{quad,whole:{k:1,subCol:-1,subRow:-1,offset:0,byteOffset:0,count:off,wholePatch:true}})
   return {
-    buffers: {
-      sources: new Uint16Array(srcs), weights: new Float64Array(wts),
-      uv: new Float32Array(uvs), cells: new Uint8Array(cls), indices
+    buffers: native ? {sources, weights, uv:coords, cells, indices} : {
+      sources: new Uint16Array(sources), weights: new Float64Array(weights),
+      uv: new Float32Array(coords), cells: new Uint8Array(cells), indices
     },
     metadata: {triangles: tris, splitTriangles: sTris}
   }

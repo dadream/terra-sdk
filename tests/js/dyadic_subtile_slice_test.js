@@ -7,12 +7,29 @@ const {
   createSubtileIndexTable, subtileCell, subtileUvTransform, scanSubtileDemand, emitSubtileSlices
 } = require('../../sdk/js/terrain/subtile_index_table')
 const {quadrantLayoutSteps, nativeEvenLayout, nativeEvenLayoutSteps, remapPositions} = require('../../sdk/js/terrain/quadrant_mesh')
-const {geometryMetric, prepareImageryProjection, extractPatchCorners, subtileErrorEstimate} = require('../../sdk/js/terrain/imagery_error')
+const {geometryMetric, prepareImageryProjection, extractPatchCorners, subtileErrorEstimate, subtileBox} = require('../../sdk/js/terrain/imagery_error')
 const {createSurfaceProgram} = require('../../adapters/webgl/lightweight_surface')
 const {WebGLRenderHAL} = require('../../adapters/webgl/render_hal')
 const visibleDemand = require('../../adapters/webgl/visible_imagery_demand')
+
+// A deep patch and the quadrant path must place every ancestor in
+// identical texture coordinates, including the last column at the seam.
+{
+  const {cellRectangle, parentCell} = require('../../sdk/js/imagery/terra_imagery_adapter')
+  for (const level of [1,14,24,31,40]) {
+    const size = 2 ** level
+    const patch = {level,row:size-1,column:size*2-1}
+    for (let z=0; z<=level; ++z) {
+      const tile = parentCell(patch,z), u = 2 ** (z-level)
+      const expected = [u,u,1-u,1-u]
+      assert.deepStrictEqual(cellRectangle(patch,tile),expected)
+      assert.deepStrictEqual(subtileUvTransform([level-1,patch.row,patch.column],1,tile),new Float32Array(expected))
+    }
+  }
+}
 const {ImageryResidencyPool} = require('../../sdk/js/imagery/imagery_residency_pool')
 const {TileBindingResolver} = require('../../sdk/js/imagery/tile_binding_resolver')
+const {oddSubtileLayoutSteps, oddSubtileRanges} = require('../../sdk/js/terrain/odd_subtile_layout')
 
 function finish(iter) { let r; do { r = iter.next() } while (!r.done); return r.value }
 
@@ -312,6 +329,14 @@ function testHierarchicalMixedKCullingAndCoalescing() {
     nearPlane: 0.1
   }
   const projection = prepareImageryProjection(snapshot, {width: 640, height: 640, verticalFov: Math.PI / 2})
+  // A diagonal quadrant need not start with an occupied bin. Reuse one
+  // numeric destination across empty, coarse, and single-bin cells.
+  const bins = new Float64Array(16 * 7).fill(Infinity), scratch = new Float64Array(7)
+  bins.set([1, 2, 3, 8, 8, 8, 7], 7)
+  bins.set([2, 1, 4, 5, 9, 10, 13], 21)
+  assert.deepStrictEqual(Array.from(subtileBox(bins, 0, 1, 0, 0, null, scratch)), [1, 1, 3, 8, 9, 10, 13])
+  assert.equal(subtileBox(bins, 0, 2, 0, 0, null, scratch), null)
+  assert.deepStrictEqual(Array.from(subtileBox(bins, 0, 2, 1, 0, null, scratch)), [1, 2, 3, 8, 8, 8, 7])
   // Offscreen cell (u in [0.5, 1] -> x in [50, 100]) must be culled!
   assert.strictEqual(subtileErrorEstimate(metric, 0, 1, 1, 0, [0, 0, 0], projection, 256, corners).visible, false)
   assert.strictEqual(subtileErrorEstimate(metric, 0, 1, 0, 0, [0, 0, 0], projection, 256, corners).visible, true)
@@ -343,6 +368,58 @@ function testHierarchicalMixedKCullingAndCoalescing() {
   assert.deepStrictEqual(finish(scanSubtileDemand(cut, patch)), [], 'The depth pass can prune the remaining quadrant')
   assert.strictEqual(cut.stack.length, 0)
   testStableSubtileBindings(metric, projection)
+  testDiagonalBindings()
+}
+
+function testDiagonalBindings() {
+  const pool = new ImageryResidencyPool({sourceToken:{}, imageryVersion:1, epoch:1, maximumTextureBytes:8*256*256*4})
+  const resolver = new TileBindingResolver({pool, fadeDurationMs:150})
+  const indices = finish(oddSubtileLayoutSteps([0, 0, 1, 0, .5, 1], [0, 1, 2])).buffers.indices
+  const draw = {anchor:[0,0,0], indices:'diagonal', oddSub:oddSubtileRanges(indices),
+    quadrantCells:Array.from({length:4}, (_, q) => ({level:1, row:q >> 1, column:q & 1}))}
+  const cut = {draws:[draw]}
+  const resolve = options => {
+    resolver.resolveCut(cut, {force:true, enableFade:false, ...options})
+    return draw.subtiles
+  }
+  const add = (level, column) => pool.admitTile({level, row:0, column, handle:{}}).slot.handle
+  try {
+    const root = add(0, 0), whole = resolve()
+    const second = resolver.resolveCut(cut, {enableFade:true})
+    assert.strictEqual(second.skipped, true, 'Enabling fade alone must not traverse every subtile again')
+    assert.strictEqual(second.reboundQuadrants, 0)
+    assert.strictEqual(draw.subtiles, whole)
+    assert.strictEqual(resolve(), whole)
+    const west = add(1, 0), first = resolve(), next = resolve()
+    assert.deepStrictEqual(first.map(s => s.texture), [west, root, root, root])
+    first.forEach((slice, i) => assert.strictEqual(next[i], slice))
+    draw.indices = 'new-layout'
+    const changed = resolve()
+    changed.forEach((slice, i) => {
+      assert.notStrictEqual(slice, first[i])
+      assert.strictEqual(slice.indices, draw.indices)
+    })
+    const east = add(1, 1)
+    const start = resolve({enableFade:true, nowMs:10})[1]
+    const middle = resolve({enableFade:true, nowMs:85})[1]
+    assert.notStrictEqual(start, middle)
+    assert.strictEqual(start.mix, 0)
+    assert.strictEqual(middle.previousTexture, root)
+    assert.strictEqual(middle.texture, east)
+    assert.strictEqual(middle.mix, .5)
+    const end = resolve({enableFade:true, nowMs:160})[1]
+    assert.strictEqual(end.previousTexture, undefined)
+    assert.strictEqual(pool.fadePinnedCount, 0)
+    assert.strictEqual(resolve()[1], end)
+    const merged = resolve({maxLevel:0,allowDowngrade:true})
+    assert.strictEqual(merged.length, 1)
+    assert.strictEqual(merged[0].texture, root)
+    assert.strictEqual(resolve({maxLevel:0,allowDowngrade:true})[0], merged[0])
+    assert.strictEqual(resolve()[1].texture, east)
+  } finally {
+    resolver.destroy()
+    pool.destroy()
+  }
 }
 
 function testStableSubtileBindings(metric, projection) {
@@ -367,6 +444,12 @@ function testStableSubtileBindings(metric, projection) {
     assert.strictEqual(clipped.length, 1)
     assert.strictEqual(clipped[0], initial[0])
     assert.strictEqual(resolve().length, 3, 'Reprojection must expose the discarded cells again')
+    const rootOnly = {maxLevel:0, allowDowngrade:true}
+    const merged = resolve(rootOnly)
+    assert.strictEqual(merged.length, 1)
+    assert.strictEqual(merged[0].wholePatch, true)
+    assert.strictEqual(resolve(rootOnly)[0], merged[0])
+    assert.strictEqual(resolve()[0].texture, west)
     const east = add(1, 1)
     const start = resolve({enableFade: true, nowMs: 10})[1]
     const middle = resolve({enableFade: true, nowMs: 85})[1]
@@ -669,11 +752,21 @@ async function testWebGL1AndWebGL2SubtileHAL() {
     if (webgl2) { while (hal.stats().completions) hal.poll() } else hal.finishPending('pressure')
     await Promise.all([geom.completion, texA.completion, texB.completion])
 
-    // Explicit Mini (72 KiB) then Desktop (120 KiB) preallocation byte accounting.
-    assert.strictEqual(hal.ensureSubtileIndexBuffers(MINI_MAX_SUBTILE_DEPTH), 73728)
+    // Exercise the lazy allocation used by drawBatch. Repeated levels
+    // must return the existing buffer and charge its bytes exactly once.
+    const loadLevels = (renderer, depth) => {
+      let bytes = 0
+      for (let k = 1; k <= depth; ++k) {
+        const buffer = renderer.ensureSubtileIndexBuffer(k)
+        assert.strictEqual(renderer.ensureSubtileIndexBuffer(k), buffer)
+        bytes += buffer.bytes
+      }
+      return bytes
+    }
+    assert.strictEqual(loadLevels(hal, MINI_MAX_SUBTILE_DEPTH), 73728)
     assert.strictEqual(hal.stats().subtileIndexBytes, 73728)
     assert.strictEqual(hal.stats().subtileIndexBuffers, 3)
-    assert.strictEqual(hal.ensureSubtileIndexBuffers(DESKTOP_MAX_SUBTILE_DEPTH), 122880)
+    assert.strictEqual(loadLevels(hal, DESKTOP_MAX_SUBTILE_DEPTH), 122880)
     assert.strictEqual(hal.stats().subtileIndexBytes, 122880)
     assert.strictEqual(hal.stats().subtileIndexBuffers, 5)
 
@@ -775,7 +868,7 @@ async function testWebGL1AndWebGL2SubtileHAL() {
 
     // Context loss must zero subtileIndexBytes without calling gl.deleteBuffer().
     const halLost = new WebGLRenderHAL(gl, {nowMs: () => 0})
-    assert.strictEqual(halLost.ensureSubtileIndexBuffers(MINI_MAX_SUBTILE_DEPTH), 73728)
+    assert.strictEqual(loadLevels(halLost, MINI_MAX_SUBTILE_DEPTH), 73728)
     const deletedBeforeLoss = deletedBuffers.length
     gl.lost = true
     halLost.contextLost()

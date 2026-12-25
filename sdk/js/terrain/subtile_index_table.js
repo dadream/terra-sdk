@@ -123,7 +123,7 @@ function createSubtileIndexTable({dimension: d = DEFAULT_DIMENSION, maxDepth = D
     if (lx + ly >= lv.grid) return null
     const i = ly * lv.grid + lx; return mk(k, c, r, lx, ly, lv.offsets[i], lv.counts[i], out)
   }
-  const wholePatchSlice = (k = 1) => ({k, subCol: -1, subRow: -1, offset: 0, byteOffset: 0, count: indexCount, wholePatch: true})
+  const whole = Object.freeze({k: 1, subCol: -1, subRow: -1, offset: 0, byteOffset: 0, count: indexCount, wholePatch: true})
   const listSlices = (p, k) => {
     const lv = isEvenPattern(p) && levels[k], out = []; if (!lv) return out
     for (let ly = 0; ly < lv.grid; ++ly) for (let lx = 0; lx < lv.grid - ly; ++lx) {
@@ -134,7 +134,7 @@ function createSubtileIndexTable({dimension: d = DEFAULT_DIMENSION, maxDepth = D
   }
   const descriptors = () => levels.slice(1).map(l => ({k: l.k, key: `subtile/index/${d}/${l.k}`, kind: 'buffer', target: 'index', bytes: l.bytes, data: l.indices}))
   return Object.freeze({dimension: d, maxDepth, vertexCount, triangleCount, indexCount, bytesPerLevel, totalBytes,
-    levels: Object.freeze(levels), getSlice, wholePatchSlice, listSlices, descriptors})
+    levels: Object.freeze(levels), getSlice, whole, listSlices, descriptors})
 }
 function getSubtileIndexTable(maxDepth = DESKTOP_MAX_SUBTILE_DEPTH, dimension = DEFAULT_DIMENSION) {
   const key = dimension + ':' + maxDepth
@@ -145,9 +145,9 @@ function subtileCell(a, lo, k, c, r, o = {}) {
   const g = 1 << k; o.level = a[0] + lo + k; o.row = a[1] * g + r; o.column = a[2] * g + c; return o
 }
 function subtileUvTransform(a, lo, t, o = new Float32Array(4)) {
-  const d = t.level - (a[0] + lo)
-  if (d >= 0) { const s = 2 ** d; o[0] = o[1] = s; o[2] = a[2] * s - t.column; o[3] = a[1] * s - t.row }
-  else { const inv = 2 ** (-d), s = 1 / inv; o[0] = o[1] = s; o[2] = (a[2] - t.column * inv) * s; o[3] = (a[1] - t.row * inv) * s }
+  // Dyadic scales are exact for both parent and child transforms.
+  const scale = 2 ** (t.level - a[0] - lo)
+  o[0] = o[1] = scale; o[2] = a[2] * scale - t.column; o[3] = a[1] * scale - t.row
   return o
 }
 const clampCell = (c, m) => { if (c.level <= m) return c; const s = 2 ** (c.level - m); return {level: m, row: Math.floor(c.row / s), column: Math.floor(c.column / s)} }
@@ -155,7 +155,14 @@ const sameBind = (a, b) => b && (a.textureKey ?? a.handle ?? a.texture) === (b.t
   (a.mix ?? 1) === (b.mix ?? 1) && ((a.mix ?? 1) >= 1 ||
   (a.previousTextureKey ?? a.previousHandle ?? a.previousTexture) === (b.previousTextureKey ?? b.previousHandle ?? b.previousTexture))
 
-function bindSubtile(b, cell, tile, anchor, lo, indices) {
+function bindSubtile(b, cell, tile, anchor, lo, indices, old) {
+  // Callers supply prior slices only for the same geographic anchor. A
+  // diagonal split can still change its index buffer or range. Only reuse
+  // immutable, fully resolved tiles, never a per-frame fade.
+  if (old && tile?.mix === 1 && old.tile === tile && old.indices === indices &&
+      old.k === b.k && old.subCol === b.subCol && old.subRow === b.subRow &&
+      old.offset === b.offset && old.byteOffset === b.byteOffset && old.count === b.count &&
+      old.cell.level === cell.level && old.cell.row === cell.row && old.cell.column === cell.column) return old
   const s = {k: b.k, subCol: b.subCol, subRow: b.subRow, offset: b.offset, byteOffset: b.byteOffset, count: b.count,
     cell, mix: tile?.mix ?? 1, rect: subtileUvTransform(anchor, lo, tile || cell)}
   if (b.wholePatch) s.wholePatch = true
@@ -266,15 +273,12 @@ function emitSubtileSlices({
   const slices = [], descriptor = {}
   if (coalesceWholePatch && rr && !culledCells && canMerge(0, aL)) {
     ++coalescedNodes
-    slices.push(bindSubtile(table.wholePatchSlice(1), clampCell({level: aL, row: a[1], column: a[2]}, mx), leaves[4], a, lo))
+    slices.push(bindSubtile(table.whole, clampCell({level: aL, row: a[1], column: a[2]}, mx), leaves[4], a, lo,
+      undefined, previous?.[0]))
   } else for (let i = 0; i < leaves.length; i += stride) {
     const cell = leaves[i + 3], tile = leaves[i + 4], old = previous?.[slices.length]
     const b = table.getSlice(p, leaves[i], leaves[i + 1], leaves[i + 2], descriptor)
-    // Stable tile identity includes the resident handle. Fades have their
-    // own mutable uniforms and must never be carried over by texture key.
-    if (old?.cell === cell && tile?.mix === 1 && old.tile === tile && !old.indices &&
-        old.offset === b.offset && old.byteOffset === b.byteOffset && old.count === b.count) slices.push(old)
-    else slices.push(bindSubtile(b, desiredCells ? {...cell} : cell, tile, a, lo))
+    slices.push(bindSubtile(b, desiredCells ? {...cell} : cell, tile, a, lo, undefined, old))
   }
   return {slices, desiredCells, culledCells, coalescedNodes, maxDepthReached}
 }

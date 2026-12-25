@@ -7,10 +7,10 @@ const{imageLimits}=require('../imagery/image_decode_budget')
 const{rgbaBytes}=require('../imagery/texture_bytes')
 
 const RB=8,FADE_MS=150,BUFS=['positions','uv','cell','indices']
-const sRows=new WeakMap()
+const sRows=new WeakMap(),resolveQuadrant=Symbol('resolveQuadrant')
 const df=typeof TERRA_DESKTOP_WEB==='undefined'||TERRA_DESKTOP_WEB
 
-const covers=(s,f,rt,st)=>!s.viewRestricted||s.viewVersion===f.viewVersion||(f.reusesProjection&&f.reusesProjection(s,st))
+const covers=(s,f,st)=>!s.viewRestricted||s.viewVersion===f.viewVersion||(f.reusesProjection&&f.reusesProjection(s,st))
 const surfaceBuffer=v=>{const p=_fr(v);sRows.set(p,null);return p}
 const surfaceImage=v=>{const r=v.imageRequest;_fr(r.limits);_fr(r);sRows.set(v,null);return _fr(v)}
 const snapV=v=>_ia(v)&&Object.isFrozen(v)?v:_fr(Array.from(v))
@@ -62,7 +62,7 @@ const surfaceMethods={
       surfaceLost:false,_sd:!h,_sl:new Set(),
       surfaceMetrics:{geometryCacheHits:0,geometryCacheEvictions:0,textureCacheHits:0,textureCacheEvictions:0,
         peakGpuBytes:0,peakGpuGeometryBytes:0,peakSurfaceWorkBytes:0,cutsPublished:0,rootBridges:0,surfaceFailures:0,
-        projectedPanFrames:0,projectedPanPublications:0,projectionFallbacks:0,obsoleteProjectionStages:0,surfaceSlotWaits:0,peakUploadBatchWeight:0}})
+        projectedPanFrames:0,projectedPanPublications:0,projectionFallbacks:0,obsoleteProjectionStages:0,obsoleteProjectionPlans:0,surfaceSlotWaits:0,peakUploadBatchWeight:0}})
     if(df)this.maximumSurfacePreparations=mpr
     if(h)this._us=h.onContextChange(ev=>this._scc(ev))
   },
@@ -83,7 +83,6 @@ const surfaceMethods={
     return{usedBytes:t.poolTextureBytes,gpuTextureBytes:t.gpuTextureBytes,maximumTextureBytes:t.maximumTextureBytes,
       availableBytes:_mn(sAv,tAv),availableEntries:_mx(0,t.maximumSurfaceEntries-t.gpuEntries.size)}
   },
-  poolTextureEntry(h){return this.poolTextureByHandle.get(h)||null},
   admitPoolTexture(d,prio=0){
     const t=this
     if(t.destroyed||!t.renderHAL)throw Error('Surface unavailable')
@@ -195,7 +194,10 @@ const surfaceMethods={
           const{ir,isig,iwb,inp}=mkImg(p,v,ws),isrc=ir?ir.source:v.imageSource
           if(isrc&&(v.kind!=='texture'||!p.sources.has(isrc)))throw Error('Unknown texture source')
           const desc=_fr({...v,imageRequest:ir,imageSource:isrc,imageWorkBytes:iwb,nestedImageBytes:nb,workspaceBytes:ws,identity:skey(spec.source,v.key)})
-          const sig=JSON.stringify([v.kind,v.target,v.bytes,v.width,v.height,!!v.mipmaps,ws,nb,isig,isrc&&isrc.id])
+          // The validated vertex/index target and integer byte counts fully
+          // describe plain buffers. Keep the complete signature otherwise.
+          const sig=v.kind==='buffer'&&isrc===undefined&&v.width===undefined&&v.height===undefined&&!v.mipmaps
+            ?v.target+v.bytes+'/'+ws:JSON.stringify([v.kind,v.target,v.bytes,v.width,v.height,!!v.mipmaps,ws,nb,isig,isrc&&isrc.id])
           row={descriptor:desc,signature:sig}
           if(df&&ch!==undefined){row.source=spec.source;row.input=inp;sRows.set(v,row)}
         }
@@ -216,7 +218,9 @@ const surfaceMethods={
         for(const n of BUFS)if(!d||!seen.has(d[n]))throw Error('Undeclared buffer')
         const{bindings:vals,previous:prev}=d
         if(!_ia(vals)||vals.length!==4||(prev&&(!_ia(prev)||prev.length!==4)))throw Error('Four bindings required')
-        plan.draws.push(_fr({...d,origin:snapV(d.origin||[]),bindings:snapBs(vals),previous:prev&&snapBs(prev)}))
+        // A previous projection's slices cannot outlive their residency.
+        // Keep only quadrant fallbacks until the first projected draw.
+        plan.draws.push({...d,subtiles:spec.dynamicBindings?null:d.subtiles,origin:snapV(d.origin||[]),bindings:spec.dynamicBindings&&spec[resolveQuadrant]?vals:snapBs(vals),previous:prev&&snapBs(prev)})
         yield
       }
       plan.resourceNames=seen;plan.state='waiting';p._asp(plan)
@@ -306,7 +310,7 @@ const surfaceMethods={
     if(t.surfaceRetirements.length&&t.renderHAL.canRetire())return{kind:'surface-retire-batch'}
     if(t.surfaceUploads.length&&t.renderHAL.canUpload())return{kind:'surface-upload'}
     const q0=t.surfaceWork.peek(),q1=t._pw.peek()
-    if(df&&t.renderHAL.collectingUploads&&!q0&&!t.surfaceUploads.length&&((!q1&&!t.surfacePreparing)||(t.surfaceStage?.state==='preparing'&&!t.surfaceStage._ap)))return{kind:'surface-validate-uploads'}
+    if(df&&!q0&&!t.surfaceUploads.length&&t.renderHAL.canFlushUploads?.(t.physicalInFlight&&!t.interactionActive&&!t.surfaceStage)&&((!q1&&!t.surfacePreparing)||(t.surfaceStage?.state==='preparing'&&!t.surfaceStage._ap)))return{kind:'surface-validate-uploads'}
     for(let i=0;i<2;++i){
       const q=i?q1:q0;if(!q)continue
       const c=t._spc(q);if(c===null)continue
@@ -573,14 +577,15 @@ const surfaceMethods={
     p._planWork(plan,'resolveTask',(function*(){
       const res=n=>{const e=plan.pinnedByName.get(n);if(!e||!e.available||!e.pins.has(plan))throw Error('Cut lost GPU resource');return e}
       const uPos=df?(n,h)=>plan.pinnedByName.get(n)?.handle===h:null
-      const dyn=!!plan.spec.dynamicBindings
+      const dyn=!!plan.spec.dynamicBindings,late=dyn&&plan.spec[resolveQuadrant]
       const liveP=h=>{const e=h&&p.poolTextureByHandle.get(h);return!!(e&&e.available&&e.epoch===p.surfaceEpoch)}
       const resB=(b,d,q)=>{
+        if(late){const v=late(d,q);if(!liveP(v.texture))throw Error('Cut lost GPU resource');return v}
         if(dyn){
           const ph=b.handle||(p.poolTextureByHandle.has(b.texture)?b.texture:null)
           if(liveP(ph))return b.texture===ph?b:_fr({...b,texture:ph})
           if(typeof plan.spec.fallbackBinding==='function'){
-            const fb=plan.spec.fallbackBinding(d,q)
+            const fb=plan.spec.fallbackBinding(_fr({...d}),q)
             if(fb&&liveP(fb.handle))return _fr({...fb,texture:fb.handle})
           }
           if(ph)throw Error('Cut lost GPU resource')
@@ -590,17 +595,13 @@ const surfaceMethods={
       const mkBs=(v,d)=>{const bs=[resB(v[0],d,0),resB(v[1],d,1),resB(v[2],d,2),resB(v[3],d,3)];return dyn?bs:_fr(bs)}
       for(const d of plan.draws){
         const pos=res(d.positions),bounds=plan.spec.fragmentBounds&&plan.spec.fragmentBounds(pos.metric,d.origin)
-        const out={...d,bounds,positionsKey:d.positions,positions:pos.handle,uv:res(d.uv).handle,cell:res(d.cell).handle,
-          indices:res(d.indices).handle,anchorOrigin:d.origin,origin:new Float64Array(d.origin),
-          bindings:mkBs(d.bindings,d),previous:dyn?null:(d.previous&&mkBs(d.previous,d))}
-        if(dyn&&_ia(d.subtiles))out.subtiles=d.subtiles.map(s=>{
-          const b=liveP(s.texture)?{...s}:typeof plan.spec.fallbackSubtile==='function'?plan.spec.fallbackSubtile(d,s):null
-          if(!b||!liveP(b.texture))throw Error('Cut lost GPU resource')
-          if(d.oddSub)b.indices=out.indices
-          return b
-        })
-        if(p.renderHAL.prepareDraw&&p.renderHAL.prepareDraw(out,d.positions,uPos))plan.ownsDrawState=true
-        plan.resolved.push(out);yield
+        const bindings=mkBs(d.bindings,d),previous=dyn?null:(d.previous&&mkBs(d.previous,d))
+        d.anchorOrigin=d.origin;d.origin=d.anchorOrigin.slice();d.bounds=bounds
+        d.positionsKey=d.positions;d.positions=pos.handle
+        d.uv=res(d.uv).handle;d.cell=res(d.cell).handle;d.indices=res(d.indices).handle
+        d.bindings=bindings;d.previous=previous
+        if(p.renderHAL.prepareDraw&&p.renderHAL.prepareDraw(d,d.positionsKey,uPos))plan.ownsDrawState=true
+        plan.resolved.push(d);yield
       }
     })(),'surface-resolve',()=>{
       plan.draws=null
@@ -616,10 +617,10 @@ const surfaceMethods={
       t._rr=st;t.surfaceStage=null;++t._sv;st.resolve(st.spec.id);st=null;t.wake()
     }
     let nx=st&&st.state==='ready'?st:t.displayedCut
-    if(nx&&!covers(nx.spec,f,t.rootForImages(nx.spec.images),nx===t.surfaceStage)){
+    if(nx&&!covers(nx.spec,f,nx===t.surfaceStage)){
       if(nx===t.surfaceStage){
         ++t.surfaceMetrics.obsoleteProjectionStages;t.cancelSurfacePlan(nx);nx=t.displayedCut
-        if(nx&&!covers(nx.spec,f,t.rootCut,false))nx=t.rootCut
+        if(nx&&!covers(nx.spec,f,false))nx=t.rootCut
       }else nx=t.rootCut
     }
     if(!nx)return false
@@ -686,10 +687,9 @@ const surfaceMethods={
     if(pl._ut){p.gpuTextureBytes-=pl._ut;pl._ut=0}
     const cl=(function*(){
       if(pl.ownsDrawState)for(const d of pl.resolved){p.renderHAL.releaseDraw(d);yield}
-      for(const[n,e]of pl.pinnedByName){
-        if(e.poolOwned){e.pins?.delete(pl);pl.pinnedByName.delete(n);continue}
-        e.pins.delete(pl);pl.pinnedByName.delete(n)
-        if(!e.pins.size){
+      for(const e of pl.pinnedByName.values()){
+        e.pins?.delete(pl);pl.pinnedByName.delete(e.descriptor.key)
+        if(!e.poolOwned&&!e.pins.size){
           const isrc=e.descriptor.imageSource,ret=e.descriptor.kind==='texture'?p.retainTextures:p.retainGeometry
           if(ret&&e.available&&(!isrc||p.sources.has(isrc))&&p.sources.has(pl.spec.source)&&!p.destroyed&&!p.surfaceLost&&
               (e.descriptor.kind!=='buffer'||p.gpuBytes-p.gpuTextureBytes-p.gpuFeedbackBytes<=_mn(p.maximumGeometryBytes,12*1048576))){
@@ -774,4 +774,4 @@ const surfaceMethods={
   }
 }
 
-module.exports={surfaceMethods,surfaceBuffer,surfaceImage}
+module.exports={surfaceMethods,surfaceBuffer,surfaceImage,covers,resolveQuadrant}
