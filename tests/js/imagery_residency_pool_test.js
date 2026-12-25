@@ -666,6 +666,54 @@ function testSubtileFadeResidency() {
   resolver.destroy(); pool.destroy()
 }
 
+// A pullback preview has selected L15 while the previous L17 view remains
+// cached. Retiring L15 must preserve the preview rule even before the next draw.
+function testPullbackParentRetirement() {
+  const pool = new ImageryResidencyPool({sourceToken: {}, maximumTextureBytes: 8 * TILE_BYTES})
+  const resolver = new TileBindingResolver({pool, fadeDurationMs: 150, nowMs: () => 0})
+  const add = (level, name) => pool.admitTile({level, row: 0, column: 0, handle: makeHandle(name)}).slot
+  const fallback = add(14, 'fallback'), parent = add(15, 'parent'), fine = add(17, 'fine')
+  pool.uniformViews = [{level: 17}]
+  const options = {maxLevel: 17, targetByCell: cell => parentCell(cell, 15), enableFade: true}
+  const cuts = [false, true].map(subtileCapable => ({draws: [{
+    anchor: [17, 0, 0], uvPattern: 0, subtileCapable,
+    quadrantCells: [0, 1, 2, 3].map(q => ({level: 18, row: q >> 1, column: q & 1}))
+  }]}))
+  const resolve = nowMs => cuts.forEach(cut => resolver.resolveCut(cut, {...options, nowMs}))
+  const check = (stage, current, previous, mix = 1) => {
+    const [quad, patch] = cuts.map(cut => cut.draws[0])
+    const sample = (texture, old, weight) => [texture.id, old?.id, weight]
+    const expected = sample(current.handle, previous?.handle, mix)
+    assert.deepEqual({
+      quadrants: quad.bindings.map((b, q) => sample(b.texture, quad.previous?.[q].texture, quad.quadMix?.[q] ?? quad.mix)),
+      subtiles: patch.subtiles.map(s => sample(s.texture, s.previousTexture, s.mix))
+    }, {quadrants: Array(4).fill(expected), subtiles: [expected]}, stage)
+    assert.equal(fine.fadePinCount, 0, stage)
+  }
+  try {
+    resolve(0)
+    check('pullback preview', parent)
+    pool.retireTile(parent, 'replaced')
+    check('synchronous retirement callback', fallback)
+    resolve(16)
+    check('next frame with fades enabled', fallback)
+    const replacement = add(15, 'replacement')
+    resolve(32)
+    check('parent restored', replacement, fallback, 0)
+    resolve(107)
+    check('mid-fade', replacement, fallback, 0.5)
+    // Under pressure, releasing the fade pins must not reselect L17.
+    for (const cut of cuts) resolver.finishFades(cut)
+    check('early fade release', replacement)
+    assert.equal(pool.fadePinnedCount, 0)
+    resolve(182)
+    check('fade finished', replacement)
+  } finally {
+    resolver.destroy()
+    pool.destroy()
+  }
+}
+
 function testHighLevelSubtileIdentity() {
   // Neighboring rightmost tiles must stay distinct across the exact-integer
   // limit of the resolver's compact index, including a full root handoff.
@@ -692,6 +740,7 @@ function testHighLevelSubtileIdentity() {
 }
 
 testSubtileFadeResidency()
+testPullbackParentRetirement()
 testHighLevelSubtileIdentity()
 testDecodeBudget8Bit()
 testAdapterDyadicHelpers()

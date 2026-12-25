@@ -249,7 +249,7 @@ class TerrainScene{
     let ev=pool.evictForBytes(bytes,opt)
     if(!ev.length&&pool===this.imageryPool&&desiredVersion===pool.desiredVersion&&pool.fadePinnedCount>0){
       for(const cw of this._tc)if(cw.plan.spec.images===pool.sourceToken&&cw.activeFadeCount>0){
-        this.tileResolver.resolveCut(cw,{nowMs:Infinity,enableFade:false,force:true});this._sync(cw.plan,cw)
+        this.tileResolver.finishFades(cw);this._sync(cw.plan,cw)
       }
       ev=pool.evictForBytes(bytes,opt)
     }
@@ -627,7 +627,7 @@ class TerrainScene{
           if(!demands.length){plan.spec.imageryCoherence={coherent:false,measured:Boolean(fb)};t.scheduleFrame();return}
           settled=_cst(demands,{maximumLevel:src.maximum_level,targetPixelError:t.targetPixelError,
             maximumTiles:t.maximumTiles,maximumTextureBytes:tBud,tileBytes:tB,rootTiles:rts,unavailable:unav,measured:Boolean(fb),
-            residency:(pullback||inwardZoom(plan.spec.camera,last))&&pool,adjacentOnly:!pullback})
+            residency:(pullback||inwardZoom(plan.spec.camera,last))&&pool,adjacentOnly:!pullback,preview:plan.spec.previewTarget})
           if(fb&&plan.spec.previewTarget){
             const level=settled.coherence.uniformLevel
             if((pullback||settled.regionalSavings)&&level===null)settled.index=indexSettledTarget(settled,pool,src.maximum_level)
@@ -639,6 +639,9 @@ class TerrainScene{
         // compete with terrain for a one-level upgrade from those roots.
         const overview=fb&&!t.flightActive&&a.global&&!last&&settled.coherence.uniformLevel!==null&&settled.coherence.maximumLevel<=3
         const wv=_ppw(settled,pool,{unavailable:unav,rootTiles:rts,gapThresholdLevels:!t.preferVisible?99:overview?4:3,
+          preparePullback:fb&&a.global&&!t.flightActive&&!t.interactionActive&&!attempts&&
+            settled.coherence.uniformLevel===src.maximum_level&&
+            (settled.targetTiles.length*2+rts.length)*tB<=tBud,
           hasFiner:pullback?tile=>t.tileResolver.hasFiner(tile):null})
         const first=settled.residentAtPlan===undefined
         if(first)settled.residentAtPlan=wv.residentTargetCount
@@ -660,6 +663,7 @@ class TerrainScene{
           const signal=()=>{if(wake){wake();wake=null}}
           const failed=(req,status)=>{
             if(w.cancelled||t.images!==im)return
+            if(req.optional){if(status===404||status===410)t._mt.add(req.key);unav.add(req.key);return}
             if(status===404||status===410){t._mt.add(req.key);unav.add(req.key);repl=true}
             else if(status>=500&&!ret.has(req.key)){ret.add(req.key);q.push(req)}
             else{unav.add(req.key);repl=true}
@@ -699,9 +703,9 @@ class TerrainScene{
               if(w.cancelled||t.closed||t.images!==im||(!busy&&t.interactionActive))return
               const req=q.shift();if(unav.has(req.key)||pool.hasResident(req.level,req.row,req.column,false))continue
               if(req.wave&&pv.size&&pl.poolTextureCapacity().availableBytes<tB)for(const s of pv)if(!settled.targetKeys.has(s.key)&&!settled.targetTiles.some(r=>r.level>s.level&&(r.row>>(r.level-s.level))===s.row&&(r.column>>(r.level-s.level))===s.column&&!pool.hasResident(r.level,r.row,r.column,false))){pool.retireTile(s,'replaced');pv.delete(s)}
-              const p=t._admit(pool,req,req.priority,pass,{excludeKeys:req.wave===0?wv.desiredKeys:settled.targetKeys,noEvict:provisional}).then(res=>{
+              const p=t._admit(pool,req,req.priority,pass,{excludeKeys:req.wave===0?wv.desiredKeys:settled.targetKeys,noEvict:provisional||req.optional}).then(res=>{
                 if(w.cancelled||t.closed||t.images!==im)return
-                if(!res.admitted){if(res.reason==='capacity')tight=true;return}
+                if(!res.admitted){if(res.reason==='capacity'&&!req.optional)tight=true;return}
                 if(!res.alreadyResident){
                   if(!req.wave||!fb)pv.add(res.slot)
                   pl.surfaceMetrics.progressiveImageryCuts=(pl.surfaceMetrics.progressiveImageryCuts||0)+1
@@ -766,7 +770,7 @@ class TerrainScene{
         const {doms,anc,lookup}=settled.index||indexSettledTarget(settled,pool,src.maximum_level)
         t.settledImagery={plan,images:im,version:ver,settled,lookup,doms,anc,locked:true}
         const wr=t._wrap(plan)
-        if(pv.size){if(pool.gpuTextureBytes>pool.maximumTextureBytes*.85)for(const s of pv)if(!settled.targetKeys.has(s.key))pool.retireTile(s,'replaced');pv.clear()}
+        if(pv.size){if(pool.gpuTextureBytes>pool.maximumTextureBytes*.85)for(const s of pv)if(!wv.desiredKeys.has(s.key))pool.retireTile(s,'replaced');pv.clear()}
         t.tileResolver.resolveCut(wr,{nowMs:t.tasks.nowMs(),frameSerial:++t._pf,maxLevel:src.maximum_level,targetByCell:lookup,settledTargets:doms,settledAncestors:anc,settledCoherent:true,allowDowngrade:true,enableFade:false,force:true,...t._subO(t.selectionProjection||t.imageryProjection,wr)})
         t._sync(plan,wr)
         if(terrainPending){

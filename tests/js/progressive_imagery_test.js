@@ -51,6 +51,22 @@ const source = {id: 'test-source'}
   assert.equal(outwardLevel(pan,mixed,true),14)
   assert.equal(outwardLevel(pan,mixed),undefined)
   assert.equal(outwardLevel(camera,mixed,true),undefined)
+  // During a same-pose terrain handoff a newly measured band may fit
+  // L13. Do not take a warm L14 through L12 while its L13 is still cold.
+  pool.uniformViews = [{camera,level:16}]
+  pool.admitTile({level:12,row:0,column:0,handle:{}})
+  pool.admitTile({...rows[4],handle:{}})
+  assert(computeSettledTarget(rows,opts).tiles.has('14/0/2'))
+  // One outward notch can keep the original foreground level while
+  // measurement discovers a coarser band along its far edge.
+  pool.uniformViews = [{camera,level:14}]
+  assert(computeSettledTarget(rows,opts).tiles.has('14/0/2'))
+  pool.admitTile({level:13,row:0,column:1,handle:{}})
+  assert(computeSettledTarget(rows,opts).tiles.has('13/0/1'))
+  // A previous mixed cut exposed a warm child over a warm parent.
+  // Keep that already displayed measured detail across the handoff.
+  pool.uniformViews = [{camera,level:15,lookup}]
+  assert(computeSettledTarget(rows,{...opts,preview:c=>c}).tiles.has('14/0/2'))
   for(const g of [...rows,{level:13,row:0,column:1}])pool.admitTile({...g,handle:{}})
   assert.equal(computeSettledTarget(rows,opts).coherence.uniformLevel,14)
   pool.destroy()
@@ -101,6 +117,59 @@ const source = {id: 'test-source'}
   assert.equal(computeSettledTarget(wide,opts).coherence.uniformLevel,15)
   for (const g of cells) pool.admitTile({...g,handle:{}})
   assert.equal(computeSettledTarget(cells,opts).coherence.uniformLevel,15)
+  pool.destroy()
+}
+
+// A measured close-up can have holes in both intermediate levels even
+// when every fine tile is ready. Reproduce the first outward wheel burst.
+{
+  const {previewLevel, planPreview} = require('../../sdk/js/imagery/imagery_planner')
+  const pool = new ImageryResidencyPool({sourceToken:source, maximumTextureBytes:32*tileBytes})
+  const add = (level,column) => pool.admitTile({level,row:0,column,handle:{level,column}})
+  const camera = {width:1920,height:1080,verticalFov:.5,range:1609.03,yaw:0,tilt:-Math.PI/4,longitude:117,latitude:36}
+  const view = i => ({...camera, range:camera.range*Math.exp(.12*i)})
+  const cells = [0,1,4,5].map(column=>({level:17,row:0,column,rootError:2**17*1.037,pixels:200}))
+  const settled = computeSettledTarget(cells,{measured:true,maximumLevel:17})
+  pool.uniformViews = [{camera,level:17,error:settled.peakError,target:1.25,tiles:settled.targetTiles}]
+  const resolver = new TileBindingResolver({pool})
+  const cut = {draws:[{visible:true,quadrantCells:cells}]}
+  const levels = (i,measured) => {
+    resolver.resolveCut(cut,{maxLevel:17,targetByCell:previewLevel(pool,view(i),measured),enableFade:false})
+    return cut.draws[0].bindings.map(b=>b.texture.level)
+  }
+  add(0,0); add(13,0); add(15,1)
+  for(const c of cells)add(17,c.column)
+  const plan = opts => planProgressiveWaves(settled,pool,{preparePullback:true,...opts})
+  assert.deepEqual(plan().wave0.map(t=>t.key),['15/0/0'])
+  assert.equal(plan({unavailable:new Set(['15/0/0'])}).wave0.length,0)
+  assert.equal(plan({preparePullback:false}).wave0.length,0)
+  add(15,0); add(16,0)
+  assert.equal(plan().requests.length,0)
+  assert.deepEqual(levels(4),[17,17,17,17])
+  for(const i of [5,8,12,15])assert.deepEqual(levels(i),[15,15,15,15])
+  // A cached L16 just outside the measured L17 footprint enters the
+  // viewport without an L15 or L14 parent during the next wheel burst.
+  add(16,4)
+  const edge = {draws:[{quadrantCells:[0,4,8,9].map(column=>({level:17,row:0,column}))}]}
+  for(const i of [4,5,8,12,15]){
+    resolver.resolveCut(edge,{maxLevel:17,targetByCell:previewLevel(pool,view(i)),enableFade:false})
+    assert.deepEqual(edge.draws[0].bindings.map(b=>b.texture.level),i===4?[17,17,16,16]:[15,15,13,13])
+  }
+  assert.deepEqual(levels(5,16),[16,16,15,15])
+  add(16,2)
+  assert.deepEqual(levels(5),[16,16,16,16])
+  // A complete first step still needs its own parent on a longer burst.
+  pool.retireTile(pool.getResident(15,0,0))
+  assert.deepEqual(plan().wave0.map(t=>t.key),['15/0/0'])
+  add(15,0)
+  assert.deepEqual(levels(12),[15,15,15,15])
+  assert.deepEqual(levels(0),[17,17,17,17])
+  // The four largest parents already in cache must not hide the fifth.
+  pool.uniformViews[0].tiles=[0,4,8,12,16].map(column=>({level:17,row:0,column,pixels:100-column}))
+  add(15,2); add(15,3)
+  const preview=planPreview(view(12),6378000,{maximum_level:17},1.25,null,pool,new Set())
+  assert.deepEqual(preview.tiles.map(t=>t.key),['15/0/4'])
+  resolver.destroy()
   pool.destroy()
 }
 

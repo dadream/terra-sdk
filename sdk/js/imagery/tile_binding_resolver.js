@@ -109,6 +109,7 @@ class TileBindingResolver{
           const c=parentCell(x,x.level-1)
           const lower=p.getResident(c.level,c.row,c.column)
           if(lower)return lower
+          if(tgt.ceiling!==undefined)return p.finestResident(qs.c,_mn(ml,tgt.ceiling))
         }
         for(let z=x.level+1;!ad&&z<=last&&z<=ml&&z<=qs.c.level;++z){
           const c=parentCell(qs.c,z)
@@ -283,6 +284,10 @@ class TileBindingResolver{
   _tc(st,fs){
     for(const s of st.ref.keys())this.pool.markUsed(s,fs)
   }
+  finishFades(cut){
+    const st=this.cuts.get(cut)
+    if(st)this._sf(st,Infinity)
+  }
   onPoolDelta(d){
     const t=this,p=t.pool;if(t.destroyed||d?.pool!==p)return
     const ev=d.evicted?.length?d.evicted:null,ad=d.added?.length?d.added:null
@@ -309,7 +314,9 @@ class TileBindingResolver{
               for(const cs of sb.cells.values()){if(cs.ps&&hit(cs.ps)){t._cf(st,cs,0);tc=true}if(cs.s&&hit(cs.s)){cs.s=null;tc=true}}
               if(tc){
                 if(d.contextLost){for(const s of sb.slots)t._ref(st,s,-1);sb.slots.clear();cut.draws[di].subtiles=[]}
-                else t._rSub(st,di,cut.draws[di],{enableFade:false},t.nowMs())
+                // Retirement is synchronous. Keep this cut's selection even
+                // before the next render, or an old child can seed a fade.
+                else t._rSub(st,di,cut.draws[di],{...st.subPolicy,enableFade:false},t.nowMs())
                 st.dir=st.full=true
               }
               continue
@@ -318,7 +325,10 @@ class TileBindingResolver{
             for(let q=0;q<4;++q){
               const qs=st.qs[di*4+q]
               if(qs.ps&&hit(qs.ps)){t._cf(st,qs,0);m=true}
-              if(qs.s&&hit(qs.s)){t._as(st,di,q,d.contextLost?null:p.finestResident(qs.c),t.nowMs(),false,false);m=true}
+              if(qs.s&&hit(qs.s)){
+                const next=d.contextLost?null:t._pk(qs,st.maxLevel,st.target,st.allowDowngrade)
+                t._as(st,di,q,next,t.nowMs(),false,st.settled);m=true
+              }
             }
             if(m)t._sd(st,di,cut.draws[di])
           }
@@ -391,6 +401,7 @@ class TileBindingResolver{
     }
     const fa=t._sf(st,now);st.dir=st.full=false;st.add.length=0;st.proj=proj
     st.maxLevel=ml;st.settled=sc;st.target=tgt;st.allowDowngrade=ad
+    if(st.hasSub)st.subPolicy={...o}
     st.targets=o.settledTargets;st.ancestors=o.settledAncestors;st.error=o.targetPixelError;st.depth=o.maxSubGridDepth;st.fade=ef
     Object.assign(cut,{boundSourceToken:p.sourceToken,boundImageryVersion:p.imageryVersion,boundEpoch:p.epoch,boundResidencyVersion:p.residencyVersion,activeFadeCount:st.af})
     if(fs!==undefined)t._tc(st,fs)

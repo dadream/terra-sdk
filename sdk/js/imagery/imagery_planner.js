@@ -78,7 +78,7 @@ function _uc(gs, z, cc, u, pr) {
   return {assignments: as, tiles: ts, estimatedBytes: b}
 }
 
-function _ac(gs, mz, tg, cc, u, pr) {
+function _ac(gs, mz, tg, cc, u, pr, retain) {
   const rt = new Map(), q = new FQ(), as = new Map(), ts = new Map()
   const add = (m, c, g) => {
     const k = tileKey(c); let n = m.get(k)
@@ -96,7 +96,7 @@ function _ac(gs, mz, tg, cc, u, pr) {
   for (const n of rt.values()) { b += pr.cost(n); q.add(n) }
   while (q.length) {
     const n = q.peek(); q.remove(n)
-    if (n.level === mz || n.error <= tg) { fin(n); continue }
+    if (n.level === mz || n.error <= tg && !retain.has(n.key)) { fin(n); continue }
     if (n.whole) {
       const a = {level: n.level, row: n.row, column: n.column, atlas: true, limit: 'anchor'}
       if (!cc) n.limit = 'anchor'
@@ -144,7 +144,20 @@ function computeSettledTarget(demands, o = {}) {
   const hi = _dl(worst,tp,mz), list = [...gs.values()], uniform = _uc(list, hi, cc, u, pr)
   let plan = uniform
   if (!uniform || (m && o.residency)) {
-    const regional = _ac(list, mz, tp, cc, u, pr)
+    // A later terrain cut can demote a band already visible at the
+    // measured foreground level. A cold parent would take it down two
+    // levels and then back up one. After a mixed stop also preserve
+    // visible children at the new foreground level across the handoff.
+    // The usual cost and savings checks still apply.
+    const retain = new Set(), pool = o.residency, last = pool?.uniformViews?.[0]
+    if (uniform && hi && !o.adjacentOnly && last?.level >= hi) {
+      for (const t of uniform.tiles.values()) if (!t.atlas && pool.hasResident(hi,t.row,t.column,false)) {
+        const p = parentCell(t,hi-1)
+        if (!pool.hasResident(p.level,p.row,p.column,false) || last.lookup && o.preview?.(t)?.level === hi)
+          retain.add(tileKey(p))
+      }
+    }
+    const regional = _ac(list, mz, tp, cc, u, pr, retain)
     // Avoid changing a warm uniform view for marginal savings. A mixed
     // cut must save more than a quarter of the outstanding transfers
     // and satisfy the original error bound in every visible domain.
@@ -218,7 +231,7 @@ function warmRequests(tiles, pool, unavailable, seen, limit = Infinity) {
 function planSourceCoverage(tiles, before, next) {
   if (!before.global || !next.global || before.levelOffset !== next.levelOffset ||
       before.source.tile_size !== next.source.tile_size) return []
-  return parentRequests(tiles,next.source.maximum_level)
+  return parentRequests(tiles,next.source.maximum_level).slice(0,4)
 }
 
 function parentRequests(tiles, level) {
@@ -231,7 +244,7 @@ function parentRequests(tiles, level) {
     if (!item) cells.set(k, item = {...c, key:k, weight:0, priority:-1})
     item.weight += t.pixels || 1
   }
-  return [...cells.values()].sort((a,b) => b.weight - a.weight).slice(0, 4)
+  return [...cells.values()].sort((a,b) => b.weight - a.weight)
 }
 
 // Project the last measured worst texel, including the unused fraction
@@ -247,6 +260,23 @@ function outwardLevel(view, last, keepMixed = false) {
   }
 }
 
+function coveredAt(tiles, level, pool) {
+  const scratch = {}
+  return tiles.every(t => {
+    const c = parentCell(t, level, scratch)
+    return pool.hasResident(level, c.row, c.column, false)
+  })
+}
+
+// Before depth feedback arrives, avoid showing a few cached intermediate
+// tiles over a complete parent cover. Measured selections always win.
+function pullbackLevel(view, last, pool) {
+  const z = outwardLevel(view, last)
+  if (z > 1 && z === last.level - 1 && !last.lookup && last.tiles?.length &&
+      !coveredAt(last.tiles, z, pool) && coveredAt(last.tiles, z - 1, pool)) return z - 1
+  return z
+}
+
 // Keep a measured, near-nadir wheel zoom eligible for the cheaper adjacent
 // levels. A pitch change, a new projection or an unmeasured cut still needs
 // the normal selection path. Pullbacks have their own replacement order.
@@ -260,7 +290,7 @@ function inwardZoom(view, last) {
 // Keep the measured scale across gesture and terrain handoffs. A missing
 // parent still leaves finer residents usable, independently for each cell.
 // Reuse each lookup so the resolver can skip unchanged patches on a pan.
-const levelLookups = []
+const levelLookups = new Map()
 function previewLevel(pool, view, level) {
   // All cuts for one projection share its camera snapshot. Keep GPU
   // feedback separate from settled history until the tiles are ready.
@@ -280,15 +310,27 @@ function previewLevel(pool, view, level) {
       // A large pitch change exposes a different foreground footprint.
       if (!compatible(c) || abs(c.tilt-view.tilt) > view.verticalFov / 2) return
       const steps = Math.log2(c.range / view.range)
-      level = outwardLevel(view,last) ?? last.level + (steps > 0 ? Math.round(steps) : Math.ceil(steps))
+      level = pullbackLevel(view,last,pool) ?? last.level + (steps > 0 ? Math.round(steps) : Math.ceil(steps))
       if (level === last.level && last.lookup) return last.lookup
     }
   }
   if (typeof level === 'function') return level
   if (level > 0) {
-    const scratch = {}
-    return levelLookups[level] || (levelLookups[level] = cell =>
-      cell.level >= level ? parentCell(cell, level, scratch) : null)
+    // Once the old interior is completely covered, newly exposed ground
+    // must not import finer islands from an unrelated cached view. If the
+    // cover is incomplete, retain the normal per-cell fallback instead.
+    const last = pool.uniformViews?.[0], bridge = last?.level - 2
+    const ceiling = level <= bridge && !last.lookup && last.tiles?.length &&
+      view.range > last.camera.range && coveredAt(last.tiles,bridge,pool) ? bridge : undefined
+    const key = ceiling === undefined ? level : level + '/' + ceiling
+    let lookup = levelLookups.get(key)
+    if (!lookup) {
+      const scratch = {}
+      lookup = cell => cell.level >= level ? parentCell(cell,level,scratch) : null
+      lookup.ceiling = ceiling
+      levelLookups.set(key,lookup)
+    }
+    return lookup
   }
 }
 
@@ -442,12 +484,12 @@ function withForegroundParents(tiles, pool, unavailable) {
 }
 
 function planPreview(view, radius, grid, target, ground, pool, unavailable, turning, previous, pending) {
-  const last = pool.uniformViews?.[0], out = outwardLevel(view,last)
+  const last = pool.uniformViews?.[0], out = pullbackLevel(view,last,pool)
   const missing = r => !unavailable.has(r.key) && !pool.hasResident(r.level, r.row, r.column, false)
   if (out && out < last.level && last.tiles) {
     // The old interior remains visible through a pullback. Start only
     // its largest shared parents, even before terrain feedback is ready.
-    const tiles = parentRequests(last.tiles,out).filter(missing)
+    const tiles = parentRequests(last.tiles,out).filter(missing).slice(0,4)
     if (tiles.length) return {level:out, tiles, outward:true}
     return
   }
@@ -518,7 +560,7 @@ function planPreview(view, radius, grid, target, ground, pool, unavailable, turn
       // immediately. Let the depth pass decide which leaves need detail.
       const atLevel = last.error * last.camera.range / view.range * 2 ** (last.level - level)
       if (atLevel < .65 * target && level > last.level + 1) {
-        const shared = parentRequests(tiles, level - 1).filter(missing)
+        const shared = parentRequests(tiles, level - 1).slice(0,4).filter(missing)
         if (shared.length) return {level: level - 1, tiles: shared}
         return
       }
@@ -536,7 +578,7 @@ function gestureRequests(waves, pool, view, preview, limit, radius) {
   // A uniform top-down view already covers the pivot. Between pitch
   // changes only bridge newly exposed ground. The moving footprint handles
   // the near band and the stationary depth pass selects the final leaves.
-  const last = pool.uniformViews?.[0], p = last?.camera, out = outwardLevel(view,last)
+  const last = pool.uniformViews?.[0], p = last?.camera, out = pullbackLevel(view,last,pool)
   if (out !== undefined) return waves.requests.filter(t => t.level <= out && t.level < last.level).slice(0,_mn(2,limit))
   // When a centered zoom still fits the last measured footprint, its
   // center needs no new coverage. The moving edges may be gone by the time
@@ -622,6 +664,18 @@ function planProgressiveWaves(settled, pool, o = {}) {
     wave1[tile.single].priority += tile.priority
     w0.delete(key)
     dk.delete(key)
+  }
+  // Hot leaves bypass gap filling. At the source ceiling, complete the
+  // shared two-level bridge even where only one of its children was hot.
+  const z = depth?.uniformLevel
+  if (o.preparePullback && depth?.measured && z > 2) {
+    for (const a of parentRequests(tg,z-2)) {
+      const k = a.key
+      if (dk.has(k) || u?.has(k)) continue
+      dk.add(k)
+      if (!pool.hasResident(a.level,a.row,a.column,false))
+        w0.set(k,mk(a,k,{priority:0,wave:0,error:0,centerWeight:1,optional:true}))
+    }
   }
   const wave0 = [...w0.values()].sort(cmp), idleWarm = br?.length ? warmRequests(br, pool, u, new Set(dk)) : []
   if (o.hasFiner) {
