@@ -6,6 +6,14 @@
 **Companion Evaluation Doc**: `docs/SDK_LIGHTWEIGHT_EVALUATION_SYSTEM.md` (`scripts/verify_web_ux_benchmark.py`, `tests/web_sdk/ux_streaming_{common,driver}.js`)  
 **Date**: 2026-12-10
 
+### Desktop candidate · 2026-12-25
+
+The workstation on port 18766 serves R28b (`6c3c73bef9a4`) for manual inspection.
+The [candidate report](SDK_LIGHTWEIGHT_WEB_M3_20261224.md) lists the runtime
+and download digests, the Taian reproduction steps, both terrain fixtures and
+each B2 attempt. M3 remains open. M4 still requires live verification of this
+build and owner acceptance.
+
 ### Desktop verification update · 2026-12-24
 
 The tables below preserve the original targets. For ABI 55 / Worker 9 use
