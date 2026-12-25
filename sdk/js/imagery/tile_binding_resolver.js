@@ -92,7 +92,18 @@ class TileBindingResolver{
     const ok=!!(pr&&pr.sourceToken===p.sourceToken&&pr.epoch===p.epoch&&pr.state==='resident'&&cellCovers(pr,qs.c))
     if(tgt){
       const x=tgt.get?tgt.get(tileKey(qs.c)):typeof tgt==='function'?tgt(qs.c):null
-      if(x){const ex=p.getResident(x.level,x.row,x.column,!!x.atlas);if(ex)return ex}
+      if(x){
+        const ex=p.getResident(x.level,x.row,x.column,!!x.atlas)
+        if(ex)return ex
+        // During a pullback keep the last measured scale until this
+        // parent arrives. Replacement geometry has no prior binding.
+        const last=p.uniformViews?.[0]?.level
+        if(!ad&&last>x.level&&last<=ml&&last<=qs.c.level){
+          const c=parentCell(qs.c,last)
+          const held=p.getResident(last,c.row,c.column)
+          if(held)return held
+        }
+      }
     }
     const c=p.finestResident(qs.c,ml)
     return ok&&!ad&&(!c||pr.effectiveLevel>c.effectiveLevel||(c.effectiveLevel===pr.effectiveLevel&&c.key===pr.key))?pr:c

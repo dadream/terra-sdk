@@ -43,8 +43,25 @@ const source = {id: 'test-source'}
     assert.deepEqual(replacement.draws[0].bindings.map(b=>b.texture.level),[15,15,8,8])
   }
   assert.equal(previewLevel(pool,camera)(cut.draws[0].quadrantCells[0]).level,17)
+  // A second outward step requests cold L14. Both the reprojected cut
+  // and new geometry must hold L15 even though L17 is still resident.
+  const wider = previewLevel(pool,{...far,range:far.range*2.1})
+  const pullBack = surface => {
+    resolver.resolveCut(surface,{maxLevel:17,targetByCell:wider,enableFade:false})
+    return surface.draws[0].bindings.map(b=>b.texture.level)
+  }
+  assert.deepEqual(pullBack(cut),[15,15,8,8])
+  const next = {draws:[{quadrantCells:cut.draws[0].quadrantCells}]}
+  assert.deepEqual(pullBack(next),[15,15,8,8])
+  add(14,1)
+  assert.deepEqual(pullBack(next),[15,15,14,14])
   pool.retireTile(center,'replaced')
-  assert.deepEqual(levels(),[17,15,8,8])
+  assert.deepEqual(pullBack(next),[17,15,14,14])
+  add(14,0)
+  assert.deepEqual(pullBack(next),[14,14,14,14])
+  resolver.resolveCut(next,{targetByCell:previewLevel(pool,camera),enableFade:false})
+  assert.equal(next.draws[0].bindings[0].texture.level,17)
+  assert.deepEqual(levels(),[17,15,14,14])
   resolver.destroy()
   pool.destroy()
 }

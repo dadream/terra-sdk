@@ -296,7 +296,7 @@ module.exports=async({evaluate,call,deadline})=>{
    assert(await setDelay(false))
    const base=report.final.view
    report.restart=[]
-   for(const [name,gesture] of [['pan',pan],['wheel',()=>wheel(-120,1)],['tilt',()=>tilt(1,1)]]){
+   for(const [name,gesture] of [['pan',pan],['wheel',()=>wheel(-120,1)],['tilt',()=>tilt(1,1)],['coarsen',()=>wheel(120,6)]]){
     if(name!=='pan'){
      await label('restore')
      await evaluate(viewer+'.camera.setView('+JSON.stringify(base)+')')
@@ -304,14 +304,21 @@ module.exports=async({evaluate,call,deadline})=>{
     }
     const key='restart-'+name
     assert(await evaluate(viewer+'.runtime.scene.imageryPool.occupiedLevels.includes(17)'))
+    // Cross another level without preloading it. Inspect the entire
+    // delivery interval, including frames after the wheel has stopped.
+    const coarsen=name==='coarsen'
+    if(coarsen){
+     assert(await evaluate('!'+viewer+'.runtime.scene.imageryPool.occupiedLevels.includes(14)'))
+     assert(await setDelay(true))
+    }
     const action=await act(key,gesture)
-    const end=await until(key,s=>terminal(s)&&s.presented!==action.before.presented)
+    const end=await until(key,s=>terminal(s)&&s.presented!==action.before.presented,coarsen?50000:30000)
     const frames=await evaluate('window.__visualAudit.restart.filter(f=>f.label==='+JSON.stringify(key)+')')
     report.restart.push({name,frames,end});save()
     assert(frames.length&&frames.some(f=>f.cut!==action.before.cut),'Missing replacement surface for '+key)
-    assert.equal(end.scene.imagery.coherence.uniformLevel,15)
+    assert.equal(end.scene.imagery.coherence.uniformLevel,coarsen?14:15)
     for(const f of frames){
-     assert(!f.wrongSource&&f.center[15]>0,'Lost settled coverage during '+key)
+     assert(!f.wrongSource&&(f.center[15]>0||coarsen&&f.center[14]>0),'Lost settled coverage during '+key)
      assert(!Object.keys(f.imagery).some(z=>Number(z)>15),'Old detail during '+key+' '+JSON.stringify(f))
     }
    }
