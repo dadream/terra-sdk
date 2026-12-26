@@ -1,0 +1,85 @@
+# One Compose project per candidate, separate from the existing edge project.
+x-common: &common
+  restart: unless-stopped
+  user: ${RUN_UID}:${RUN_GID}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+  pull_policy: never
+services:
+  terrain:
+    <<: *common
+    image: ${TERRAIN_IMAGE:?}
+    entrypoint: [/opt/terra/terra_terrain_service]
+    command:
+      - --dataset-id
+      - globe
+      - --terrain
+      - /db/global_srtm_tol2
+      - --bind
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --workers
+      - "4"
+      - --timeout-ms
+      - "5000"
+      - --min-level
+      - "0"
+      - --max-level
+      - "30"
+      - --texture-id
+      - blue-marble
+      - --texture-kind
+      - global-geodetic
+      - --texture-manifest
+      - /terra/v1/imagery/blue-marble/manifest
+      - --texture-template
+      - /terra/v1/imagery/blue-marble/{z}/{x}/{y}.jpg
+      - --texture-level-offset
+      - "0"
+      - --texture-max-level
+      - "7"
+    mem_limit: 480m
+    volumes:
+      - ./bin:/opt/terra:ro
+      - /srv/terra/data/datasets/globe/v1/terrain:/db:ro
+    networks: [backend]
+  gateway:
+    <<: *common
+    image: node:22.19.0-bookworm-slim
+    command: [node, scripts/serve_workstation_web.js]
+    working_dir: /app
+    depends_on: [terrain]
+    mem_limit: 384m
+    environment:
+      PORT: "8080"
+      SITE_ROOT: /srv/site
+      TERRA_IMAGERY_PUBLIC_ORIGIN: ${TERRA_ORIGIN:?}
+      TERRA_TERRAIN_ORIGIN: http://terrain:8080
+      TERRA_TERRAIN_SNAPSHOT: /mnt/index/globe
+      TERRA_DATABASE_SHA256: ${DB_REVISION:?}
+      TERRA_ESRI_MAPSERVER: https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer
+      TERRA_IMAGERY_CACHE_DIR: /mnt/cache
+      TERRA_IMAGERY_CONCURRENCY: "24"
+      TERRA_TERRAIN_CONCURRENCY: "12"
+      BING_MAPS_KEY: ${BING_MAPS_KEY:-}
+      TERRA_ESRI_TOKEN: ${TERRA_ESRI_TOKEN:-}
+    volumes:
+      - ./app:/app:ro
+      - ./snapshot:/mnt/index:ro
+      - ./site:/srv/site:ro
+      - ./cache:/mnt/cache
+    networks:
+      backend: {}
+      edge:
+        aliases: ["${GATEWAY_ALIAS:?}"]
+networks:
+  backend:
+    internal: true
+  edge:
+    external: true
+    name: terra_default

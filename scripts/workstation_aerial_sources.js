@@ -7,7 +7,6 @@ const {createXyzImagerySource, createBingMapsImagerySource} = require('../sdk/js
 
 const root = '/__local/imagery/'
 const bing = 'bing-aerial', esri = 'esri-world-imagery'
-const localApp = '/mnt/1t/projects/powermap/powermap-webmap/app.js'
 const invalid = () => { throw Error('Invalid workstation imagery configuration') }
 
 function endpoint(value, domains) {
@@ -24,36 +23,14 @@ function credit(value) {
   return value.trim()
 }
 
-function publicXyz(id, minimumLevel, maximumLevel, tileSize, attribution) {
-  const options = {id, projection: 'EPSG:3857', url: root + id + '/{z}/{x}/{y}',
+function publicXyz(id, minimumLevel, maximumLevel, tileSize, attribution, prefix = root) {
+  const options = {id, projection: 'EPSG:3857', url: prefix + id + '/{z}/{x}/{y}',
     minimumLevel, maximumLevel, tileSize, attribution: credit(attribution)}
   createXyzImagerySource(options)
   return options
 }
 
-function powerMap(env, read) {
-  const source = read(localApp, 'utf8')
-  const pattern = env.TERRA_BING_LABELS === '1' ? /^\s*aerialLabels:\s*'([^'\r\n]+)'/m :
-    /^\s*aerialPlain:\s*'([^'\r\n]+)'/m
-  const value = pattern.exec(source)?.[1]
-  if (!value?.includes('{quadkey}')) invalid()
-  const options = publicXyz(bing, 1, Number(env.TERRA_BING_MAX_LEVEL || 19), 256,
-    env.TERRA_BING_ATTRIBUTION || '© Microsoft Bing')
-  const template = value.replace(/^http:\/\//, 'https://')
-  const origins = [0, 1, 2, 3].map(index => {
-    const url = template.replace(/\{(?:0-3|s)\}/g, String(index))
-      .replace(/\{subdomain\}/g, 't' + index)
-    const source = createXyzImagerySource({...options, url})
-    bingUrl(source.resolveTile({level: 0, matrix: 1, column: 0, row: 0}))
-    return source
-  })
-  return {description: {kind: 'local-template', options}, resolve(z, x, y) {
-    const selected = origins[(x & 1) + ((y & 1) << 1)]
-    return bingUrl(selected.resolveTile({level: z - 1, matrix: z, column: x, row: y}))
-  }}
-}
-
-async function metadata(env, discover) {
+async function metadata(env, discover, prefix) {
   if (!env.BING_MAPS_KEY) invalid()
   const layer = env.TERRA_BING_LABELS === '1' ? 'AerialWithLabelsOnDemand' : 'Aerial'
   const request = bingUrl('https://dev.virtualearth.net/REST/v1/Imagery/Metadata/' + layer)
@@ -64,7 +41,7 @@ async function metadata(env, discover) {
   const resource = data.resourceSets.flatMap(set => set.resources || []).find(item => item?.imageUrl)
   const {imageWidth, imageHeight, zoomMin, zoomMax, imageryProviders} = resource
   if (zoomMin !== 1) invalid()
-  const safeResource = {imageUrl: root + bing + '/{quadkey}', imageWidth, imageHeight, zoomMin, zoomMax,
+  const safeResource = {imageUrl: prefix + bing + '/{quadkey}', imageWidth, imageHeight, zoomMin, zoomMax,
     imageryProviders: (imageryProviders || []).map(provider => ({
       attribution: credit(provider.attribution),
       coverageAreas: provider.coverageAreas.map(area => ({
@@ -80,7 +57,7 @@ async function metadata(env, discover) {
   return {description: {kind: 'metadata', options}, resolve}
 }
 
-async function worldImagery(env, discover) {
+async function worldImagery(env, discover, prefix) {
   const service = endpoint(env.TERRA_ESRI_MAPSERVER, ['arcgisonline.com', 'arcgis.com'])
   if (!/\/MapServer\/?$/.test(service.pathname) || service.search) invalid()
   service.pathname = service.pathname.replace(/\/$/, '')
@@ -102,7 +79,7 @@ async function worldImagery(env, discover) {
   const minimum = lods[0].level, maximum = lods[lods.length - 1].level
   if (lods.some(({level, resolution}, i) => level !== i + minimum ||
       (resolution !== undefined && !(Math.abs(resolution * cols * 2 ** level / (2 * extent) - 1) < 1e-5)))) invalid()
-  const options = publicXyz(esri, minimum, maximum, rows, data.copyrightText)
+  const options = publicXyz(esri, minimum, maximum, rows, data.copyrightText, prefix)
   return {description: {kind: 'xyz', options}, resolve(z, x, y) {
     if (z < minimum || z > maximum) invalid()
     const tile = authorize(new URL(service))
@@ -112,11 +89,12 @@ async function worldImagery(env, discover) {
   }}
 }
 
-function aerialSources(env, read = fs.readFileSync) {
+function aerialSources(env, read = fs.readFileSync, prefix = root) {
   const sources = new Map()
-  if (env.TERRA_LOCAL_BING === 'powermap') sources.set(bing, () => powerMap(env, read))
-  if (env.TERRA_LOCAL_BING === 'metadata') sources.set(bing, discover => metadata(env, discover))
-  if (env.TERRA_ESRI_MAPSERVER) sources.set(esri, discover => worldImagery(env, discover))
+  if (prefix === root && env.TERRA_LOCAL_BING === 'powermap') sources.set(bing, () =>
+    require('./workstation_bing_local')(env, read, {bingUrl, publicXyz, invalid}))
+  if (env.TERRA_LOCAL_BING === 'metadata') sources.set(bing, discover => metadata(env, discover, prefix))
+  if (env.TERRA_ESRI_MAPSERVER) sources.set(esri, discover => worldImagery(env, discover, prefix))
   return sources
 }
 

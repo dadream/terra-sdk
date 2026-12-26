@@ -36,6 +36,7 @@ LOG_FILE="${RUN_DIR}/verify.log"
       node tests/js/lightweight_host_boundary_test.js
       node tests/js/lightweight_surface_quality_test.js
       node tests/js/lightweight_pick_ground_test.js
+      timeout 90s node tests/js/terrain_bootstrap_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       node tests/js/lightweight_scenarios_test.js
       node tests/js/mercator_imagery_sources_test.js
       node tests/js/mercator_imagery_test.js

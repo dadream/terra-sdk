@@ -38,6 +38,20 @@ assert.equal(sharded.resolveTile(from.requestTile({level:1,row:0,column:3})), 'h
 assert.equal(sharded.resolveTile(from.requestTile({level:1,row:1,column:3})), 'https://ta.example.invalid/2/3/0.jpg')
 const wmtsHosts = createWmtsImagerySource({id:'photos',layer:'image',matrixSet:'geo',url:'https://{s}.invalid/w?part=1',subdomains:['a','b']})
 assert(wmtsHosts.resolveTile({row:1,column:2,matrix:7}).startsWith('https://b.invalid/w?part=1&SERVICE=WMTS&'))
+const projectedOptions = {id:'img-w', url:'https://t{s}.example.invalid/img_w/wmts', subdomains:['0','1'],
+  layer:'img', matrixSet:'w', projection:'EPSG:3857', minimumLevel:1, maximumLevel:18,
+  parameters:{tk:'sandbox'}, format:'tiles'}
+const projected = createWmtsImagerySource(projectedOptions), square = new ImageryGrid(projected.texture)
+assert(square.mercator && square.rootTiles().length === 4)
+const wmtsUrl = new URL(projected.resolveTile(square.requestTile({level:9,row:388,column:843})))
+assert.equal(wmtsUrl.hostname, 't1.example.invalid')
+assert.deepEqual(Object.fromEntries(wmtsUrl.searchParams), {tk:'sandbox', SERVICE:'WMTS', REQUEST:'GetTile',
+  VERSION:'1.0.0', LAYER:'img', STYLE:'default', FORMAT:'tiles', TILEMATRIXSET:'w', TILEMATRIX:'10',
+  TILECOL:'843', TILEROW:'388'})
+for (const invalid of [{level:9,row:1024,column:0},{level:18,row:0,column:0}])
+  assert.throws(() => projected.resolveTile(square.requestTile(invalid)), /coordinates/)
+for (const invalid of [{projection:'unknown'}, {texture:descriptor}, {minimumLevel:2}, {tileSize:64}])
+  assert.throws(() => createWmtsImagerySource({...projectedOptions, ...invalid}))
 for (const bad of [undefined,[],[''],['foo@other'],['a.b'],['-bad'],[0],new Array(1)])
   assert.throws(() => createTmsImagerySource({id:'bad',url:template,subdomains:bad}), /subdomain/)
 assert.throws(()=>new ImageryAdapter({...descriptor,level_zero_columns:1}),/align/)

@@ -1,7 +1,8 @@
 'use strict'
 
 const https = require('https')
-const {aerialSources, root} = require('./workstation_aerial_sources')
+const {imageType, tileLimit} = require('./imagery_tile_cache')
+const {aerialSources, root: localRoot} = require('./workstation_aerial_sources')
 
 const addresses = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const empty = Buffer.alloc(0)
@@ -146,36 +147,60 @@ function send(res, status, data = empty, headers = {}) {
   res.end(data)
 }
 
-function sendTile(res, {status, headers, data}, counts) {
+
+function responseTile({status, headers = {}, data}) {
   if (status !== 200) {
-    if (status >= 500) ++counts.upstream5xx
-    if (status === 404 || status === 410) ++counts.missing
-    else if (status === 401 || status === 403) ++counts.denied
-    else if (status === 429) ++counts.rateLimited
-    else ++counts.errors
     const hint = headers['retry-after']
     const retry = /^\d{1,9}$/.test(hint) ? Number(hint) : Math.ceil((Date.parse(hint) - Date.now()) / 1000)
-    return send(res, [401, 403, 404, 410, 429, 500, 502, 503, 504].includes(status) ? status : 502,
-      empty, retry >= 0 ? {'Retry-After': String(retry)} : {})
+    return {status: [401,403,404,410,429,500,502,503,504].includes(status) ? status : 502,
+      retry:retry >= 0 ? Math.min(0xfffffffe,retry) : undefined}
   }
-  if (/^\s*no-tile\s*$/i.test(headers['x-ve-tile-info'])) {
-    ++counts.missing
-    return send(res, 200, empty, {'X-VE-Tile-Info': 'no-tile'})
-  }
-  if (/^\s*true\s*$/i.test(headers['blank-tile'])) {
-    ++counts.missing
-    return send(res, 200, empty, {'Blank-Tile': 'true'})
-  }
+  // A placeholder can be a valid image. Normalize before caching or packing.
+  if (/^\s*no-tile\s*$/i.test(headers['x-ve-tile-info']))
+    return {status:410, missing:{'X-VE-Tile-Info':'no-tile'}}
+  if (/^\s*true\s*$/i.test(headers['blank-tile']))
+    return {status:410, missing:{'Blank-Tile':'true'}}
   const type = headers['content-type']?.split(';')[0].trim().toLowerCase()
-  const image = type === 'image/jpeg' && data[0] === 255 && data[1] === 216 ||
-    type === 'image/png' && data[0] === 137 && data.toString('ascii', 1, 4) === 'PNG'
-  if (!image) { ++counts.invalid; ++counts.errors; return send(res, 502) }
-  ++counts.images
-  send(res, 200, data, {'Content-Type': type})
+  if (!type || !data?.length || data.length > tileLimit || imageType(data) !== type)
+    return {status:502, invalid:true}
+  return {status:200, data, type, headers}
+}
+
+function sendTile(req, res, tile, version) {
+  const headers = {'X-Terra-Imagery-Stream': version}
+  // Preserve the public geodetic service's existing cross-origin image
+  // consumers. Its edge provides CORS. Aerial routes stay same-origin.
+  if (version === '1') headers['Cross-Origin-Resource-Policy'] = 'cross-origin'
+  if (tile.retry !== undefined) headers['Retry-After'] = String(tile.retry)
+  if (tile.missing) return send(res,200,empty,{...headers,...tile.missing})
+  if (tile.status !== 200) return send(res,tile.status,empty,headers)
+  headers['Content-Type'] = tile.type
+  if (tile.expiry) {
+    headers['X-Terra-Cache'] = tile.cache
+    headers.ETag = '"' + tile.digest + '"'
+    // The two unauthenticated geodetic routes may feed a second gateway.
+    // Aerial URLs are scoped to this deployment's authorization.
+    const scope = version === '1' ? 'public' : 'private'
+    headers['Cache-Control'] = scope + ', max-age=' + Math.max(0, Math.floor((tile.expiry - Date.now()) / 1000))
+    if (req.headers['if-none-match'] === headers.ETag) return send(res,304,empty,headers)
+  }
+  headers['Content-Length'] = String(tile.data.length)
+  send(res,200,tile.data,headers)
 }
 
 function workstationAerial(env, upstream, tools = {}) {
-  const sources = aerialSources(env, tools.read)
+  const origin = tools.publicOrigin || env.TERRA_IMAGERY_PUBLIC_ORIGIN
+  const root = origin ? '/terra/v1/imagery/aerial/' : localRoot
+  if (origin) {
+    const url = new URL(origin)
+    if (url.origin !== origin || !['https:','http:'].includes(url.protocol)) throw Error('Invalid public origin')
+    // Only official HTTPS providers can join a public instance. Ignore all
+    // workstation-only settings, including CONNECT and the local Bing template.
+    env = {TERRA_LOCAL_BING:env.BING_MAPS_KEY ? 'metadata' : undefined,
+      BING_MAPS_KEY:env.BING_MAPS_KEY, TERRA_BING_LABELS:env.TERRA_BING_LABELS,
+      TERRA_ESRI_MAPSERVER:env.TERRA_ESRI_MAPSERVER, TERRA_ESRI_TOKEN:env.TERRA_ESRI_TOKEN}
+  }
+  const sources = aerialSources(env, tools.read, root)
   const active = new Set(), sockets = new Set(), ready = new Map(), pending = new Map()
   const client = tools.client || httpsClient(upstream, sockets, env)
   const enabled = Array.from(sources.keys())
@@ -187,13 +212,105 @@ function workstationAerial(env, upstream, tools = {}) {
     reused: 0, timeouts: 0, connectTimeouts: 0, headerTimeouts: 0, bodyTimeouts: 0,
     upstream5xx: 0, invalid: 0, reset: 0, reusedResets: 0, tunnelFailures: 0}]))
   let closed = false
-  function options(req) { return !closed && loopback(req) ? enabled : [] }
+  function allowed(req, page = false) {
+    if (closed) return false
+    if (!origin) return loopback(req)
+    const {host, referer, 'sec-fetch-site':site} = req.headers
+    return host === new URL(origin).host && (page ||
+      (!req.headers.origin || req.headers.origin === origin) &&
+      (!referer || referer.startsWith(origin + '/')) &&
+      (!site || site === 'same-origin' || site === 'none'))
+  }
+  function options(req) { return allowed(req,true) ? enabled : [] }
+
+  // A discovery is shared only while in progress. Each page gets a current
+  // provider list and only the last cancelling observer can end a shared GET.
+  async function describe(id, signal) {
+    const counts = perSource[id]
+    ++counts.discovery
+    let flight = pending.get(id)
+    if (!flight) {
+      const controller = new AbortController()
+      flight = {controller, refs:0}
+      pending.set(id, flight)
+      const discover = async url => {
+        const result = await client.request(url, 1024 * 1024, controller.signal, id, counts)
+        if (result.status !== 200) throw Object.assign(Error('Discovery failed'), {status: result.status})
+        return JSON.parse(result.data.toString('utf8'))
+      }
+      flight.promise = Promise.resolve().then(() => sources.get(id)(discover)).then(provider => {
+        if (controller.signal.aborted || closed) throw Error('Discovery cancelled')
+        const description = JSON.stringify(provider.description)
+        if ([env.BING_MAPS_KEY,env.TERRA_ESRI_TOKEN].some(key => key?.length >= 8 && description.includes(key)))
+          throw Error('Invalid attribution')
+        ready.set(id, provider)
+        return description
+      }).finally(() => {
+        if (pending.get(id) === flight) pending.delete(id)
+      })
+    }
+    ++flight.refs
+    const cancel = () => {
+      if (!--flight.refs && pending.get(id) === flight) {
+        pending.delete(id)
+        flight.controller.abort()
+      }
+    }
+    signal.addEventListener('abort', cancel, {once:true})
+    try { return await flight.promise }
+    finally { signal.removeEventListener('abort', cancel) }
+  }
+
+  // Numeric coordinates are validated and resolved against the current
+  // metadata on the server. Only the provider's fixed target reaches HTTPS.
+  function prepare(id, tile, quad) {
+    const provider = ready.get(id)
+    if (!sources.has(id)) return {status:404}
+    if (!provider) return {status:409}
+    if (!tile || quad !== undefined && (provider.description.kind === 'metadata') !== quad)
+      return {status:400}
+    let target
+    try { target = provider.resolve(...tile) } catch { return {status:400} }
+    const counts = perSource[id]
+    const options = provider.description.options
+    const size = options.tileSize || options.metadata.resourceSets[0].resources[0].imageWidth
+    const identity = [modes[id], id === 'bing-aerial' ? env.BING_MAPS_KEY : undefined,target.href]
+    async function load(signal) {
+      try {
+        const result = await client.request(target, tileLimit, signal, id, counts)
+        counts.bytes += result.data.length
+        return responseTile(result)
+      } catch (error) {
+        if (error?.code === 'ECONNRESET') ++counts.reset
+        if (error?.code === 'ERR_PROXY_TUNNEL') ++counts.tunnelFailures
+        return {status:error?.code === 'ETIMEDOUT' ? 504 : 502}
+      }
+    }
+    return {id, async run(signal, cache, bypass) {
+      ++counts.tiles
+      const reply = cache ? await cache.read(id,identity,load,signal,bypass,size) : await load(signal)
+      const status = reply.status
+      if (signal.aborted) ++counts.cancelled
+      else if (status === 200) ++counts.images
+      else if (status === 404 || status === 410) ++counts.missing
+      else if (status === 401 || status === 403) ++counts.denied
+      else if (status === 429) ++counts.rateLimited
+      else {
+        ++counts.errors
+        if (reply.invalid) ++counts.invalid
+        else if (status >= 500) ++counts.upstream5xx
+      }
+      return reply
+    }}
+  }
   async function handle(req, res) {
-    if (closed || !loopback(req)) return send(res, 403)
+    if (!allowed(req)) return send(res, 403)
     if (req.method !== 'GET') return send(res, 405)
-    if (req.url === root + 'status') return send(res, 200, JSON.stringify({
-      enabled, modes, started, activeRequests: active.size, openSockets: sockets.size,
-      activeUpstreamRequests: upstream.size, dataRequests: tools.dataRequests?.() || 0, perSource
+    if (!req.url.startsWith(root)) return send(res,404)
+    if (!origin && req.url === root + 'status') return send(res, 200, JSON.stringify({
+      enabled, modes, started, activeRequests: active.size + (tools.imageryStats?.()?.pending || 0), openSockets: sockets.size,
+      activeUpstreamRequests: upstream.size, dataRequests: tools.dataRequests?.() || 0,
+      imagery:tools.imageryStats?.(), terrain:tools.terrainStats?.(), perSource
     }), json)
     const match = /^([a-z-]+)(?:\/([0-9/]+))?$/.exec(req.url.slice(root.length))
     if (!match || !sources.has(match[1])) return send(res, 404)
@@ -206,44 +323,20 @@ function workstationAerial(env, upstream, tools = {}) {
     active.add(controller)
     res.once('close', cancel)
     req.once('aborted', cancel)
-    async function discover(url) {
-      const result = await client.request(url, 1024 * 1024, signal, id, counts)
-      if (result.status !== 200) throw Object.assign(Error('Discovery failed'), {status: result.status})
-      return JSON.parse(result.data.toString('utf8'))
-    }
     try {
-      if (!path) {
-        ++counts.discovery
-        pending.set(id, controller)
-        const provider = await sources.get(id)(discover)
-        if (signal.aborted || pending.get(id) !== controller) return send(res, 409)
-        ready.set(id, provider)
-        return send(res, 200, JSON.stringify(provider.description), json)
-      }
-      const provider = ready.get(id)
-      if (!provider) return send(res, 409)
-      const tile = coordinates(path)
-      if (!tile || (provider.description.kind === 'metadata') !== !path.includes('/')) return send(res, 400)
-      let target
-      try { target = provider.resolve(...tile) } catch { return send(res, 400) }
-      ++counts.tiles
-      const reply = await client.request(target, 512 * 1024, signal, id, counts)
-      counts.bytes += reply.data.length
-      if (signal.aborted) ++counts.cancelled
-      else sendTile(res, reply, counts)
+      if (!path) return send(res,200,await describe(id,signal),json)
+      const job = prepare(id,coordinates(path),!path.includes('/'))
+      if (job.status) return send(res,job.status)
+      // Standalone hosts using this handler have no stream endpoint.
+      return sendTile(req,res,await job.run(signal),'0')
     } catch (error) {
       const status = [401, 403, 429].includes(error?.status) ? error.status : 502
       if (signal.aborted) ++counts.cancelled
       else if (status === 401 || status === 403) ++counts.denied
       else if (status === 429) ++counts.rateLimited
-      else {
-        ++counts.errors
-        if (error?.code === 'ECONNRESET') ++counts.reset
-        if (error?.code === 'ERR_PROXY_TUNNEL') ++counts.tunnelFailures
-      }
+      else ++counts.errors
       send(res, status, '{"error":"imagery_unavailable"}\n', json)
     } finally {
-      if (pending.get(id) === controller) pending.delete(id)
       active.delete(controller)
       res.off('close', cancel)
       req.off('aborted', cancel)
@@ -252,10 +345,11 @@ function workstationAerial(env, upstream, tools = {}) {
   function close() {
     closed = true
     for (const controller of active) controller.abort()
+    for (const flight of pending.values()) flight.controller.abort()
     client.close()
     ready.clear(); pending.clear()
   }
-  return {root, options, handle, close}
+  return {root, options, handle, close, allowed, prepare, origin}
 }
 
-module.exports = {workstationAerial, createAgent, httpsClient}
+module.exports = {workstationAerial, createAgent, httpsClient, coordinates, responseTile, sendTile}

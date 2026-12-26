@@ -2,6 +2,8 @@
 
 2026-12-26 · 工作树 `terra-sdk-public` · 分支 `feature/public-sdk` · 公开预览验证中
 
+2026-12-27 增补见[地形、影像代理与轻量 SDK 接入方案](SDK_TERRAIN_IMAGERY_GATEWAY_PLAN.md)。应用服务独立交付，SDK 只包含通用接入与传输能力。
+
 **交付目标**　外部开发者只安装一个自包含的 MIT 轻量 SDK 包，就能用自己的影像显示地球、操作相机、飞行和拾取地表。接入已有 Terra 地形服务后，同一个 Viewer 入口支持真实起伏、高程查询和近地保护。工作站以 **现有地形服务 + Bing Maps 航空影像** 为主测组合，在 R2 同期接入 **Esri World Imagery**，独立验证两种 EPSG:3857 寻址方式。
 
 本文安排 Web v1 后的工作。首轮代码与同包证据见[执行记录](SDK_LIGHTWEIGHT_PUBLIC_EXECUTION_20261226.md)。图源、性能、跨浏览器、测试迁移与交付状态见[第二轮 P0 / P1 记录](SDK_LIGHTWEIGHT_PUBLIC_P0_P1_20261226.md)。勾选只表示对应工程项已验证，公开发布需要第 7、8 节的独立结论。

@@ -4,7 +4,8 @@
 const fs = require('fs')
 const http = require('http')
 const path = require('path')
-const {imageryGateway, endpoint} = require('./workstation_imagery')
+const {imageryGateway} = require('./workstation_imagery')
+const {terrainGateway, snapshot} = require('./terrain_gateway')
 const {workstationAerial} = require('./workstation_aerial')
 
 const fixture = process.env.TERRA_LOCAL_FIXTURE_PORT
@@ -12,12 +13,23 @@ if (fixture && (!/^\d+$/.test(fixture) || +fixture < 1 || +fixture > 65535)) thr
 const host = fixture ? '127.0.0.1' : process.env.HOST || '0.0.0.0'
 const port = fixture ? 0 : Number(process.env.PORT || 18766)
 const siteRoot = path.resolve(process.env.SITE_ROOT || 'viewer_verify_output/workstation_web/site')
-const upstreamOrigin = fixture ? 'http://127.0.0.1:' + fixture : 'http://49.233.185.96'
+const publicOrigin = fixture ? undefined : process.env.TERRA_IMAGERY_PUBLIC_ORIGIN
+const upstreamOrigin = fixture ? 'http://127.0.0.1:' + fixture :
+  publicOrigin ? 'http://imagery:8080' : 'http://49.233.185.96'
 const upstreamRequests = new Set()
 const concurrency = Number(process.env.TERRA_IMAGERY_CONCURRENCY || 32)
-const gateway = imageryGateway(upstreamOrigin, upstreamRequests, concurrency)
 let dataRequests = 0
-const aerial = workstationAerial(fixture ? {} : process.env, upstreamRequests, {dataRequests: () => dataRequests})
+const env = fixture ? {} : process.env
+const onRequest = () => ++dataRequests
+const assets = snapshot(env.TERRA_TERRAIN_SNAPSHOT, env.TERRA_DATABASE_SHA256)
+if (publicOrigin && !assets) throw Error('Missing public terrain snapshot')
+const terrain = terrainGateway(publicOrigin ? env.TERRA_TERRAIN_ORIGIN : upstreamOrigin, upstreamRequests, {
+  assets, onRequest, concurrency: Number(env.TERRA_TERRAIN_CONCURRENCY || 12),
+  maxBytes: Number(env.TERRA_TERRAIN_MEMORY_MIB || 16) * 1024 * 1024
+})
+const aerial = workstationAerial(env, upstreamRequests, {dataRequests: () => dataRequests, publicOrigin,
+  imageryStats: () => gateway.stats, terrainStats: () => terrain.stats()})
+const gateway = imageryGateway(upstreamOrigin, upstreamRequests, concurrency, {aerial, env, onRequest})
 // Reuse TCP connections only while there is overlapping GET/HEAD work.
 // Batches have separate lifetimes, so they cannot keep this pool alive.
 const proxyAgent = new http.Agent({keepAlive: true, maxFreeSockets: 6})
@@ -40,6 +52,7 @@ function proxy(req, res) {
     method: req.method,
     headers: {
       accept: req.headers.accept || '*/*',
+      ...(req.headers['if-none-match'] && {'if-none-match': req.headers['if-none-match']}),
       'user-agent': 'TerraWorkstationWeb/20261006'
     },
     agent: proxyAgent
@@ -47,7 +60,6 @@ function proxy(req, res) {
     const headers = Object.assign({}, response.headers)
     delete headers.connection
     delete headers['keep-alive']
-    if (req.url.startsWith(endpoint)) headers['x-terra-imagery-stream'] = '1'
     res.writeHead(response.statusCode || 502, headers)
     response.on('error', () => res.destroy())
     response.pipe(res)
@@ -90,7 +102,7 @@ async function staticFile(req, res, pathname) {
         const page = await fs.promises.readFile(file, 'utf8')
         res.writeHead(200, {'Content-Type': types['.html'], 'Cache-Control': 'no-store'})
         res.end(req.method === 'HEAD' ? '' : page.replace('</head>',
-          '<meta name="terra-local-imagery" content="' + sources.join(',') + '"></head>'))
+          '<meta name="terra-local-imagery" data-root="' + aerial.root + '" content="' + sources.join(',') + '"></head>'))
         return
       }
     }
@@ -113,10 +125,6 @@ async function staticFile(req, res, pathname) {
 }
 
 const server = http.createServer((req, res) => {
-  if (req.method === 'POST' && req.url === endpoint + 'batch') return gateway.handle(req, res)
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405); res.end(); return
-  }
   // Reject authority-form input so URL parsing can never change the upstream.
   if (!req.url.startsWith('/') || req.url.startsWith('//') || req.url.includes('\\')) {
     res.writeHead(400); res.end(); return
@@ -125,15 +133,27 @@ const server = http.createServer((req, res) => {
   try { url = new URL(req.url, 'http://localhost') } catch (_) {
     res.writeHead(400); res.end(); return
   }
+  if (gateway.accepts(req)) return gateway.handle(req, res)
+  if (!publicOrigin && url.pathname.startsWith('/terra/v1/imagery/aerial/')) {
+    res.writeHead(404); res.end(); return
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405); res.end(); return
+  }
+  if (terrain.handle(req, res)) return
   if (req.url.startsWith(aerial.root) || url.pathname.startsWith(aerial.root)) {
     if (req.url !== url.pathname) { res.writeHead(400); res.end(); return }
     return aerial.handle(req, res)
   } else if (url.pathname === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     res.end(JSON.stringify({ service: 'terra-sdk-web-local', status: 'ok',
-      upstream: upstreamOrigin, activeUpstreamRequests: upstreamRequests.size }) + '\n')
+      ...(publicOrigin ? {revision: assets.id} : {upstream: upstreamOrigin}),
+      activeUpstreamRequests: upstreamRequests.size, terrain: terrain.stats(), imagery: gateway.stats, dataRequests }) + '\n')
   } else if (url.pathname === '/favicon.ico') {
     res.writeHead(204); res.end()
+  } else if (publicOrigin && url.pathname.startsWith('/terra/v1/') &&
+      !url.pathname.startsWith('/terra/v1/imagery/')) {
+    res.writeHead(404); res.end()
   } else if (url.pathname.startsWith('/terra/v1/')) {
     proxy(req, res)
   } else if (url.pathname === '/') {
@@ -144,6 +164,7 @@ const server = http.createServer((req, res) => {
 
 function stop() {
   gateway.close()
+  terrain.close()
   aerial.close()
   upstreamRequests.forEach(request => request.destroy())
   proxyAgent.destroy()

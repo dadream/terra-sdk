@@ -105,6 +105,7 @@ function streamTransport(platform, deadlines, cacheFor) {
     fetch(url, options) {
       const {maxBytes, timeoutMs, headers} = requestOptions(options)
       const requestCache = cacheFor ? cacheFor(options) : 'default'
+      const method = options.method || 'GET'
       const controller = new platform.AbortController()
       let reason = null, settled = false
       function abort(error) {
@@ -114,15 +115,15 @@ function streamTransport(platform, deadlines, cacheFor) {
       const expire = () => abort(Object.assign(new Error('Request timed out'), {name: 'TimeoutError'}))
       const deadline = deadlines && deadlines.schedule(expire, timeoutMs)
       const timer = deadline ? null : platform.setTimeout(expire, timeoutMs)
-      const get = () => {
-        const init = {method: 'GET', headers, signal: controller.signal, cache: requestCache}
+      const send = () => {
+        const init = {method, headers, signal: controller.signal, cache: requestCache}
         // Fetch rejects this cache mode even for local URLs unless the request is same-origin.
         if (requestCache === 'only-if-cached') init.mode = 'same-origin'
         return platform.fetch(url, init)
       }
       const promise = Promise.resolve().then(() => {
         if (reason) throw reason
-        return getResponseHeaders(get, controller.signal)
+        return method === 'GET' ? getResponseHeaders(send, controller.signal) : send()
       }).then(async response => {
         let reader = null, complete = false
         try {

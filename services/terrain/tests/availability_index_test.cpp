@@ -2,7 +2,7 @@
 
 #include <terra/service/terrain_service.hpp>
 
-#include <vic/vfs/repository.hpp>
+#include <vic/vfs/db_repository.hpp>
 
 #include <algorithm>
 #include <iostream>
@@ -81,8 +81,8 @@ int main(int argc, char** argv) {
             "v1 default root 404 Cache-Control changed");
 
     // 2. Direct availability_index calculation on real ps_1k repository.
-    vic::vfs::repository root_repo;
-    vic::vfs::repository detail_repo;
+    vic::vfs::db_repository root_repo;
+    vic::vfs::db_repository detail_repo;
     root_repo.open_read(terrain_base + ".root");
     detail_repo.open_read(terrain_base + ".data");
     require(root_repo.is_open() && detail_repo.is_open(),
@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
         terra::service::build_availability_index(
             v1_service.metadata(), root_repo, detail_repo, 0);
     require(cap0.data_max_level == 0 && cap0.root_patch_count == 1U &&
-                cap0.detail_patch_count == 0U,
+                cap0.detail_patch_count == full_summary.detail_patch_count,
             "maximum_level=0 scan did not stop at roots");
     for (int quad_level : cap0.roots[0].quad_max_levels) {
       require(quad_level == -1, "maximum_level=0 quad should be -1");
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
         terra::service::build_availability_index(
             v1_service.metadata(), root_repo, detail_repo, 1);
     require(cap1.data_max_level == 1 && cap1.detail_patch_count > 0U &&
-                cap1.detail_patch_count <= 4U,
+                cap1.detail_patch_count == full_summary.detail_patch_count,
             "maximum_level=1 scan did not cap at level 1");
 
     const std::string formatted =
@@ -209,16 +209,12 @@ int main(int argc, char** argv) {
         v11_service, "GET",
         "/terra/v1/datasets/ps-1k/roots/-268435456/0/268435456");
     require(v11_missing_root.status == 404, "v1.1 missing root was not 404");
-    require(v11_missing_root.header("X-Terra-No-Descendants") == "1",
-            "v1.1 missing root lacked X-Terra-No-Descendants: 1");
-    require(v11_missing_root.header("Cache-Control") ==
-                "public, max-age=31536000, immutable",
-            "v1.1 missing root lacked immutable Cache-Control");
-    require(text(v11_missing_root) ==
-                "{\"error\":{\"code\":\"patch_not_found\","
-                "\"message\":\"root patch was not found\","
-                "\"descendants\":\"none\"}}\n",
-            "v1.1 missing root problem envelope mismatch");
+    require(v11_missing_root.header("X-Terra-No-Descendants").empty(),
+            "missing root must not imply descendant absence");
+    require(v11_missing_root.header("Cache-Control") == "no-store",
+            "missing root must not be cached");
+    require(text(v11_missing_root) == text(v1_missing_root),
+            "root problem envelope must be stable");
 
     // Non-patch 404 (dataset_not_found) must NOT get X-Terra-No-Descendants.
     const auto v11_missing_dataset = request(

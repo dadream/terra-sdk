@@ -46,6 +46,7 @@ struct terrain_dataset_config {
   int minimum_level = 0;
   int maximum_level = 30;
   bool prefix_closed = false;
+  bool verify_records = false;
   std::vector<texture_descriptor> textures;
 };
 
@@ -77,7 +78,13 @@ class terrain_service {
   terrain_service& operator=(const terrain_service&) = delete;
 
   bool open(const terrain_dataset_config& config, std::string& error);
+  // Open private read-only handles on the same immutable dataset, reusing
+  // the primary reader's verified availability summary.
+  bool open_reader(const terrain_service& primary, std::string& error);
   bool is_open() const;
+  bool ready() const;
+  bool export_index(const std::string& output_base, int bootstrap_level,
+                    std::string& error) const;
   const core::dataset_metadata& metadata() const;
   http_response handle(const http_request& request) const;
 

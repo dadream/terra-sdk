@@ -79,7 +79,10 @@ async function test() {
     peak = Math.max(peak, ++active)
     res.on('close', () => --active)
     const x = Number(req.url.split('/').at(-2))
+    res.setHeader('Content-Type','image/jpeg')
     if (payload) {
+      payload[0] = 255
+      payload[1] = 216
       if (x >= 12) afterProbes = Math.max(afterProbes, active)
       const timer = setTimeout(() => res.end(payload), 25)
       res.on('close', () => clearTimeout(timer))
@@ -90,7 +93,7 @@ async function test() {
     if (x === 5) { res.writeHead(302, {Location: '/forbidden'}); res.end(); return }
     if (x === 6) { res.writeHead(200); res.write(Buffer.alloc(524288)); res.end('!'); return }
     if (x === 2 || x === 3) { res.writeHead(x === 2 ? 404 : 503); res.end(); return }
-    const timer = setTimeout(() => res.end(Buffer.from([x, x + 1])), x === 0 ? 120 : 1)
+    const timer = setTimeout(() => res.end(Buffer.from([255, 216, x, x + 1])), x === 0 ? 120 : 1)
     res.on('close', () => clearTimeout(timer))
   })
   source.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)) })
@@ -117,7 +120,7 @@ async function test() {
     const receipts = []
     await Promise.all([request([0, 1, 2, 3]).promise, request([4, 5, 6]).promise])
     assert(receipts.findIndex(r => r[0] === 1) < receipts.findIndex(r => r[0] === 0))
-    assert.deepEqual(receipts.sort((a, b) => a[0] - b[0]), [[0, 200, [0, 1]], [1, 200, [1, 2]],
+    assert.deepEqual(receipts.sort((a, b) => a[0] - b[0]), [[0, 200, [255,216,0,1]], [1, 200, [255,216,1,2]],
       [2, 404, []], [3, 503, []], [4, 502, []], [5, 502, []], [6, 502, []]])
     assert.deepEqual(paths.slice().sort(), Array.from({length:7}, (_, x) => endpoint + '4/' + x + '/2.jpg'))
     assert.equal(peak, 2)

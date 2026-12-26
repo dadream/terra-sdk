@@ -2,10 +2,11 @@
 
 #include "availability_index.hpp"
 
+#include <terra/codec/cbdam_height.hpp>
 #include <terra/core/grid.hpp>
 #include <terra/core/metadata.hpp>
 
-#include <vic/vfs/repository.hpp>
+#include <vic/vfs/db_repository.hpp>
 #include <vic/xml/document.hpp>
 
 #include <algorithm>
@@ -99,10 +100,10 @@ std::string json_escape(const std::string& value) {
   return output.str();
 }
 
-std::uint64_t fnv1a64(const std::vector<std::uint8_t>& payload) {
+std::uint64_t fnv1a64(const std::uint8_t* payload, std::size_t size) {
   std::uint64_t hash = UINT64_C(14695981039346656037);
-  for (std::uint8_t value : payload) {
-    hash ^= value;
+  for (std::size_t i = 0; i < size; ++i) {
+    hash ^= payload[i];
     hash *= UINT64_C(1099511628211);
   }
   return hash;
@@ -116,14 +117,32 @@ std::string hex64(std::uint64_t value) {
 }
 
 std::string checksum(const std::vector<std::uint8_t>& payload) {
-  return std::string(checksum_prefix) + hex64(fnv1a64(payload));
+  return std::string(checksum_prefix) + hex64(fnv1a64(payload.data(), payload.size()));
 }
 
-std::string etag(const std::vector<std::uint8_t>& payload) {
-  std::ostringstream output;
-  output << '"' << "fnv1a64-" << hex64(fnv1a64(payload)) << '-'
-         << payload.size() << '"';
-  return output.str();
+http_response payload_response(const std::uint8_t* data, std::size_t size,
+                               const std::string& type, bool head,
+                               const std::string& if_none_match, bool immutable = true) {
+  const std::string hash = hex64(fnv1a64(data, size));
+  const std::string length = std::to_string(size);
+  const std::string etag = "\"fnv1a64-" + hash + "-" + length + "\"";
+  http_response response;
+  set_header(response, "Content-Length", length);
+  set_header(response, "X-Terra-Format-Version", "1");
+  set_header(response, "X-Terra-Checksum", std::string(checksum_prefix) + hash);
+  set_header(response, "ETag", etag);
+  set_header(response, "Cache-Control", immutable ?
+      "public, max-age=31536000, immutable" : "public, max-age=60");
+  set_header(response, "X-Content-Type-Options", "nosniff");
+  if (if_none_match == etag) {
+    response.status = 304;
+    response.content_type.clear();
+  } else {
+    response.status = 200;
+    response.content_type = type;
+    if (!head) response.body.assign(data, data + size);
+  }
+  return response;
 }
 
 bool parse_size(const std::string& value, std::size_t& result) {
@@ -213,7 +232,7 @@ http_response problem(int status, const std::string& code,
   return response;
 }
 
-http_response prefix_closed_patch_not_found(bool root) {
+http_response prefix_closed_patch_not_found() {
   http_response response;
   response.status = 404;
   response.content_type = problem_media_type;
@@ -221,8 +240,7 @@ http_response prefix_closed_patch_not_found(bool root) {
       std::string("{\"error\":{") +
       "\"code\":\"patch_not_found\"," +
       "\"message\":" +
-      json_escape(root ? "root patch was not found"
-                       : "detail patch was not found") +
+      json_escape("detail patch was not found") +
       ",\"descendants\":\"none\"}}\n";
   response.body = bytes(body);
   set_header(response, "Cache-Control",
@@ -442,7 +460,7 @@ std::string manifest_json(const terrain_dataset_config& config,
     output << '\n' << "  ";
   }
   output << "]";
-  if (availability.prefix_closed) {
+  if (config.prefix_closed) {
     output << ",\n  \"availability\": "
            << format_availability_json(availability);
   }
@@ -463,55 +481,41 @@ class terrain_service::implementation {
   terrain_dataset_config config;
   core::dataset_metadata metadata;
   std::size_t root_count = 0U;
+  std::vector<core::grid_point> required_roots;
+  std::vector<std::uint8_t> manifest;
   availability_summary availability;
-  vic::vfs::repository root_repository;
-  vic::vfs::repository detail_repository;
+  vic::vfs::db_repository root_repository;
+  vic::vfs::db_repository detail_repository;
   std::vector<texture_asset> texture_assets;
   bool opened = false;
 
   http_response record_response(bool root, const core::grid_point& key,
                                 bool head,
                                 const std::string& if_none_match) const {
-    const vic::vfs::repository& repository =
+    const vic::vfs::db_repository& repository =
         root ? root_repository : detail_repository;
-    const vic::vfs::repository::key_t repository_key(
+    const vic::vfs::db_repository::key_t repository_key(
         key[0], key[1], key[2]);
-    if (!repository.has_data(repository_key)) {
-      if (config.prefix_closed) {
-        return prefix_closed_patch_not_found(root);
+    using status = vic::vfs::db_repository::read_status;
+    std::uint32_t size = 0U;
+    const std::uint8_t* data = nullptr;
+    const auto result = repository.lookup(repository_key, data, size);
+    if (result == status::missing) {
+      if (root && std::find(required_roots.begin(), required_roots.end(), key) !=
+                      required_roots.end()) {
+        return problem(500, "repository_read_failed", "required root is missing");
       }
+      if (!root && availability.prefix_closed) return prefix_closed_patch_not_found();
       return problem(404, "patch_not_found",
-                     root ? "root patch was not found"
-                          : "detail patch was not found");
+                     root ? "root patch was not found" : "detail patch was not found");
     }
-    vic::vfs::repository::uint32_t size = 0U;
-    const std::uint8_t* data = repository.get_data(repository_key, size);
-    if (!data || size == 0U) {
-      return problem(500, "repository_read_failed",
-                     "repository returned an invalid patch record");
+    const auto dimension = metadata.patch_dimension + (root ? 1U : 0U);
+    const auto check = config.verify_records ? codec::verify_cbdam_height_record_patch
+                                             : codec::validate_cbdam_height_record_patch;
+    if (result == status::error || check(data, size, dimension) != codec::decode_status::ok) {
+      return problem(500, "repository_read_failed", "unable to read a valid patch record");
     }
-
-    http_response response;
-    response.status = 200;
-    response.content_type = patch_media_type;
-    const std::vector<std::uint8_t> payload(data, data + size);
-    const std::string response_etag = etag(payload);
-    set_header(response, "Content-Length", std::to_string(payload.size()));
-    set_header(response, "X-Terra-Format-Version", "1");
-    set_header(response, "X-Terra-Checksum", checksum(payload));
-    set_header(response, "ETag", response_etag);
-    set_header(response, "Cache-Control",
-               "public, max-age=31536000, immutable");
-    set_header(response, "X-Content-Type-Options", "nosniff");
-    if (!if_none_match.empty() && if_none_match == response_etag) {
-      response.status = 304;
-      response.content_type.clear();
-      return response;
-    }
-    if (!head) {
-      response.body = payload;
-    }
-    return response;
+    return payload_response(data, size, patch_media_type, head, if_none_match);
   }
 
   http_response texture_response(const std::string& id, bool head,
@@ -523,27 +527,8 @@ class terrain_service::implementation {
       return problem(404, "texture_not_found", "texture was not found");
     }
 
-    http_response response;
-    response.status = 200;
-    response.content_type = asset->content_type;
-    const std::string response_etag = etag(asset->payload);
-    set_header(response, "Content-Length",
-               std::to_string(asset->payload.size()));
-    set_header(response, "X-Terra-Format-Version", "1");
-    set_header(response, "X-Terra-Checksum", checksum(asset->payload));
-    set_header(response, "ETag", response_etag);
-    set_header(response, "Cache-Control",
-               "public, max-age=31536000, immutable");
-    set_header(response, "X-Content-Type-Options", "nosniff");
-    if (!if_none_match.empty() && if_none_match == response_etag) {
-      response.status = 304;
-      response.content_type.clear();
-      return response;
-    }
-    if (!head) {
-      response.body = asset->payload;
-    }
-    return response;
+    return payload_response(asset->payload.data(), asset->payload.size(),
+                            asset->content_type, head, if_none_match);
   }
 };
 
@@ -661,19 +646,104 @@ bool terrain_service::open(const terrain_dataset_config& config,
     error = "unable to open terrain detail repository";
     return false;
   }
-  if (config.prefix_closed) {
-    implementation_->availability = build_availability_index(
-        implementation_->metadata, implementation_->root_repository,
-        implementation_->detail_repository, config.maximum_level);
+  auto& state = *implementation_;
+  if (state.metadata.transform == core::coordinate_transform_kind::planar) {
+    state.required_roots.push_back(core::planar_root().id());
+  } else {
+    for (const auto& root : core::cylindrical_roots()) state.required_roots.push_back(root.id());
   }
-  implementation_->config = config;
-  implementation_->opened = true;
+  if (config.prefix_closed) {
+    try {
+      state.availability = build_availability_index(state.metadata, state.root_repository,
+                                                   state.detail_repository, config.maximum_level);
+    } catch (const std::exception& exception) {
+      error = exception.what();
+      return false;
+    }
+  }
+  state.config = config;
+  state.manifest = bytes(manifest_json(config, state.metadata, state.root_count, state.availability));
+  state.opened = true;
+  if (!ready()) {
+    state.opened = false;
+    error = "required terrain roots are missing or unreadable";
+    return false;
+  }
   error.clear();
   return true;
 }
 
 bool terrain_service::is_open() const {
   return implementation_ && implementation_->opened;
+}
+
+bool terrain_service::open_reader(const terrain_service& primary, std::string& error) {
+  if (this == &primary || !primary.is_open()) {
+    error = "invalid primary terrain reader";
+    return false;
+  }
+  const auto& source = *primary.implementation_;
+  auto config = source.config;
+  config.prefix_closed = false;
+  if (!open(config, error)) return false;
+  implementation_->config.prefix_closed = source.config.prefix_closed;
+  implementation_->availability = source.availability;
+  implementation_->manifest = source.manifest;
+  return true;
+}
+
+bool terrain_service::ready() const {
+  if (!is_open()) return false;
+  const auto& state = *implementation_;
+  for (const auto& id : state.required_roots) {
+    const vic::vfs::db_repository::key_t key(id[0], id[1], id[2]);
+    std::uint32_t size = 0;
+    const std::uint8_t* data = nullptr;
+    if (state.root_repository.lookup(key, data, size) != vic::vfs::db_repository::read_status::found ||
+        codec::verify_cbdam_height_record_patch(data, size, state.metadata.patch_dimension + 1U) !=
+            codec::decode_status::ok) return false;
+    const auto detail = state.detail_repository.lookup(key, data, size);
+    if (detail == vic::vfs::db_repository::read_status::error ||
+        (detail == vic::vfs::db_repository::read_status::found &&
+         codec::verify_cbdam_height_record_patch(data, size, state.metadata.patch_dimension) !=
+             codec::decode_status::ok)) return false;
+  }
+  return true;
+}
+
+bool terrain_service::export_index(const std::string& output_base, int bootstrap_level,
+                                   std::string& error) const {
+  if (!is_open() || output_base.empty()) {
+    error = "missing terrain dataset or index destination";
+    return false;
+  }
+  const auto& state = *implementation_;
+  try {
+    const auto summary = state.config.prefix_closed ? state.availability :
+        build_availability_index(state.metadata, state.root_repository,
+                                 state.detail_repository, state.config.maximum_level);
+    const auto boot = build_bootstrap(state.metadata, state.root_repository,
+                                      state.detail_repository, bootstrap_level);
+    std::ofstream binary(output_base + ".bootstrap.bin", std::ios::binary);
+    binary.write(reinterpret_cast<const char*>(boot.data()), boot.size());
+    binary.close();
+    if (!binary) {
+      error = "failed to write bootstrap binary";
+      return false;
+    }
+    std::ofstream json(output_base + ".availability.json", std::ios::binary);
+    json << format_availability_json(summary) << '\n';
+    json.close();
+    if (!json) {
+      error = "failed to write availability metadata";
+      return false;
+    }
+  } catch (const std::exception& exception) {
+    error = exception.what();
+    return false;
+  }
+  error.clear();
+  return true;
 }
 
 const core::dataset_metadata& terrain_service::metadata() const {
@@ -706,28 +776,9 @@ http_response terrain_service::handle(const http_request& request) const {
   const std::string if_none_match =
       header_value(request.headers, "If-None-Match");
   if (segments.size() == 5U && segments[4] == "manifest") {
-    const std::vector<std::uint8_t> payload = bytes(manifest_json(
-        implementation_->config, implementation_->metadata,
-        implementation_->root_count, implementation_->availability));
-    const std::string response_etag = etag(payload);
-    http_response response;
-    response.status = 200;
-    response.content_type = manifest_media_type;
-    set_header(response, "Content-Length", std::to_string(payload.size()));
-    set_header(response, "X-Terra-Format-Version", "1");
-    set_header(response, "X-Terra-Checksum", checksum(payload));
-    set_header(response, "ETag", response_etag);
-    set_header(response, "Cache-Control", "public, max-age=60");
-    set_header(response, "X-Content-Type-Options", "nosniff");
-    if (!if_none_match.empty() && if_none_match == response_etag) {
-      response.status = 304;
-      response.content_type.clear();
-      return response;
-    }
-    if (!head) {
-      response.body = payload;
-    }
-    return response;
+    const auto& payload = implementation_->manifest;
+    return payload_response(payload.data(), payload.size(), manifest_media_type,
+                            head, if_none_match, false);
   }
 
   if (segments.size() == 6U && segments[4] == "textures") {
@@ -747,8 +798,10 @@ http_response terrain_service::handle(const http_request& request) const {
     return problem(400, "malformed_patch_key",
                    "patch key must contain three bounded decimal integers");
   }
-  return implementation_->record_response(
+  auto response = implementation_->record_response(
       segments[4] == "roots", key, head, if_none_match);
+  if (head) response.body.clear();
+  return response;
 }
 
 }  // namespace service

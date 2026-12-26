@@ -1,5 +1,10 @@
 # Lighthouse Deployment
 
+Use the [incremental gateway deployment](gateway/README.md) for the shared
+49 host. Its live edge also serves independent applications. The legacy
+provisioning commands below replace files and are for the original dedicated
+environment only.
+
 This deployment runs the two terrain services and the imagery service on the
 `terra` SSH host. Caddy exposes one HTTPS origin, `https://terra.tapirs.top`,
 and manages its TLS certificate automatically.

@@ -2,21 +2,32 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
-#include <signal.h>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <system_error>
+#include <thread>
+#include <vector>
 
 namespace {
 
-volatile sig_atomic_t stop_requested = 0;
+static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal handling requires a lock-free flag");
+std::atomic<int> stop_requested{0};
 
 void request_stop(int) {
   stop_requested = 1;
@@ -30,7 +41,12 @@ struct options {
   int minimum_level = 0;
   int maximum_level = 30;
   int maximum_requests = 0;
+  int workers = 1;
+  int timeout_ms = 5000;
+  std::string export_index;
+  int bootstrap_level = 4;
   bool prefix_closed = false;
+  bool verify_records = false;
   terra::service::texture_descriptor texture;
   bool has_texture = false;
 };
@@ -90,7 +106,12 @@ void print_usage(const char* program) {
       << "  --min-level LEVEL          Dataset minimum level\n"
       << "  --max-level LEVEL          Dataset maximum level\n"
       << "  --max-requests COUNT       Exit after COUNT requests; 0 is unlimited\n"
-      << "  --prefix-closed            Enable v1.1 availability index & 404 descendant hints\n"
+      << "  --workers COUNT            Independent DB readers, 1..16 (default 1)\n"
+      << "  --timeout-ms MS            Connection deadline, 100..30000 (default 5000)\n"
+      << "  --prefix-closed            Scan all keys before enabling descendant hints\n"
+      << "  --verify-records           Validate full compressed records on every read\n"
+      << "  --export-index BASE        Export BASE.availability.json and BASE.bootstrap.bin, then exit\n"
+      << "  --bootstrap-level LEVEL    Export roots and detail levels 0..LEVEL, 0..4 (default 4)\n"
       << "  --texture-id ID            Optional texture descriptor ID\n"
       << "  --texture-kind KIND        Optional texture descriptor kind\n"
       << "  --texture-manifest URL     Optional imagery manifest URL\n"
@@ -149,8 +170,22 @@ bool parse_options(int argc, char** argv, options& result) {
                      result.maximum_requests)) {
         return false;
       }
+    } else if (argument == "--workers") {
+      if (!take_value(argc, argv, index, value) ||
+          !parse_int(value, 1, 16, result.workers)) return false;
+    } else if (argument == "--timeout-ms") {
+      if (!take_value(argc, argv, index, value) ||
+          !parse_int(value, 100, 30000, result.timeout_ms)) return false;
+    } else if (argument == "--export-index") {
+      if (!take_value(argc, argv, index, result.export_index) ||
+          result.export_index.empty()) return false;
+    } else if (argument == "--bootstrap-level") {
+      if (!take_value(argc, argv, index, value) ||
+          !parse_int(value, 0, 4, result.bootstrap_level)) return false;
     } else if (argument == "--prefix-closed") {
       result.prefix_closed = true;
+    } else if (argument == "--verify-records") {
+      result.verify_records = true;
     } else if (argument == "--texture-id") {
       if (!take_value(argc, argv, index, result.texture.id)) {
         return false;
@@ -205,12 +240,35 @@ std::string trim(const std::string& value) {
   return value.substr(begin, end - begin + 1U);
 }
 
-bool read_request(int socket, terra::service::http_request& request) {
+using clock_type = std::chrono::steady_clock;
+struct connection {
+  int fd;
+  clock_type::time_point deadline;
+};
+
+// A single deadline covers queueing plus all reads and writes. A client
+// sending headers one byte at a time cannot keep extending its lease.
+bool wait_for_socket(const connection& client, short events) {
+  while (!stop_requested) {
+    const auto left = client.deadline - clock_type::now();
+    if (left <= clock_type::duration::zero()) return false;
+    const int ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(left).count());
+    pollfd status{client.fd, events, 0};
+    const int result = poll(&status, 1, std::min(100, ms + 1));
+    if (result > 0) return (status.revents & events) != 0;
+    if (result < 0 && errno != EINTR) return false;
+  }
+  return false;
+}
+
+bool read_request(const connection& client, terra::service::http_request& request) {
   std::string input;
   input.reserve(4096U);
   char buffer[2048];
   while (input.find("\r\n\r\n") == std::string::npos) {
-    const ssize_t count = recv(socket, buffer, sizeof(buffer), 0);
+    if (!wait_for_socket(client, POLLIN)) return false;
+    const ssize_t count = recv(client.fd, buffer, sizeof(buffer), MSG_DONTWAIT);
+    if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
     if (count <= 0) {
       return false;
     }
@@ -268,11 +326,13 @@ const char* reason_phrase(int status) {
   }
 }
 
-bool send_all(int socket, const std::uint8_t* data, std::size_t size) {
+bool send_all(const connection& client, const std::uint8_t* data, std::size_t size) {
   std::size_t sent = 0U;
   while (sent < size) {
+    if (!wait_for_socket(client, POLLOUT)) return false;
     const ssize_t count =
-        send(socket, data + sent, size - sent, MSG_NOSIGNAL);
+        send(client.fd, data + sent, size - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (count < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
     if (count <= 0) {
       return false;
     }
@@ -281,7 +341,7 @@ bool send_all(int socket, const std::uint8_t* data, std::size_t size) {
   return true;
 }
 
-bool send_response(int socket, const terra::service::http_response& response) {
+bool send_response(const connection& client, const terra::service::http_response& response) {
   std::ostringstream headers;
   headers << "HTTP/1.1 " << response.status << ' '
           << reason_phrase(response.status) << "\r\n"
@@ -295,13 +355,13 @@ bool send_response(int socket, const terra::service::http_response& response) {
   }
   headers << "\r\n";
   const std::string header_text = headers.str();
-  if (!send_all(socket,
+  if (!send_all(client,
                 reinterpret_cast<const std::uint8_t*>(header_text.data()),
                 header_text.size())) {
     return false;
   }
   return response.body.empty() ||
-         send_all(socket, response.body.data(), response.body.size());
+         send_all(client, response.body.data(), response.body.size());
 }
 
 terra::service::http_response health_response(const std::string& dataset_id) {
@@ -316,6 +376,99 @@ terra::service::http_response health_response(const std::string& dataset_id) {
                                 std::to_string(response.body.size()));
   return response;
 }
+
+terra::service::http_response failure(int status, const std::string& code) {
+  terra::service::http_response response;
+  response.status = status;
+  const std::string body = "{\"error\":{\"code\":\"" + code + "\"}}\n";
+  response.body.assign(body.begin(), body.end());
+  response.headers.emplace_back("Cache-Control", "no-store");
+  response.headers.emplace_back("Content-Length", std::to_string(response.body.size()));
+  return response;
+}
+
+terra::service::http_response dispatch(const connection& client,
+    const terra::service::terrain_service& service, const std::string& dataset) {
+  terra::service::http_request request;
+  if (!read_request(client, request)) return failure(400, "malformed_request");
+  if (request.method == "GET" &&
+      (request.target == "/healthz" || request.target == "/readyz")) {
+    if (request.target == "/readyz" && !service.ready()) {
+      return failure(503, "dataset_unavailable");
+    }
+    return health_response(dataset);
+  }
+  auto response = service.handle(request);
+  if (request.method == "HEAD") response.body.clear();
+  return response;
+}
+
+// The listener owns admission. Each thread uses exactly one independent,
+// read-only pair of Berkeley DB handles for its entire lifetime.
+class request_pool {
+ public:
+  explicit request_pool(std::size_t workers) : capacity_(std::max<std::size_t>(32U, 8U * workers)) {
+    threads_.reserve(workers);
+  }
+
+  ~request_pool() { finish(); }
+
+  void start(const terra::service::terrain_service& reader, const std::string& dataset) {
+    threads_.emplace_back([this, &reader, &dataset] {
+      for (;;) {
+        connection client{};
+        {
+          std::unique_lock<std::mutex> lock(mutex_);
+          changed_.wait(lock, [this] { return done_ || !queue_.empty(); });
+          if (queue_.empty()) return;
+          client = queue_.front();
+          queue_.pop_front();
+        }
+        if (!stop_requested) {
+          const auto response = dispatch(client, reader, dataset);
+          if (!send_response(client, response) || response.status >= 500) ++errors;
+          else if (response.status >= 400) ++client_errors;
+        }
+        close(client.fd);
+      }
+    });
+  }
+
+  void submit(const connection& client) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (queue_.size() < capacity_) {
+        queue_.push_back(client);
+        changed_.notify_one();
+        return;
+      }
+    }
+    ++overloaded;
+    send_response({client.fd, clock_type::now() + std::chrono::milliseconds(10)},
+                  failure(503, "service_busy"));
+    close(client.fd);
+  }
+
+  void finish() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      done_ = true;
+    }
+    changed_.notify_all();
+    for (auto& worker : threads_) if (worker.joinable()) worker.join();
+  }
+
+  std::atomic<std::uint64_t> errors{0}, client_errors{0};
+  std::uint64_t overloaded = 0;
+
+ private:
+  const std::size_t capacity_;
+  bool done_ = false;
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  std::deque<connection> queue_;
+  std::vector<std::thread> threads_;
+};
 
 }  // namespace
 
@@ -333,6 +486,7 @@ int main(int argc, char** argv) {
   config.minimum_level = parsed.minimum_level;
   config.maximum_level = parsed.maximum_level;
   config.prefix_closed = parsed.prefix_closed;
+  config.verify_records = parsed.verify_records;
   if (parsed.has_texture) {
     config.textures.push_back(parsed.texture);
   }
@@ -345,7 +499,25 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  const int server = socket(AF_INET, SOCK_STREAM, 0);
+  if (!parsed.export_index.empty()) {
+    if (!service.export_index(parsed.export_index, parsed.bootstrap_level, error)) {
+      std::cerr << "[terrain-service][error] index_export_failed reason=" << error << '\n';
+      return 1;
+    }
+    std::cout << "[terrain-service] index_exported dataset=" << parsed.dataset_id
+              << " bootstrap_level=" << parsed.bootstrap_level << '\n';
+    return 0;
+  }
+
+  std::vector<terra::service::terrain_service> readers(parsed.workers);
+  readers.front() = std::move(service);
+  for (int i = 1; i < parsed.workers; ++i) {
+    if (!readers[i].open_reader(readers.front(), error)) {
+      std::cerr << "[terrain-service][error] startup_failed reason=" << error << '\n';
+      return 1;
+    }
+  }
+  const int server = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
   if (server < 0) {
     std::cerr << "[terrain-service][error] socket_failed\n";
     return 1;
@@ -369,7 +541,7 @@ int main(int argc, char** argv) {
   }
   if (bind(server, reinterpret_cast<const sockaddr*>(&address),
            sizeof(address)) != 0 ||
-      listen(server, 16) != 0) {
+      listen(server, 128) != 0) {
     std::cerr << "[terrain-service][error] listen_failed\n";
     close(server);
     return 1;
@@ -385,75 +557,46 @@ int main(int argc, char** argv) {
     close(server);
     return 1;
   }
+  request_pool pool(readers.size());
+  try {
+    for (auto& reader : readers) pool.start(reader, parsed.dataset_id);
+  } catch (const std::system_error&) {
+    std::cerr << "[terrain-service][error] thread_creation_failed\n";
+    close(server);
+    return 1;
+  }
   std::cout << "[terrain-service] ready address=" << parsed.bind_address
-            << " port=" << parsed.port
-            << " dataset=" << parsed.dataset_id << '\n';
+            << " port=" << parsed.port << " dataset=" << parsed.dataset_id
+            << " workers=" << parsed.workers << " timeout_ms=" << parsed.timeout_ms << '\n';
   std::cout.flush();
 
-  int request_count = 0;
-  int client_error_count = 0;
-  int error_count = 0;
-  while (!stop_requested &&
-         (parsed.maximum_requests == 0 ||
-          request_count < parsed.maximum_requests)) {
-    sockaddr_in client_address;
-    socklen_t client_size = sizeof(client_address);
-    const int client =
-        accept(server, reinterpret_cast<sockaddr*>(&client_address),
-               &client_size);
+  std::uint64_t accepted = 0;
+  bool failed = false;
+  while (!stop_requested && (!parsed.maximum_requests ||
+         accepted < static_cast<std::uint64_t>(parsed.maximum_requests))) {
+    pollfd status{server, POLLIN, 0};
+    const int result = poll(&status, 1, 100);
+    if (result == 0 || (result < 0 && errno == EINTR)) continue;
+    if (result < 0 || !(status.revents & POLLIN)) {
+      failed = true;
+      break;
+    }
+    const int client = accept(server, nullptr, nullptr);
     if (client < 0) {
-      if (errno == EINTR) {
-        if (stop_requested) {
-          break;
-        }
-        continue;
-      }
-      std::cerr << "[terrain-service][error] accept_failed\n";
-      close(server);
-      return 1;
+      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK ||
+          errno == ECONNABORTED) continue;
+      failed = true;
+      break;
     }
-
-    terra::service::http_request request;
-    terra::service::http_response response;
-    if (read_request(client, request)) {
-      if (request.method == "GET" &&
-          (request.target == "/healthz" || request.target == "/readyz")) {
-        response = health_response(parsed.dataset_id);
-      } else {
-        response = service.handle(request);
-      }
-    } else {
-      request.method = "INVALID";
-      request.target = "<malformed>";
-      response.status = 400;
-      response.content_type = "application/problem+json";
-      const std::string body =
-          "{\"error\":{\"code\":\"malformed_request\","
-          "\"message\":\"unable to parse HTTP request\"}}\n";
-      response.body.assign(body.begin(), body.end());
-      response.headers.emplace_back("Cache-Control", "no-store");
-      response.headers.emplace_back("Content-Length",
-                                    std::to_string(response.body.size()));
-    }
-    const bool sent = send_response(client, response);
-    close(client);
-    ++request_count;
-    if (response.status >= 500) {
-      ++error_count;
-      std::cerr << "[terrain-service][error] request_failed status="
-                << response.status << '\n';
-    } else if (response.status >= 400) {
-      ++client_error_count;
-    }
-    if (!sent) {
-      ++error_count;
-      std::cerr << "[terrain-service][error] response_write_failed\n";
-    }
+    ++accepted;
+    pool.submit({client, clock_type::now() + std::chrono::milliseconds(parsed.timeout_ms)});
   }
-
   close(server);
-  std::cout << "[terrain-service] stopped requests=" << request_count
-            << " client_errors=" << client_error_count
-            << " errors=" << error_count << '\n';
-  return 0;
+  pool.finish();
+  if (failed) std::cerr << "[terrain-service][error] accept_failed\n";
+  std::cout << "[terrain-service] stopped requests=" << accepted
+            << " client_errors=" << pool.client_errors
+            << " errors=" << pool.errors
+            << " overloaded=" << pool.overloaded << '\n';
+  return failed ? 1 : 0;
 }

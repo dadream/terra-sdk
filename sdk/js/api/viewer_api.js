@@ -367,6 +367,8 @@ class TerraViewer {
       invariant(Number.isInteger(value.terrainDataMaxLevel) && value.terrainDataMaxLevel >= 0 &&
         value.terrainDataMaxLevel < 40, 'terrainDataMaxLevel must be an integer between 0 and 39')
     }
+    invariant(value.terrainBootstrap === undefined || typeof value.terrainBootstrap === 'boolean',
+      'terrainBootstrap must be a boolean')
     if (value.cacheMode !== undefined) {
       invariant(['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'].includes(value.cacheMode),
         'cacheMode is invalid')

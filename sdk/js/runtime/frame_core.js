@@ -291,7 +291,7 @@ const coreMethods={
       coreContinuationBytes:this.coreContinuationBytes,coreArenaBytes:this.coreArenaBytes,coreDrained:this.coreDrained,
       terrainPhysicalInFlight:this.terrainPhysicalInFlight,terrainConcurrentRequests:this.terrainConcurrentRequests,
       imageryConcurrentRequests:this.imageryConcurrentRequests,
-      terrainCache:{negativeEntries:this.terrainNegativeCount,negativeHits:this.terrainNegativeHits,
+      terrainCache:{bootstrap:this.terrainBootstrap,negativeEntries:this.terrainNegativeCount,negativeHits:this.terrainNegativeHits,
         negativeBytes:this.terrainNegativeCount*NEG_BYTES,workspaceBytes:this.terrainFetchBytes,
         http200:this.terrainHttp200,http404:this.terrainHttp404},
       core:this.core&&this.core.stats()}

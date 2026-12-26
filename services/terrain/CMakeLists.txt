@@ -23,6 +23,7 @@ if(TERRA_SDK_ENABLE_TERRAIN_SERVICE)
             terra_sdk_project_options
             terra_core
         PRIVATE
+            terra_codec
             vic_core_vfs
             vic_base_xml)
     target_include_directories(terra_terrain_service_core
@@ -32,7 +33,8 @@ if(TERRA_SDK_ENABLE_TERRAIN_SERVICE)
 
     terra_sdk_add_executable(terra_terrain_service
         SOURCES src/main.cpp
-        PUBLIC_DEPS terra_terrain_service_core)
+        PUBLIC_DEPS terra_terrain_service_core
+        PRIVATE_DEPS Threads::Threads)
     set_target_properties(terra_terrain_service PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
@@ -70,6 +72,17 @@ if(TERRA_SDK_ENABLE_TERRAIN_SERVICE)
             NAME terra_terrain_availability_index_test
             COMMAND terra_terrain_availability_index_test
                 "${TERRA_SDK_SOURCE_ROOT}/testdata/datasets/ps_1k/reference/terrain")
+
+        find_program(TERRA_TERRAIN_PYTHON NAMES python3)
+        if(TERRA_TERRAIN_PYTHON)
+            add_test(
+                NAME terra_terrain_server_test
+                COMMAND "${TERRA_TERRAIN_PYTHON}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/terrain_server_test.py"
+                    "$<TARGET_FILE:terra_terrain_service>"
+                    "$<TARGET_FILE:terra_web_fixture_repository>")
+            set_tests_properties(terra_terrain_server_test PROPERTIES TIMEOUT 45)
+        endif()
     endif()
 
     message(STATUS

@@ -178,8 +178,9 @@ class FramePipeline {
   // Delivery still goes through the regular image admission and decode path.
   requestImageBatch(source, requests, ready) {
     const owner = this.sources.get(source)
-    // The v1 batch envelope carries no per-tile response headers.
-    if (!owner?.active || owner.requiresImageHeaders || !requests.length || requests.length > 512) return null
+    if (!owner?.active || !requests.length || requests.length > 512) return null
+    // Provider adapters must explicitly negotiate per-tile availability.
+    if (owner.requiresImageHeaders && !requests.every(r => owner.transport.canBatch?.(r.url))) return null
     const maxBytes = requests[0].maxBytes
     const workspaceBytes = 1048576 + 65536 + maxBytes
     if (!this.canStartInput(owner, true) || !this.canReserveInputWorkspace(workspaceBytes) ||

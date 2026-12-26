@@ -76,7 +76,7 @@ if (web.schema !== 'terra.web-release.v1' || web.version !== release.version ||
   throw Error('Web archive and demo runtime metadata differ')
 for (const file of ['terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.wasm']) {
   const bytes = fs.readFileSync(path.join(output, 'assets', file))
-  if (bytes.includes('x-terra-imagery-stream') || bytes.includes('application/vnd.terra.tiles-v1'))
+  if (bytes.includes('x-terra-imagery-stream') || bytes.includes('application/vnd.terra.tiles-v'))
     throw Error('Workstation imagery protocol leaked into ' + file)
   const actual = hash(bytes)
   // A matching archive entry must fit in exactly the bytes served by the demo.

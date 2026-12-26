@@ -11,6 +11,7 @@ const {demandOptions} = require('../terrain/ground_points')
 const {raiseEye, limitOrbitTilt, samePose, evaluatedCamera} = require('../camera/camera_clearance')
 const {FrameCoordinator} = require('./frame_coordinator')
 const {TerrainScene} = require('../terrain/terrain_scene')
+const {loadTerrainBootstrap} = require('../terrain/terrain_bootstrap')
 const {referenceManifest, referenceTransport, noTerrain, noTerrainQuery} = require('../terrain/reference_sphere')
 const {pickDisplayedGround} = require('../terrain/pick_ground')
 const {manifestForImagerySource, globeImageryKinds, planarImageryKinds} = require('../imagery/manifest_source')
@@ -35,7 +36,15 @@ function modelManifest(raw, options) {
   const manifest = (globe ? validateManifest : validatePlanarManifest)(data, custom ? options.imagery.id : options.textureId)
   manifest.contentRevision = raw.content_revision
   manifest.heightSafety = raw.height_safety
-  manifest.declaredMaximumDataLevel = raw.levels && raw.levels.maximum
+  // DETAIL at level N refines the height surface to N+1. Only an explicit
+  // reconstruction ceiling can stop both rendering and independent queries.
+  const a = raw.availability
+  const available = [a?.max_reconstructable_level, a?.data_max_level, a?.max_data_level]
+    .find(n => Number.isInteger(n) && n >= 0 && n < 40)
+  manifest.declaredMaximumDataLevel = Math.min(manifest.maximumDataLevel,
+    available ?? 39, options.terrainDataMaxLevel ?? 39)
+  if (globe && options.terrain !== false && options.terrainBootstrap !== false && raw.bootstrap)
+    manifest.bootstrap = raw.bootstrap
   return manifest
 }
 
@@ -126,6 +135,8 @@ class LightweightViewerRuntime extends ViewCamera {
     if (this.scene.pipeline) this.scene.pipeline.interactionActive = false
     this.renderer = {setImagerySource: (descriptor, url) => this.scene.setImagerySource(descriptor, url),
       setOverlays: value => { this.scene.overlays = value; this.scene.scheduleFrame() }}
+    if (manifest.bootstrap)
+      this.scene.pipeline.terrainBootstrap = await loadTerrainBootstrap(this.scene, manifest.bootstrap, options.serviceOrigin)
     this.refresh()
   }
 

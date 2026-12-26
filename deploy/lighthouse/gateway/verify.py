@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""One bounded canary. All requests use a fresh socket and close it even on exceptions."""
+import hashlib
+import http.client
+import ipaddress
+import json
+from pathlib import Path
+import struct
+import sys
+from urllib.parse import urlsplit
+
+from benchmark_terrain_service import records, fnv64
+
+
+def verify(host, port, origin, candidate):
+    if not ipaddress.ip_address(host).is_private or sys.flags.optimize:
+        raise ValueError('Verification requires a local address and enabled checks')
+    parsed = urlsplit(origin)
+    assert parsed.scheme == 'http' and parsed.netloc == '49.233.185.96'
+
+    def fetch(route, status=200, *, tag=None, body=None):
+        headers = {'Host': parsed.netloc, 'Connection': 'close', 'Accept-Encoding': 'identity'}
+        if tag:
+            headers['If-None-Match'] = tag
+        if body:
+            headers.update({'Origin': origin, 'Content-Type': 'application/vnd.terra.tiles-v1'})
+        conn = http.client.HTTPConnection(host, port, timeout=8)
+        try:
+            conn.request('POST' if body else 'GET', route, body=body, headers=headers)
+            with conn.getresponse() as response:
+                payload = response.read(8 * 1024 * 1024 + 1)
+                assert response.status == status, (route, response.status, status)
+                assert len(payload) <= 8 * 1024 * 1024
+                return payload, {k.lower(): v for k, v in response.getheaders()}
+        finally:
+            conn.close()
+
+    for asset in ('/assets/release.json', '/assets/terra_sdk.wasm', '/assets/terra_worker.js',
+                  '/assets/terra_browser_bundle.js', '/demo/app.js', '/demo/imagery_stream.js'):
+        assert fetch(asset)[0] == Path('site' + asset).read_bytes(), asset
+    release = json.loads(Path('site/assets/release.json').read_bytes())
+    for key in ('web', 'source', 'npm'):
+        assert hashlib.sha256(fetch(release[key])[0]).hexdigest() == release[key+'Sha256']
+    html = fetch('/demo/globe/')[0]
+    assert b'data-root="/terra/v1/imagery/aerial/"' in html and b'esri-world-imagery' in html
+    fetch('/__local/imagery/status', 404)
+    if not candidate:
+        assert json.loads(fetch('/terra/v1/datasets/ps-1k/manifest')[0])['dataset_id'] == 'ps-1k'
+
+    base = '/terra/v1/datasets/globe/'
+    manifest, headers = fetch(base + 'manifest')
+    fetch(base + 'manifest', 304, tag=headers['etag'])
+    value = json.loads(manifest)
+    assert value['dataset_id'] == 'globe'
+    assert value['textures'][0]['url_template'] == '/terra/v1/imagery/blue-marble/{z}/{x}/{y}.jpg'
+    url = '/terra/v1/datasets/' + value['content_revision'] + '/'
+    assert value['endpoints']['detail'] == url + 'patches/{i}/{j}/{k}'
+    package = value['bootstrap']
+    assert package['url'] == url + 'bootstrap.bin'
+    data = fetch(package['url'])[0]
+    index = fetch(value['availability']['url'])[0]
+    assert index == Path('snapshot/globe.availability.json').read_bytes()
+    assert data == Path('snapshot/globe.bootstrap.bin').read_bytes()
+    deck, digest = records(Path('snapshot/globe.bootstrap.bin'))
+    assert package['checksum'] == 'fnv1a64:' + digest and len(data) == package['bytes']
+    summary = json.loads(index)
+    assert summary['prefix_closed'] and summary['detail_patch_count'] == 741992
+    assert summary['max_reconstructable_level'] == value['availability']['max_reconstructable_level'] == 21
+    record = next(row for row in deck if '/roots/' in row[0])
+    route = record[0].replace(base, url)
+    actual, headers = fetch(route)
+    assert record[1] == actual
+    fetch(route, 304, tag=headers['etag'])
+    absent = next(row for row in deck if not row[1])
+    miss, headers = fetch(absent[0].replace(base, url), 404)
+    assert headers['x-terra-no-descendants'] == '1' and json.loads(miss)['error']['descendants'] == 'none'
+    legacy = fetch(absent[0], 404)[0]
+    assert 'descendants' not in json.loads(legacy)['error']
+    detail, headers = fetch(url + 'patches/-134217728/109182976/-54394880')
+    assert len(detail) == 107 and headers['x-terra-checksum'] == 'fnv1a64:' + fnv64(detail)
+
+    layer = '/terra/v1/imagery/blue-marble/'
+    tile, headers = fetch(layer + '0/0/0.jpg')
+    assert tile.startswith(b'\xff\xd8') and headers['x-terra-imagery-stream'] == '1'
+    stream, _ = fetch(layer + 'batch', body=struct.pack('<III', 0, 0, 0))
+    assert struct.unpack_from('<HHI', stream) == (0, 200, len(tile)) and stream[16:] == tile
+    print(json.dumps(dict(passed=True, candidate=candidate, runtime=release['runtime']['id'],
+                          datasetRevision=value['content_revision'], bootstrapBytes=len(data),
+                          records=len(deck), maximum=summary['max_reconstructable_level'])))
+
+
+if __name__ == '__main__':
+    verify(sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4] == 'candidate')

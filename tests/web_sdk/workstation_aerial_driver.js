@@ -19,8 +19,8 @@ function guard(limit, duration, perView, originalSources) {
     const image = url.pathname.startsWith('/__local/imagery/')
     const terrain = url.pathname.startsWith('/terra/v1/')
     const originalTile = url.pathname.startsWith('/terra/v1/imagery/')
-    const batch = url.pathname === '/terra/v1/imagery/tianditu/img-c/batch'
-    // Count every tile in a streamed Tianditu batch, not a single POST.
+    const batch = (image || originalTile) && url.pathname.endsWith('/batch')
+    // Count every tile in a stream, for all providers.
     const cost = batch ? options?.body?.byteLength / 12 : 1
     if (url.origin !== location.origin || originalTile && (!originalSources ||
         !/^\/terra\/v1\/imagery\/(?:tianditu\/img-c|blue-marble)\/(?:\d+\/\d+\/\d+\.jpg|batch)$/.test(url.pathname)) ||
@@ -36,6 +36,16 @@ function guard(limit, duration, perView, originalSources) {
     }
     const response = original(resource, options)
     if (image) {
+      if (batch) {
+        const data = options.body
+        for (let i = 0; i < cost; ++i) {
+          const z = data.getUint32(12*i, true), x = data.getUint32(12*i+4, true), y = data.getUint32(12*i+8, true)
+          probe.maximumZ = Math.max(probe.maximumZ, z)
+          const key = url.pathname.slice(0,-5) + z + '/' + x + '/' + y
+          if (seen.has(key)) ++probe.repeated
+          seen.add(key)
+        }
+      }
       const tile = /^\/__local\/imagery\/[a-z-]+\/(?:(\d+)\/\d+\/\d+|([0-3]+))$/.exec(url.pathname)
       if (tile) {
         probe.maximumZ = Math.max(probe.maximumZ, tile[2] ? tile[2].length : Number(tile[1]))

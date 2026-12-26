@@ -107,6 +107,11 @@ for manifest in (planar, globe):
     textures = manifest.get("textures", [])
     assert textures
     for texture in textures:
+        if manifest is globe and globe.get("bootstrap", {}).get("version") == 1:
+            layer = "/terra/v1/imagery/blue-marble/"
+            assert texture["manifest_url"] == layer + "manifest"
+            assert texture["url_template"] == layer + "{z}/{x}/{y}.jpg"
+            continue
         assert texture["manifest_url"].startswith(expected_origin + "/")
         assert texture["url_template"].startswith(expected_origin + "/")
 assert planar_imagery["id"] == "ps-1k"

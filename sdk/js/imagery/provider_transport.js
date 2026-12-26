@@ -9,14 +9,46 @@ function retryAfterMs(headers) {
   return Number.isFinite(delay) && delay >= 0 ? delay : undefined
 }
 
-// One wrapper per source generation. No batch interface: the availability
-// headers belong to individual tiles. Keep one physical reservation until
-// the last attempt drains, even when the underlying request is not abortable.
+// Only batch through a host that already normalizes no-tile placeholders
+// and supplies per-tile Retry-After values. Retries always use regular GET
+// slots, so a burst of late failures cannot bypass pipeline backpressure.
 function providerTransport(transport, tasks, metrics) {
   let resumeAt = 0
   const clock = () => tasks.nowMs()
   const limit = 2000
-  return {fetch(url, options) {
+  const retries = new Map()
+  function retry(url) {
+    const entry = retries.get(url)
+    if (entry && clock() - entry.at < 20000) return entry
+    retries.delete(url)
+  }
+  return {
+    get canBatch() {
+      if (transport.providerBatches && transport.canBatch)
+        return url => resumeAt <= clock() && !retry(url) && transport.canBatch(url)
+    },
+    fetchBatch(urls, maxBytes, emit) {
+      return transport.fetchBatch(urls, maxBytes, (i, status, data, start, end, origin, retryMs) => {
+        if (status === 410) ++metrics.imageNoTile
+        if (status === 401 || status === 403) ++metrics.imageAuthErrors
+        if (status === 429 || status >= 500) {
+          const at = clock() + (retryMs ?? (status === 429 ? 1000 : 250))
+          if (status === 429) {
+            ++metrics.imageRateLimits
+            resumeAt = Math.max(resumeAt, at)
+          } else ++metrics.imageServerErrors
+          const url = urls[i]
+          if (at - clock() <= limit && retries.size < 512 && url.length <= 512) {
+            retries.set(url, {at, gateway:status === 502 || status === 504})
+            // Missing input, not a terminal absence. The measured queue
+            // re-admits just this tile instead of restarting the batch.
+            return emit(i, undefined, data)
+          }
+        }
+        emit(i, status, data)
+      })
+    },
+    fetch(url, options) {
     let job, cancelTimer, cancelled = false
     function wait(delay) {
       return new Promise((resolve, reject) => {
@@ -25,8 +57,11 @@ function providerTransport(transport, tasks, metrics) {
       })
     }
     async function run() {
-      let previousGateway = false
-      for (let attempt = 0; ; ++attempt) {
+      const prior = retry(url)
+      retries.delete(url)
+      if (prior && prior.at > clock()) await wait(Math.ceil(prior.at - clock()))
+      let previousGateway = prior?.gateway
+      for (let attempt = prior ? 1 : 0; ; ++attempt) {
         const remaining = Math.ceil(resumeAt - clock())
         if (remaining > 0) {
           if (remaining <= limit) await wait(remaining)

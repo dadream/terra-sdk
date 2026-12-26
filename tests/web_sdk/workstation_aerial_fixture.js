@@ -7,6 +7,7 @@ const path = require('path')
 const http = require('http')
 const {spawn} = require('child_process')
 const {workstationAerial} = require('../../scripts/workstation_aerial')
+const {imageryGateway} = require('../../scripts/workstation_imagery')
 
 const site = fs.realpathSync(process.argv[2])
 const manifest = require('../../testdata/miniprogram/lightweight_terrain/records.json').manifest
@@ -50,10 +51,12 @@ const api = workstationAerial({TERRA_LOCAL_BING: 'metadata', BING_MAPS_KEY: 'fix
   TERRA_ESRI_MAPSERVER: 'https://test.arcgis.com/MapServer'}, new Set(), {
   client, dataRequests: () => dataRequests
 })
+const gateway = imageryGateway('http://127.0.0.1:1', new Set(), 8, {aerial:api})
 const types = {'.html': 'text/html', '.css': 'text/css', '.js': 'application/javascript',
   '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml'}
 const server = http.createServer((req, res) => {
   const route = new URL(req.url, 'http://localhost').pathname
+  if (gateway.accepts(req)) return gateway.handle(req,res)
   if (route.startsWith(api.root)) return api.handle(req, res)
   if (terrain.has(route)) {
     ++dataRequests
@@ -79,6 +82,7 @@ server.listen(0, '127.0.0.1', () => {
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
   run.on('close', code => {
+    gateway.close()
     api.close()
     server.close()
     server.closeAllConnections()

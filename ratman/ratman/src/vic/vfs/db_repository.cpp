@@ -28,6 +28,7 @@
 #include <db.h>
 
 #include <cassert>
+#include <memory>
 
 // ----------------------------------------------------------------------
 // Helpers (os)
@@ -146,6 +147,11 @@ static inline int morton_cmp(const vic::vfs::db_repository::key_t& x,
 }
 
 static inline int key_compare(DB*, const DBT *key1, const DBT *key2) {
+  if (key1->size != sizeof(vic::vfs::db_repository::key_t) ||
+      key2->size != sizeof(vic::vfs::db_repository::key_t)) {
+    if (key1->size == key2->size) return 0;
+    return key1->size < key2->size ? -1 : 1;
+  }
   const vic::vfs::db_repository::key_t k1 = as_key(key1);
   const vic::vfs::db_repository::key_t k2 = as_key(key2);
 
@@ -283,24 +289,45 @@ namespace vic {
       db_->put(db_, NULL, &db_key, &db_data, 0);
     }
 
+    db_repository::read_status db_repository::lookup(
+        const key_t& key, const uint8_t*& data, uint32_t& size) const {
+      data = nullptr;
+      size = 0;
+      if (!is_open()) return read_status::error;
+      DBT db_key = dbt_make(&(key[0]), sizeof(key_t));
+      DBT db_data = dbt_make();
+      const int result = db_->get(db_, nullptr, &db_key, &db_data, 0);
+      if (result == DB_NOTFOUND) return read_status::missing;
+      if (result != 0) return read_status::error;
+      size = db_data.size;
+      data = static_cast<const uint8_t*>(db_data.data);
+      return read_status::found;
+    }
+
+    bool db_repository::visit_records(
+        const std::function<bool(const key_t&, const uint8_t*, uint32_t)>& visit) const {
+      if (!is_open()) return false;
+      DBC* cursor = nullptr;
+      if (db_->cursor(db_, nullptr, &cursor, 0) != 0 || !cursor) return false;
+      const auto close_cursor = [](DBC* c) { c->close(c); };
+      std::unique_ptr<DBC, decltype(close_cursor)> guard(cursor, close_cursor);
+      DBT key = dbt_make(), data = dbt_make();
+      int result = 0;
+      while ((result = cursor->get(cursor, &key, &data, DB_NEXT)) == 0) {
+        if (!key.data || key.size != sizeof(key_t) ||
+            !visit(as_key(&key), static_cast<const uint8_t*>(data.data), data.size)) {
+          return false;
+        }
+      }
+      guard.release();
+      return cursor->close(cursor) == 0 && result == DB_NOTFOUND;
+    }
+
     const sl::uint8_t* db_repository::get_data(const key_t& key, uint32_t& size) const {
       assert(is_open());
-      //   int (*get)(const DB *db, DBT *key, DBT *data, u_int flags);
-      DBT db_key  = dbt_make(&(key[0]), sizeof(key_t));
-      DBT db_data = dbt_make();
-      
-      int res = db_->get(db_, NULL, &db_key, &db_data, 0);
-      if (res == 0) {
-	size = db_data.size;
-	return (sl::uint8_t*)(db_data.data);
-      } else if (res == -1) {
-	std::cerr << "db_repository::error unable to read data at " << key << std::endl;
-	return 0;
-      } else {
-	// Data is missing
-	//	std::cerr << "db_repository::missing data at " << key << std::endl;
-	return 0;
-      }
+      const uint8_t* data = nullptr;
+      lookup(key, data, size);
+      return data;
     }
 
     sl::uint64_t db_repository::size() const {

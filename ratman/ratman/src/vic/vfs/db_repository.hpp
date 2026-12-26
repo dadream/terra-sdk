@@ -22,6 +22,7 @@
 #define VFS_DB_REPOSITORY_HPP
 
 #include <sl/fixed_size_array.hpp>
+#include <functional>
 
 typedef struct __db DB;
 
@@ -70,6 +71,13 @@ namespace vic {
       void set_data(const key_t& key, const uint8_t* data_buffer, uint32_t size);
 
       bool has_data(const key_t& key) const;
+
+      // The returned bytes are borrowed until the next access on this handle.
+      enum class read_status { found, missing, error };
+      read_status lookup(const key_t& key, const uint8_t*& data, uint32_t& size) const;
+
+      // A successful visit requires a clean end-of-cursor and valid keys.
+      bool visit_records(const std::function<bool(const key_t&, const uint8_t*, uint32_t)>& visit) const;
     
       const uint8_t* get_data(const key_t& key, uint32_t& size) const;
 

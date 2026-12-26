@@ -1,0 +1,49 @@
+# 49 增量发布与 18766 回环验收
+
+本目录实现 [地形与影像代理方案](../../../docs/SDK_TERRAIN_IMAGERY_GATEWAY_PLAN.md)。适用于现有工作站、SSH 别名 `cloud-bj` 对应的 49 服务器和 `terra_default` 网络。沿用已经安装的 Caddy、Node 22.19 镜像、影像服务和地形服务运行库。旧 globe 容器留作回退。无需上传或重建数据库。
+
+## 发布
+
+1. 从 `terra-sdk-public` 根目录使用 `scripts/with_public_output.sh` 运行基线与 SDK 发布门禁。发布输入为 `workspace_old/build/cmake/terra_terrain_service`、`workspace_old/site`、本目录及指定 Node 源文件。运行 `scripts/with_public_output.sh bash scripts/deploy_gateway.sh pack` 可单独校验并组包。检查本地工作树和提交号，确认 Web、npm、源码包均为同一 SDK。
+2. 在普通工作站用户下运行 `bash scripts/deploy_gateway.sh stage`。脚本自行挂载工作目录，SSH 在挂载命名空间外执行。记下输出的 `tgw-` 发布标识。候选保存在服务器 `/srv/terra/gateways/<标识>`，每次采用独立目录、项目和缓存。失败后保留日志与文件，重新 stage 会使用新标识。
+3. 服务器先复核包内文件与登记的三个数据库摘要。离线索引器使用只读数据挂载、单核、600 MiB、无网络，校验真实记录并导出完整浅层包和闭合证明。随后启动无宿主端口的候选服务，校验下载物、站点、版本化接口、L20 细节、缺失语义、Blue Marble GET 和批流。受控基准仅访问内部网段，每档 268 条。结果见 `snapshot.sha256`、`benchmark.json` 和 `candidate.ok`。当前断言绑定本批数据库，换库需先复核预期记录、统计和回归样本。
+4. 运行 `bash scripts/deploy_gateway.sh activate <标识>`。重新检查哈希、现有站点、路由布局及候选 Caddy 配置。实际操作仅替换 Terra 路由、静态缓存规则与站点指针，并单独重建 edge。因现有 Caddy 关闭管理接口，共享入口会短暂重启。新版本保留其他站点、原地形、影像与 1k 容器。入口必须通过站点、SDK 下载、地形、影像及旧 1k 数据验证后才写入 `active.ok`。
+5. 从工作站运行 `scripts/with_public_output.sh bash scripts/verify_lighthouse_services.sh`。仅做有界验收。收尾核查 SSH 命令、测试进程、容器状态与连接，不用循环请求业务地址检测空闲。
+6. 在挂载命名空间外运行 `bash scripts/verify_gateway_public.sh --live-49 <标识> blue-marble`。按已配置源分别替换最后一个参数。每次只验收一个首次视角，最多 600 次逻辑数据请求。浏览器使用唯一测试标记，结束后比对边缘访问计数及三个容器实例。
+
+## 恢复
+
+- 切换前，原 Caddyfile 和站点位置保存在候选的 `rollback/`，只对部署用户开放。切换异常自动恢复，并用旧站点 release.json 校验恢复结果。SSH 中断后检查 `rollback/pending.json`、`active.ok` 和 `rollback/restored.ok`。
+- 必要时执行 `bash scripts/deploy_gateway.sh rollback <标识>`。恢复前核对新旧指针与配置摘要。出现其他人的新配置时停止覆盖。恢复完成后确认原入口指向旧版本，候选保留供排查。不要将仓库内的旧 Caddyfile 直接覆盖到服务器。
+- 发布目录与数据版本分别标识。切换地形数据前应保留旧版记录和路径直到客户端清单过期。本次不换库。更新影像源、凭据或图层版本时使用新缓存目录或设置 `TERRA_IMAGERY_REVISION`。
+
+## 代理配置
+
+公网入口沿用当前 `TERRA_PUBLIC_ORIGIN` 的 HTTP IP，同源航拍只在该入口启用。天地图密钥仍由既有影像容器管理。Esri 使用 `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}` 并请求 `blankTile=false`。如有正式授权，部署管理员可在服务器私有文件 `/opt/terra/gateway.env` 配置 `BING_MAPS_KEY` 或 `TERRA_ESRI_TOKEN`，新候选自动读取。没有正式密钥时公开站点隐藏 Bing。模板文件不入包。
+
+工作站保留 `terra-sdk-web-local.service` 及既有 `public-sdk.conf`。将本目录 `18766-cache.conf` 安装到用户服务同名的 `.service.d/`，执行 `systemctl --user daemon-reload` 和 `systemctl --user restart terra-sdk-web-local.service`。服务在私有挂载中构建站点。保留原本机专用 Bing 适配器与 Esri 网络策略。回退前保留旧站点及对应的已验证 SDK 快照。查看 `/__local/imagery/status` 仅能使用本机回环地址。
+
+| 项 | 49 | 18766 |
+|---|---:|---:|
+| 影像总并发上限 | 24 | 32 |
+| 单航拍源并发上限 | 12 | 12 |
+| 每源内存上限 | 16 MiB | 16 MiB |
+| 每源磁盘上限 | 128 MiB | 64 MiB |
+| 地形内存上限 | 16 MiB | 16 MiB |
+| 地形回源并发 | 12 | 12 |
+
+`TERRA_IMAGERY_MEMORY_MIB`、`TERRA_IMAGERY_DISK_MIB`、`TERRA_IMAGERY_TTL_SECONDS` 可加后缀 `_BLUE_MARBLE`、`_TIANDITU`、`_BING`、`_ESRI`。默认 TTL 上限一天，取上游剩余有效期与上限的较小值。未声明有效期、private、no-store、no-cache、错误、尺寸不符和占位图均不入缓存。批量传输保留单片状态，HTTP 批响应自身不缓存。
+
+## 本机验收
+
+在已挂载目录中使用硬件 Chromium。以下命令分开串行运行，避免多组实网用例相互影响。可用 `--expect-release` 锁定运行时。浏览器初次打开使用新配置，代理仍可能有缓存。首次拉平单独使用 `--scenario tilt`，`all` 会先经历缩近预热。
+
+```bash
+scripts/with_public_output.sh python3 -B scripts/verify_web_product.py --deployed
+scripts/with_public_output.sh python3 -B scripts/verify_gateway_demo.py --live-18766 \
+  --source tianditu-img-c --execution worker --scenario all --transport batch --bootstrap required
+scripts/with_public_output.sh python3 -B scripts/verify_gateway_demo.py --live-18766 \
+  --source blue-marble --execution direct --scenario initial --transport get --bootstrap off
+```
+
+分别替换为 `bing-aerial` 和 `esri-world-imagery` 核对 v2。检查浏览器退出、临时目录删除、资源归还、上游连接为零及控制面连续 3 秒无新增请求。保留失败样本，分别报告功能、真实耗时和固定回放结果。

@@ -195,11 +195,39 @@ function createTmsImagerySource(options) {
   return source
 }
 
+// Service zoom, rather than the zero-based SDK level, defines both dimensions.
+// For example TianDiTu img_w starts at matrix 1 with four tiles.
+function mercatorTexture(first, last, size) {
+  invariant((first === 0 || first === 1) && Number.isInteger(last) && last >= first && last <= 28,
+    'Invalid XYZ service zoom range')
+  invariant(size === 256 || size === 512, 'XYZ tiles must be 256 or 512 pixels')
+  const limit = MERCATOR_MAX_LATITUDE
+  return {kind: 'global-mercator', crs: 'EPSG:3857', bounds: [[-180, -limit], [180, limit]],
+    tile_size: size, level_zero_columns: 2 ** first, level_zero_rows: 2 ** first,
+    maximum_level: last - first, matrix_level_offset: first}
+}
+
 function createWmtsImagerySource(options) {
+  invariant(options && isAllowedImageryUrl(options.url), 'Invalid WMTS imagery URL')
+  if (options.projection !== undefined) {
+    invariant(options.projection === 'EPSG:3857' && options.texture === undefined,
+      'Use a Web Mercator projection or an explicit WMTS texture grid')
+    options = {...options, texture: mercatorTexture(options.minimumLevel ?? 0, options.maximumLevel ?? 19,
+      options.tileSize ?? 256)}
+  } else invariant(options.minimumLevel === undefined && options.maximumLevel === undefined &&
+    options.tileSize === undefined, 'Explicit WMTS zoom and tile size require projection')
   const source = sourceOptions(options), base = endpoint(options)
   invariant(typeof options.layer === 'string' && typeof options.matrixSet === 'string',
     'WMTS layer and matrixSet are required')
   source.resolveTile = tile => {
+    if (source.texture.kind === 'global-mercator') {
+      const n = 2 ** tile.matrix
+      invariant(Number.isInteger(tile.level) && tile.level >= 0 && tile.level <= source.maximumLevel &&
+        tile.matrix === tile.level + source.matrixLevelOffset &&
+        Number.isInteger(tile.row) && tile.row >= 0 && tile.row < n &&
+        Number.isInteger(tile.column) && tile.column >= 0 && tile.column < n,
+      'Invalid WMTS tile coordinates')
+    }
     const parameters = Object.assign({}, options.parameters, {SERVICE:'WMTS', REQUEST:'GetTile',
       VERSION:'1.0.0', LAYER:options.layer, STYLE:options.style || 'default',
       FORMAT:options.format || 'image/jpeg', TILEMATRIXSET:options.matrixSet,
@@ -234,15 +262,8 @@ function createXyzImagerySource(options) {
   const first = options.minimumLevel ?? (quad ? 1 : 0)
   const last = options.maximumLevel ?? 19
   const size = options.tileSize ?? 256
-  invariant((first === 0 || first === 1) && Number.isInteger(last) && last >= first && last <= 28,
-    'Invalid XYZ service zoom range')
-  invariant(size === 256 || size === 512, 'XYZ tiles must be 256 or 512 pixels')
-  const limit = MERCATOR_MAX_LATITUDE
-  const source = sourceOptions({id: options.id, url, attribution: options.attribution, texture: {
-    kind: 'global-mercator', crs: 'EPSG:3857', bounds: [[-180, -limit], [180, limit]],
-    tile_size: size, level_zero_columns: 2 ** first, level_zero_rows: 2 ** first,
-    maximum_level: last - first, matrix_level_offset: first
-  }})
+  const source = sourceOptions({id: options.id, url, attribution: options.attribution,
+    texture: mercatorTexture(first, last, size)})
   const base = endpoint({url, subdomains: options.subdomains})
   source.resolveTile = ({level, matrix, row, column}) => {
     invariant(Number.isInteger(level) && level >= 0 && matrix === level + first && matrix <= last,

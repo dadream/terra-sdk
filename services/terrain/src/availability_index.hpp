@@ -11,7 +11,7 @@
 
 namespace vic {
 namespace vfs {
-class repository;
+class db_repository;
 }  // namespace vfs
 }  // namespace vic
 
@@ -28,18 +28,28 @@ struct root_availability_summary {
 struct availability_summary {
   bool prefix_closed = false;
   int data_max_level = -1;
+  int max_detail_record_level = -1;
   std::uint64_t root_patch_count = 0U;
   std::uint64_t detail_patch_count = 0U;
+  std::uint64_t unreachable_count = 0U;
+  std::uint64_t missing_parent_count = 0U;
+  std::vector<std::uint64_t> detail_counts_by_level;
   std::vector<root_availability_summary> roots;
 };
 
 availability_summary build_availability_index(
     const core::dataset_metadata& metadata,
-    const vic::vfs::repository& root_repository,
-    const vic::vfs::repository& detail_repository,
+    const vic::vfs::db_repository& root_repository,
+    const vic::vfs::db_repository& detail_repository,
     int maximum_level);
 
 std::string format_availability_json(const availability_summary& summary);
+
+std::vector<std::uint8_t> build_bootstrap(
+    const core::dataset_metadata& metadata,
+    const vic::vfs::db_repository& root_repository,
+    const vic::vfs::db_repository& detail_repository,
+    int bootstrap_level);
 
 }  // namespace service
 }  // namespace terra

@@ -261,6 +261,9 @@ export interface TerrainRequestOptions {
   url: string
   method: 'GET'
   responseType?: 'arraybuffer'
+  header?: Record<string, string>
+  /** Browser cache policy supplied to custom request adapters. */
+  cacheMode?: ViewerCreateOptions['cacheMode']
   timeout: number
   /** Maximum decoded HTTP body bytes. Enforce while receiving; Content-Length
    * alone is insufficient. SDK verification after receipt cannot bound a
@@ -317,8 +320,12 @@ export interface ViewerCreateOptions {
   maximumTileBytes?: number
   /** Limit concurrent terrain record transport tasks inside the selected profile. */
   maximumTerrainRequests?: number
-  /** Optional host-declared maximum CBDAM terrain data level (0..39) for v1 servers without manifest availability. */
+  /** Maximum reconstructable height level (0..39), capped by the dataset.
+   * Level N reconstruction may require detail records through level N-1. */
   terrainDataMaxLevel?: number
+  /** Use the manifest's optional verified shallow terrain pack. Defaults to true.
+   * Invalid or unavailable packs fall back to ordinary record requests. */
+  terrainBootstrap?: boolean
   /** Browser HTTP cache mode for terrain and imagery fetches; defaults to 'default'. */
   cacheMode?: 'default' | 'no-store' | 'reload' | 'no-cache' | 'force-cache' | 'only-if-cached'
   /** Upper limits on the selected profile, in managed bytes. */
@@ -575,7 +582,14 @@ export function createWmtsImagerySource(options: ImagerySourceOptions & {
   style?: string
   format?: string
   parameters?: Record<string, string | number>
-}): ImagerySource
+} & ({projection?: undefined} | {
+  /** Web Mercator uses square matrices. A service starting at matrix 1 has four roots. */
+  projection: 'EPSG:3857'
+  minimumLevel?: 0 | 1
+  maximumLevel?: number
+  tileSize?: 256 | 512
+  texture?: never
+})): ImagerySource
 
 export interface FlyToOptions {
   path?: 'auto' | 'direct' | 'arc' | 'staged'

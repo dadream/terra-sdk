@@ -716,7 +716,7 @@ class TerrainScene{
           if(adopt&&!coarse){
             stream=t._zoom.stream;t._zoom=null;stream.detach();w.handles.add(stream.work);stream.work=w
           }
-          // Mercator has only single GETs. Retain matching inputs across
+          // Retain matching provider inputs across
           // same-view estimates and small measured cuts without opening
           // the full socket window for a coarse terrain checkpoint.
           const provider=a.mercator&&t.preferVisible&&!t.flightActive

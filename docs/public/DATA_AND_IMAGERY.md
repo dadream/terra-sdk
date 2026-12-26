@@ -2,7 +2,13 @@
 
 ## 选择地形
 
-使用已部署的 Terra v1 服务时，传入 `serviceOrigin` 与 `manifestPath`，或直接提供清单 `manifest`。检查数据集标识、地形变换、根记录与细节记录地址。地形与影像可以来自不同服务。若清单在 `availability.data_max_level` 声明地形上限，且调用方也提供 `terrainDataMaxLevel`，取较小值。未知时省略。不要把影像最高层级填成地形上限。
+使用已部署的 Terra v1 服务时，传入 `serviceOrigin` 与 `manifestPath`，或直接提供清单 `manifest`。检查数据集标识、地形变换、根记录与细节记录地址。地形与影像可以来自不同服务。
+
+地形上限指可重建的最高高程层级。L20 残差能用于重建 L21。SDK 优先读取 `availability.max_reconstructable_level`，旧清单使用 `data_max_level`，再与格式上限和宿主显式传入的 `terrainDataMaxLevel` 取最小值。未知时省略。不要把影像最高层级填成地形上限。
+
+Globe 会自动尝试加载清单中可选的 `bootstrap` 浅层包。服务需提供 `version: 1`、同源根相对路径 `url`、总字节数 `bytes` 和 `checksum`（`fnv1a64:` 后接 16 位小写十六进制）。校验失败、超时或预算不足时继续逐条 GET。设置 `terrainBootstrap: false` 可做单独对照。`viewer.diagnostics.snapshot().resources.terrainCache.bootstrap` 记录加载结果。
+
+浏览器默认按 HTTP 响应头缓存。自定义请求适配器应遵守 `cacheMode`、`header`、超时、取消和最大响应长度。部署长期缓存前，为每版数据提供独立的资源路径，确保清单与根记录、细节、启动包属于同一版本。
 
 仅需影像时，Globe 可传 `terrain: false`，同时提供具有纹理描述的图源。不要再传地形清单、清单路径、数据集或地形上限。此模式在本地使用半径 6,378,137 米的零高程球面。真实服务失败时 SDK 不自动进入此模式。Planar 仍需对应的平面数据。
 
@@ -11,11 +17,27 @@
 | 数据网格 | 配置 |
 | --- | --- |
 | 经纬度 | 沿用清单中匹配的 `EPSG:4326`、`EPSG:4490` 或 `CRS:84` 描述，可使用 `createTmsImagerySource` 或 `createWmtsImagerySource`。检查原点、层级偏移、矩阵标识和范围 |
+| EPSG:3857 WMTS | 使用 `createWmtsImagerySource`，声明投影、矩阵集、服务级别与行列。服务从矩阵 1 开始时有四张根图 |
 | EPSG:3857 XYZ | 使用 `createXyzImagerySource`。列号 x 自西向东，行号 y 自北向南，服务 z 从 0 或 1 开始，方形瓦片为 256 或 512 像素 |
 | EPSG:3857 QuadKey | 在同一个工厂中使用 `{quadkey}`，不要再混用 z/x/y。默认从服务 z1 开始。若模板需要 `{s}` 或 `{subdomain}`，提供 `subdomains` 列表 |
 | Bing Imagery Metadata | 把已获授权的元数据对象或支持取消的加载器交给异步工厂。动态提供商署名随可见瓦片更新 |
 
 经纬度和墨卡托采用不同矩阵。不能靠交换 x、y 把一种投影当作另一种。Mercator 纬度有效范围约为南北 85.051129°。日界线按经度环绕，行号不环绕。使用 HTTPS、回环 HTTP 或站点根相对路径。
+
+### WMTS 墨卡托矩阵
+
+示例使用同源网关提供的球面墨卡托 WMTS 服务。网关负责凭据。经纬度矩阵集要按实际服务声明经纬度网格。
+
+```js
+import {createWmtsImagerySource} from '@terra/sdk'
+
+const imagery = createWmtsImagerySource({
+  id: 'wmts-aerial', url: '/images/img_w/wmts',
+  projection: 'EPSG:3857', layer: 'img', matrixSet: 'w',
+  minimumLevel: 1, maximumLevel: 18, tileSize: 256,
+  style: 'default', format: 'tiles'
+})
+```
 
 ### MapServer 行列次序
 

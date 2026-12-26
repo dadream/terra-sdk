@@ -523,9 +523,9 @@ function buildBootstrapScript(panQualityOracleSource, tileTrace = false, fixedPo
           endAt: at, durationMs: at - startedAt, batch: startedAt, upstreamStart: start, upstreamEnd: end, origin
         })
       }
-      const task = batch(urls, maxBytes, (i, status, bytes, start, end, origin) => {
+      const task = batch(urls, maxBytes, (i, status, bytes, start, end, origin, retryMs) => {
         record(i, status, bytes.byteLength, start, end, false, origin)
-        emit(i, status, bytes, start, end)
+        emit(i, status, bytes, start, end, origin, retryMs)
       })
       task.promise.catch(error => rows.forEach((r, i) => {
         if (r) record(i, 0, 0, null, null, error?.name === 'AbortError')

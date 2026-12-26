@@ -185,12 +185,15 @@
     if (state.destroyed) throw new DOMException('Viewer closed', 'AbortError')
     const task = sdk.transport.browserRequest(Object.assign({}, options,
       {url: rewriteLoopbackUrl(options.url)}))
-    if (!options.responseType) state.manifestRequest = task
+    if (!options.responseType || options.url.endsWith('/bootstrap.bin')) state.manifestRequest = task
     return task
   }
 
   const localNames = new Map([['bing-aerial', 'Bing Aerial'], ['esri-world-imagery', 'Esri World Imagery']])
-  const enabled = new Set(document.querySelector('meta[name="terra-local-imagery"]')?.content.split(','))
+  const providers = document.querySelector('meta[name="terra-local-imagery"]')
+  const enabled = new Set(providers?.content.split(','))
+  const aerialRoot = providers?.dataset.root === '/terra/v1/imagery/aerial/'
+    ? providers.dataset.root : '/__local/imagery/'
   const localProfiles = new Map()
   let imageryRevision = 0
 
@@ -216,7 +219,7 @@
     state.imageryRequest = request
     const timeout = setTimeout(() => request.abort(), 15000)
     try {
-      const result = await fetch('/__local/imagery/' + name, {signal: request.signal, cache: 'no-store'})
+      const result = await fetch(aerialRoot + name, {signal: request.signal, cache: 'no-store'})
       if (!result.ok) throw Error(localNames.get(name) + ' HTTP ' + result.status)
       const {kind, options} = await result.json()
       if (options?.id !== name) throw Error('Invalid imagery descriptor')
@@ -933,16 +936,22 @@
     const requestedImagery = requested === 'tianditu-img-c' || isGlobe && localNames.has(requested)
       ? requested : 'blue-marble'
     elements.imagery.value = requestedImagery
-    const imagery = await loadImagery(requestedImagery)
+    const cacheMode = new Map([['cold', 'reload'], ['revalidate', 'no-cache'],
+      ['disabled', 'no-store']]).get(parameters.get('cache')) || 'default'
+    const manifestPath = isGlobe ? '/terra/v1/datasets/globe/manifest' : '/terra/v1/datasets/ps-1k/manifest'
+    // Dispatch both independent discoveries before waiting for either one.
+    const metadata = browserRequest({url: sdkOrigin + manifestPath, maximumResponseBytes: 1024 * 1024,
+      timeout: 15000, cacheMode})
+    const [imagery, response] = await Promise.all([loadImagery(requestedImagery), metadata.promise])
     if (state.destroyed) return
+    if (response.statusCode !== 200 || !response.data) throw Error('Terrain manifest unavailable')
     state.fault = window.TerraLightweightScenarios.faultControl(browserRequest, setTimeout)
     const options = {
       mode,
       canvas,
       serviceOrigin: sdkOrigin,
-      manifestPath: isGlobe
-        ? '/terra/v1/datasets/globe/manifest'
-        : '/terra/v1/datasets/ps-1k/manifest',
+      manifest: response.data,
+      cacheMode,
       wasmUrl: '/assets/terra_sdk.wasm',
       fetchTextures: (url, options) => state.destroyed
         ? Promise.reject(new DOMException('Viewer closed', 'AbortError'))
@@ -961,7 +970,8 @@
     if (['mini', 'mobile', 'desktop'].includes(profile)) options.profile = profile
     if (profile === 'mini' || parameters.get('execution') === 'direct') options.workerUrl = null
     if (isGlobe) {
-      options.configureImageTransport = window.TerraWorkstationImagery
+      if (parameters.get('transport') !== 'get') options.configureImageTransport = window.TerraWorkstationImagery
+      if (parameters.get('bootstrap') === '0') options.terrainBootstrap = false
       options.initialTarget = {
         longitudeDegrees: 116.4074,
         latitudeDegrees: 39.9042
@@ -970,8 +980,9 @@
       const maxLevelParam = parameters.get('terrainDataMaxLevel')
       if (maxLevelParam !== null && /^\d+$/.test(maxLevelParam)) {
         options.terrainDataMaxLevel = Number(maxLevelParam)
-      } else if (window.location.port === '18766' || publicHttp) {
-        options.terrainDataMaxLevel = 20
+      } else if (!response.data.availability && response.data.dataset_id === 'globe' &&
+          (window.location.port === '18766' || publicHttp)) {
+        options.terrainDataMaxLevel = 21
       }
     }
     state.creating = sdk.viewer.TerraViewer.create(options)
