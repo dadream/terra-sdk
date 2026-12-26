@@ -421,13 +421,17 @@ def ux_results(report, profile):
     gridded = paired and all('unavailable' not in s['sameScreen']['worstCells'] for s in samples)
     missing = [] if live else [k for k, row in timing.items()
                                if k.endswith(('/leg1', '/leg2', '/coldTilt')) and not transfer_evidence(row)]
-    measured = bool(current and not unverified and paired and not missing and len(inputs) == required
-                    and all(timing[k]['sdkDomMeasured'] for k in inputs))
-    reference = (measured and not live and report.get('terrainFixture') == fixture_descriptor(False)
-                 and all(complete_terrain_responses(c, frozen_reference=True) for c in report['cases'].values()))
+    independent = bool(current and not unverified and not missing and len(inputs) == required
+                       and all(timing[k]['sdkDomMeasured'] for k in inputs))
+    measured = independent and paired
+    original = (independent and not live and report.get('terrainFixture') == fixture_descriptor(False)
+                and all(complete_terrain_responses(c, frozen_reference=True) for c in report['cases'].values()))
+    reference = measured and original
     return dict(passed=not failed, casesPassed=passed_cases, cases=len(UX_CASES),
                 gatesPassed=total - sum(map(len, failed.values())), gates=total,
                 unverifiedTargetCases=unverified, foreground1500Complete=paired, foreground1500GridComplete=gridded,
+                missingOnlyForeground=bool(not live and not paired and independent and sdk_dom['passed']
+                                           and (covered or original)),
                 atomicByCase={k: atomic_observation(c) for k, c in report['cases'].items()},
                 sdkDom=sdk_dom, m3Lru=m3_lru(report['cases']), fixtureOutsideCapture404=outside, fixtureComplete=covered,
                 fixtureOutsideCapturePatches=None if live else {

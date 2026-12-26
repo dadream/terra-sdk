@@ -274,6 +274,7 @@ def deployed(browser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', type=Path, default=ROOT/'workspace_old/site')
+    parser.add_argument('--output-dir', type=Path, help='New offline evidence directory under viewer_verify_output')
     parser.add_argument('--native-bin', type=Path, default=ROOT/'workspace_old/build/cmake',
                         help='Directory containing the built offline terrain fixture tools')
     parser.add_argument('--browser', default=os.environ.get('WEB_PRODUCT_BROWSER_BIN') or os.environ.get('WEB_SDK_BROWSER_BIN') or next(
@@ -296,10 +297,16 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,interrupted)
     if args.deployed:
-        if args.case or args.suite or args.headed or args.terrain_fixture:
-            parser.error('Case, suite, headed and terrain fixture options are offline only')
+        if args.case or args.suite or args.headed or args.terrain_fixture or args.output_dir:
+            parser.error('Case, suite, headed, terrain fixture and output options are offline only')
         return deployed(args.browser)
-    out = Path(tempfile.mkdtemp(prefix='web-product-', dir=OUTPUT))
+    if args.output_dir:
+        out = args.output_dir.resolve()
+        if not out.is_relative_to(OUTPUT) or out.exists() or args.output_dir.is_symlink():
+            parser.error(f'--output-dir must name a new directory inside {OUTPUT}')
+        out.mkdir(parents=True)
+    else:
+        out = Path(tempfile.mkdtemp(prefix='web-product-', dir=OUTPUT))
     print(out, flush=True)
     site = args.site.resolve()
     release = json.loads((site/'assets/release.json').read_text())

@@ -5,9 +5,11 @@ from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
 import web_baseline_gate as gate
+import run_web_baseline as replay
 
 
 def measured(index, value=4300, *, candidate=False):
@@ -91,6 +93,33 @@ class DailyGate(unittest.TestCase):
             with self.assertRaises(gate.Failure):
                 gate.online_cleanup(report, None)
 
+    def test_only_temporary_readback_conflicts_can_repeat_an_entire_profile(self):
+        reason = {'evidence':'unavailable', 'unavailable':'hal_validating'}
+        summary = dict(missingOnlyForeground=True, m3Lru={'passed':True}, casesPassed=2, gatesPassed=118,
+                       failures={'startup':['slow']},
+                       timings={'direct/coldTilt':{'foreground1500':reason}})
+        with patch.object(gate.strict, 'ux_results', return_value=summary), patch.object(gate, 'ux_metrics'):
+            self.assertEqual(gate.missing_screen({}, 'fast')['firstFailures'], summary['failures'])
+            for why in ('missing sample clock', 'outside sample window', 'capture error'):
+                with patch.dict(reason, unavailable=why):
+                    self.assertIsNone(gate.missing_screen({}, 'fast'))
+            with patch.dict(summary, missingOnlyForeground=False):
+                self.assertIsNone(gate.missing_screen({}, 'fast'))
+            with patch.dict(summary['m3Lru'], passed=False):
+                self.assertIsNone(gate.missing_screen({}, 'fast'))
+            with patch.object(gate, 'ux_metrics', side_effect=gate.Failure('resource budget')), \
+                    self.assertRaises(gate.Failure):
+                gate.missing_screen({}, 'fast')
+
+    def test_first_capture_cannot_be_recycled_or_run_out_of_order(self):
+        candidate = self.pairs[0][1]
+        record = dict(firstRecordedAtNs=5.5, firstSha256='retry', secondSha256=candidate['hashes']['fast'])
+        candidate['recaptures'] = {'fast':record}
+        self.assertTrue(gate.compare(self.frozen, self.pairs)['passed'])
+        for change in (dict(firstRecordedAtNs=4), dict(firstSha256='5'), dict(secondSha256='other')):
+            with patch.dict(record, change), self.assertRaises(ValueError):
+                gate.compare(self.frozen, self.pairs)
+
     def test_mercator_optimization_preserves_all_cameras_and_pixels(self):
         rows = []
         for trigger, work in (('off', 100), (4, 80), (3, 75)):
@@ -119,6 +148,59 @@ class DailyGate(unittest.TestCase):
                     contextlib.redirect_stdout(stream):
                 self.assertEqual(gate.main(), status)
                 self.assertEqual(json.loads(stream.getvalue())['passed'], status == 0)
+
+
+class Replay(unittest.TestCase):
+    def campaign(self):
+        args = SimpleNamespace(output=Path('/fixtures'), resume=False, port=18785, reference=None,
+                               candidate=None, cpu_count=12, recapture_missing_screen=False)
+        with patch.dict(replay.os.environ, {'TERRA_UX_FIXED_POSE':'1', 'TERRA_TRACE_RENDERER_GC':'1',
+                                            'LIGHTWEIGHT_B2_ACQUIRE':'1', 'LIGHTWEIGHT_B2_OBSERVE_MS':'2500'}), \
+                patch.object(replay, 'prepare_host', return_value=('browser', {})):
+            return replay.Campaign(args)
+
+    def test_replay_cannot_inherit_acquisition_or_diagnostic_flags(self):
+        campaign = self.campaign()
+        self.assertEqual(campaign.env['TERRA_UX_TRACE_TILES'], '1')
+        self.assertFalse({'TERRA_UX_FIXED_POSE', 'TERRA_TRACE_RENDERER_GC', 'LIGHTWEIGHT_B2_ACQUIRE',
+                          'LIGHTWEIGHT_B2_OBSERVE_MS'} & set(campaign.env))
+        with patch.object(campaign, 'step') as step:
+            campaign.gl(Path('run'), 'trace1', replay.REFERENCE, gate.BASE)
+        _, stage, command, settings, identity = step.call_args.args
+        self.assertEqual((stage, identity), ('trace1', gate.BASE))
+        self.assertEqual(command, ['bash', 'scripts/verify_lightweight_surface.sh'])
+        self.assertEqual(settings['LIGHTWEIGHT_B2_RENDERER_TRACE'], '1')
+        self.assertEqual(settings['LIGHTWEIGHT_TEST_RELEASE'], str(replay.REFERENCE['release']))
+        self.assertNotIn('LIGHTWEIGHT_B2_ACQUIRE', settings)
+        self.assertNotEqual(settings['LIGHTWEIGHT_TEST_PORT'], '18766')
+
+    def test_three_pairs_in_fixed_order(self):
+        campaign = self.campaign()
+        campaign.candidate = {'site':Path('/fixture-b')}
+        lock = dict(schema=gate.FREEZE, pairCount=3, baseline=gate.BASE)
+        with patch.object(replay, 'read', return_value=lock), patch.object(gate, 'digest', return_value='A/A'), \
+                patch.object(replay, 'retain') as retain, \
+                patch.object(campaign, 'measure') as measure, patch.object(campaign, 'event'):
+            self.assertEqual(campaign.run('pairs'), 0)
+            self.assertEqual(retain.call_args.args[1]['freezeSha256'], 'A/A')
+            self.assertEqual(retain.call_args.args[1]['pairs'][0], ['pair1-a/run.json', 'pair1-b/run.json'])
+            self.assertEqual([call.args for call in measure.call_args_list],
+                             [(f'pair{i}-{role}', role == 'a', False)
+                              for i in (1, 2, 3) for role in ('a', 'b')])
+        with patch.object(replay, 'read', return_value={'schema':gate.RESULT}), \
+                patch.object(campaign, 'measure') as measure, self.assertRaises(ValueError):
+            campaign.run('pairs')
+        measure.assert_not_called()
+
+    def test_new_pixel_harness_cannot_change_frozen_measurements(self):
+        original = dict(schema=gate.FREEZE, frozenAtNs=100, environment=dict(pixelHelpers='old', gpu='card'),
+                        calibrationHashes=[{'fast':'hash'}], limits={'atomic':{'tolerance':.1}})
+        updated = dict(original, frozenAtNs=200, environment=dict(pixelHelpers='new', gpu='card'))
+        replay.verify_pixel_refresh(original, updated)
+        for patch_fields in (dict(frozenAtNs=50), dict(calibrationHashes=[{'fast':'different'}]),
+                             dict(limits={'atomic':{'tolerance':.2}}), dict(environment=dict(pixelHelpers='new', gpu='other'))):
+            with self.assertRaises(ValueError):
+                replay.verify_pixel_refresh(original, dict(updated, **patch_fields))
 
 
 if __name__ == '__main__':

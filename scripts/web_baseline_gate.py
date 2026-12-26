@@ -194,6 +194,45 @@ def ux_metrics(report, profile, metrics):
             metrics[label] = (value, limit)
 
 
+def missing_screen(report, profile):
+    """Only a missing readback while the HAL validates permits one full-profile repeat."""
+    result = strict.ux_results(report, profile.removeprefix('frozen_'))
+    if not result['missingOnlyForeground'] or not result['m3Lru']['passed']:
+        return None
+    unavailable = {key: row['foreground1500'].get('unavailable')
+                   for key, row in result['timings'].items()
+                   if 'foreground1500' in row and row['foreground1500']['evidence'] != 'sameScreen'}
+    if not unavailable or not set(unavailable.values()) <= {'hal_validating', 'hal_validating_race'}:
+        return None
+    metrics = {}
+    ux_metrics(report, profile, metrics)  # all original non-timing gates must pass
+    return dict(reason=unavailable, firstTimings=metrics, firstFailures=result['failures'],
+                firstCasesPassed=result['casesPassed'], firstGatesPassed=result['gatesPassed'])
+
+
+def verify_recapture(first, second, profile):
+    original, repeat = strict.read(first), strict.read(second)
+    record = missing_screen(original, profile)
+    check(record is not None, 'Original capture was ineligible for a repeat')
+    check(second == first.parent.with_name(first.parent.name + '-recapture') / first.name,
+          'Expected a single adjacent whole-profile repeat')
+    check(first.stat().st_mtime_ns < second.stat().st_mtime_ns, 'Repeated profile must follow its original')
+    fixed = ('networkProfile', 'networkConfig', 'fixtureId', 'terrainFixture', 'browser', 'headed',
+             'release', 'site', 'localGateway', 'prefixClosed')
+    check(all(original[k] == repeat[k] for k in fixed) and original['cases'].keys() == repeat['cases'].keys(),
+          'Different replay settings for repeated profile')
+    check(all(c['graphics'] == repeat['cases'][key]['graphics'] and c['viewport'] == repeat['cases'][key]['viewport']
+              for key, c in original['cases'].items()), 'Different graphics environment for repeated profile')
+    score = strict.ux_results(repeat, profile.removeprefix('frozen_'))
+    check(score['foreground1500Complete'], 'The repeated profile still lacks the screen readback')
+    metrics = {}
+    ux_metrics(repeat, profile, metrics)
+    check(metrics.keys() == record['firstTimings'].keys(), 'Different metric set for repeated profile')
+    return dict(record, first=str(first), second=str(second), firstSha256=digest(first), secondSha256=digest(second),
+                firstRecordedAtNs=first.stat().st_mtime_ns, repeatedTimings=metrics, repeatedFailures=score['failures'],
+                repeatedCasesPassed=score['casesPassed'], repeatedGatesPassed=score['gatesPassed'])
+
+
 def b2_metrics(run, metrics):
     page_passed = all(c['accepted'] for c in run['cases'])
     trace_passed = all(row['accepted'] for row in run['rendererFrameBudget'].values())
@@ -254,6 +293,10 @@ def collect(run_path):
         files['mercator'] = report_path(base, run['mercator'])
     docs = {key: strict.read(path) for key, path in files.items()}
     online_cleanup(docs.get('live'), docs.get('deployed'))
+    repeats = {}
+    for key, previous in run.get('recaptures', {}).items():
+        check(key in ('fast', 'realistic', 'frozen_fast', 'frozen_realistic'), 'Only complete UX profiles may repeat')
+        repeats[key] = verify_recapture(report_path(base, previous), files[key], key)
     release = (base / run['release']).resolve(strict=True)
     web = release / 'web'
     identity = strict.read(release, 'manifest.json')['id']
@@ -334,7 +377,7 @@ def collect(run_path):
             original[key] = checks[key]
     timed = {k: files[k] for k in ('fast', 'realistic', 'frozen_fast', 'frozen_realistic')}
     timed.update({f'b2-{i}': p for i, p in enumerate(b2)})
-    return dict(id=identity, environment=environment, metrics=metrics, original=original,
+    return dict(id=identity, environment=environment, metrics=metrics, original=original, recaptures=repeats,
                 automatedChecksPassed=summary['currentCandidate']['automatedChecksPassed'],
                 pixels=len(pixel_report['cases']), times={k: p.stat().st_mtime_ns for k, p in timed.items()},
                 hashes={k: digest(p) for k, p in timed.items()})
@@ -348,6 +391,12 @@ def series(runs, *, frozen=None):
     for row in runs:
         check(row['environment'] == env, 'Non-comparable environment')
         check(row['hashes'].keys() == row['times'].keys(), 'Missing replay hashes or timestamps')
+        for key, repeat in row.get('recaptures', {}).items():
+            check(prior.get(key, frozen['frozenAtNs'] if frozen else 0) < repeat['firstRecordedAtNs'] < row['times'][key],
+                  'Out-of-order first capture for ' + key)
+            check(repeat['firstSha256'] not in seen and row['hashes'][key] == repeat['secondSha256'],
+                  'Inconsistent replacement report')
+            seen.add(repeat['firstSha256'])
         for key, timestamp in row['times'].items():
             check(timestamp > prior.get(key, frozen['frozenAtNs'] if frozen else 0), 'Out-of-order run for ' + key)
             check(row['hashes'][key] not in seen, 'Duplicate evidence for ' + key)
@@ -370,6 +419,7 @@ def freeze(runs, count, now):
         limits[k] = dict(threshold=thresholds[0], tolerance=max(values) - min(values), measurements=values)
     return dict(schema=FREEZE, baseline=BASE, frozenAtNs=now, environment=runs[0]['environment'],
                 pairCount=count, requiredFailures=count // 2 + 1, calibrationHashes=[r['hashes'] for r in runs],
+                calibrationRecaptures=[r.get('recaptures', {}) for r in runs],
                 limits=limits)
 
 
@@ -420,6 +470,10 @@ def evaluate(args):
     frozen = strict.read(lock_path)
     check(lock_path.stat().st_mtime_ns < time.time_ns(), 'Invalid freeze timestamp')
     pairs = [(collect(path.parent / a), collect(path.parent / b)) for a, b in spec['pairs']]
+    if any(r['recaptures'] for pair in pairs for r in pair):
+        check(spec.get('recapturePolicy') == 'one-full-profile-on-hal-validating', 'Undeclared recapture')
+        check(all(min(r['times'].values()) > path.stat().st_mtime_ns for pair in pairs for r in pair),
+              'Recapture policy must precede the paired measurements')
     check(all(min(r['times'].values()) > lock_path.stat().st_mtime_ns for pair in pairs for r in pair),
           'A/B captures must start after freezing A/A')
     return compare(frozen, pairs)
