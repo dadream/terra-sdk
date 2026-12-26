@@ -1,5 +1,7 @@
 # Web v1 发布前性能复验
 
+> 本文保留候选包 `515559cc1f5e` 当时的失败记录。修复后的运行时、逐帧复验和签发结论见[缩远修复与签发复核](SDK_LIGHTWEIGHT_WEB_V1_PULLBACK_20261226.md)。
+
 2026 年 12 月 26 日 · 桌面 Chromium · `feature/lightweight-sdk`
 
 产品功能范围已冻结。用户已确认 `dba873f` 整体人工验收通过。该结论对应运行时 `3853e607240b`，未将它转记为下列新包的人工签收。旧版和新版分别保留[原始对照](../viewer_verify_output/web-v1-review-kp4jmx3v/assessment.md)和[本次证据](../viewer_verify_output/web-v1-convergence-PkAXZUEg/)。签发判定执行[同包复验](SDK_LIGHTWEIGHT_WEB_PERFORMANCE_BASELINE.md)及[输入与画质定义](SDK_LIGHTWEIGHT_EVALUATION_SYSTEM.md)。

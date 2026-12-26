@@ -8,14 +8,14 @@
 
 ### Desktop Web v1 scope freeze · 2026-12-26
 
-For desktop release `515559cc1f5e`, the owner approved a one-release
-exception to the M4 timing gates listed in the [Web v1 decision](SDK_LIGHTWEIGHT_WEB_V1_20261226.md#签发判定).
-The previous walkthrough stands for the functional scope. The final condition
-is a new Direct and Worker check on this package for lingering or flashing
-fine imagery during and after zoom-out. Retain all original measurements,
-including failed gates. Keep the 1.25 px quality target, DOM input response,
-resource, B2, integrity and cleanup checks mandatory. This approval does
-not grant `milestone-m3-green` or change the criteria for another release.
+Desktop Web v1 uses runtime `d39f8270c5a2`. The [release review](SDK_LIGHTWEIGHT_WEB_V1_PULLBACK_20261226.md)
+records the Direct and Worker zoom-out checks and the owner-approved exceptions
+for UX timing, B2 single-step duration and B2 renderer main-thread P99.
+The 1.25 px quality target, DOM input response, coverage, resource budgets,
+integrity and cleanup checks remain mandatory. Keep all raw results, including
+the [earlier candidate's failure](SDK_LIGHTWEIGHT_WEB_V1_20261226.md#签发判定).
+The exceptions apply only to this product release. The requirements for
+`milestone-m3-green` and future releases remain unchanged.
 
 The owner accepted the functional walkthrough of `dba873f` and froze the Web v1
 feature set. Focus M3 and M4 on streaming performance, regressions, packaging
