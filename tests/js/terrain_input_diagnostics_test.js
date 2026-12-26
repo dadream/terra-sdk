@@ -1,8 +1,8 @@
 const assert = require('assert')
 const crypto = require('crypto')
 const {membershipDigest,drawMembership,retainedPacketReceipt,TerrainInputDiagnostics} =
-  require('../../sdk/js/terrain/terrain_input_diagnostics')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+  require('../reference/sdk/js/terrain/terrain_input_diagnostics')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
 
 function independentDigest(rows) {
   const unique = Array.from(new Map(rows.map(row => [row.join(','), row])).values())

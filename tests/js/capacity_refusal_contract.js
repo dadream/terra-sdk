@@ -1,7 +1,7 @@
 const assert=require('assert')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {MeshFrames}=require('../../sdk/js/terrain/terra_mesh_frames')
-const {produceMeshCandidate}=require('../../adapters/wasm/mesh_candidate_production')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {MeshFrames}=require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {produceMeshCandidate}=require('../reference/adapters/wasm/mesh_candidate_production')
 const {attachPacketReceipt}=require('./reference/terrain_receipt_fixture')
 
 // Exercise the real candidate's refusal/discard boundary. A last native

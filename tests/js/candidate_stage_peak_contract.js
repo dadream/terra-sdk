@@ -1,12 +1,12 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
 const installGeometry = require('./reference/geometry_payload')
 const costBatch = require('./reference/mesh_cost_batch')
 const allocationQuote = require('./reference/mesh_allocation_quote')
-const {textureKeyString:key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile:child} = require('../../sdk/js/imagery/terra_texture_tiles')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {atomicReplacementPlan} = require('../../sdk/js/terrain/surface_replacement')
+const {textureKeyString:key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile:child} = require('../reference/sdk/js/imagery/terra_texture_tiles')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {atomicReplacementPlan} = require('../reference/sdk/js/terrain/surface_replacement')
 
 module.exports = async function verifyStagePeak(Renderer, canvas) {
   for (const cancel of [false,true]) {

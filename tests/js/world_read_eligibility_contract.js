@@ -1,8 +1,8 @@
 const assert=require('assert')
-const {WorldDisplayPlan,visible}=require('../../adapters/webgl/world_display_plan')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {EMPTY_ROWS}=require('../../sdk/js/terrain/measurement_rows')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
+const {WorldDisplayPlan,visible}=require('../reference/adapters/webgl/world_display_plan')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {EMPTY_ROWS}=require('../reference/sdk/js/terrain/measurement_rows')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
 
 module.exports=function verifyWorldReadEligibility() {
   const root={level:0,matrix:1,row:0,column:0},tile={level:1,matrix:2,row:0,column:0}

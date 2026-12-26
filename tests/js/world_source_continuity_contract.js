@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+const {TerraWebGlRenderer} = require('../reference/adapters/webgl/terra_webgl_renderer')
 const {FakeGl, FakeCanvas, frame} = require('./support/webgl_fixture')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
 
 module.exports = async function (Renderer = TerraWebGlRenderer) {
   const canvas = new FakeCanvas(new FakeGl());canvas.width = canvas.height = 256

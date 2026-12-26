@@ -1,11 +1,11 @@
 const assert = require('assert')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
-const {LocalTerrainExecution} = require('../../adapters/wasm/local_terrain_execution')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {releaseMeasurements}=require('../reference/sdk/js/terrain/measurement_rows')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
+const {LocalTerrainExecution} = require('../reference/adapters/wasm/local_terrain_execution')
 const {cameraSnapshot} = require('../../sdk/js/camera/terra_camera_snapshot')
-const {preparedPartitionBytes, createPreparedPartitionBatch} = require('../../adapters/wasm/prepared_partitions')
-const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
+const {preparedPartitionBytes, createPreparedPartitionBatch} = require('../reference/adapters/wasm/prepared_partitions')
+const {CooperativeTask} = require('../reference/sdk/js/runtime/cooperative_task')
 
 module.exports = async function(source, manifest, record) {
   const globals = ['Worker','MessageChannel','structuredClone'].map(name => [name,global[name]])

@@ -1,0 +1,11 @@
+[
+  "terra_browser_bundle.js",
+  "terra_worker.js",
+  "terra_sdk.wasm",
+  "terra.mjs",
+  "terra_viewer.d.ts",
+  "package.json",
+  "README.md",
+  "LICENSE",
+  "example.html"
+]

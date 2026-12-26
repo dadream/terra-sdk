@@ -65,4 +65,4 @@ module.exports = function verifyGeometryMembership({Renderer, FakeGl, FakeCanvas
   assert.strictEqual(renderer.resourceLedger.bytes,0)
   console.log('Geometry membership: immutable-plan reuse, exact unique order, fresh GPU residency/context loss, queued/reserved recovery, partial key publication and teardown passed',JSON.stringify({cases}))
 }
-if(require.main===module)module.exports(Object.assign({Renderer:require('../../adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer},require('./support/webgl_fixture')))
+if(require.main===module)module.exports(Object.assign({Renderer:require('../reference/adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer},require('./support/webgl_fixture')))

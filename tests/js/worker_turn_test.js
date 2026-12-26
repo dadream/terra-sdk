@@ -1,5 +1,5 @@
 const assert = require('assert')
-const { WorkerTurn } = require('../../adapters/wasm/worker_turn')
+const { WorkerTurn } = require('../reference/adapters/wasm/worker_turn')
 
 module.exports = async function verifyWorkerTurn() {
   const channels = [], live = new Set(), messages = []

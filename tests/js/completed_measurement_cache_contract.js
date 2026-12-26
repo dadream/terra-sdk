@@ -1,6 +1,6 @@
 const assert=require('assert')
-const {reclaimMeasurementInputs,measurementCacheRevision}=require('../../adapters/wasm/completed_measurement_cache')
-const {ResourceReclamation}=require('../../sdk/js/resources/resource_reclamation')
+const {reclaimMeasurementInputs,measurementCacheRevision}=require('../reference/adapters/wasm/completed_measurement_cache')
+const {ResourceReclamation}=require('../reference/sdk/js/resources/resource_reclamation')
 
 function fixture() {
   const holds=new Set(['preparation','history','sender','tree']),calls=[]

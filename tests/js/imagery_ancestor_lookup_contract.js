@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {TextureStore} = require('../../adapters/webgl/texture_store')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {ancestorTextureTiles, descendantTextureTile} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {TextureStore} = require('../reference/adapters/webgl/texture_store')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {ancestorTextureTiles, descendantTextureTile} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 module.exports = function verifyImageryAncestorLookup() {
   const root = {level:0, matrix:1, row:0, column:0}

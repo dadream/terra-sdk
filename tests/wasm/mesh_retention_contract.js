@@ -1,8 +1,8 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {MeshReceipts} = require('../../sdk/js/terrain/mesh_receipts')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {MeshReceipts} = require('../reference/sdk/js/terrain/mesh_receipts')
 
 // The same real mesh lifetime contract runs directly in Wasm and over a Worker.
 module.exports = async function verifyRetention(abi, worker, ledger) {
@@ -92,7 +92,7 @@ module.exports = async function verifyRetention(abi, worker, ledger) {
 
   if (!worker) {
     const plan = await abi.prepareMeshFrame(0.005,budget)
-    const before = require('../../sdk/js/terrain/surface_replacement').surfaceIds(displayed)
+    const before = require('../reference/sdk/js/terrain/surface_replacement').surfaceIds(displayed)
     assert.strictEqual(abi.reuseReplacementPlan(plan.nativePlan,before),null,
       'An arbitrary mixed retention bypassed the whole-group boundary invariant')
     abi.discardMeshPlan(plan.nativePlan)

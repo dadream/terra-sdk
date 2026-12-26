@@ -5,12 +5,8 @@ if(NOT EMSCRIPTEN)
 endif()
 get_filename_component(TERRA_SDK_SOURCE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 add_executable(terra_batch terra.cpp surface_geometry.cpp)
-set(_sources
-    core/coordinate_transform core/grid core/wmts core/payload_budget core/digest
-    imagery/model codec/cbdam_height codec/cbdam_hierarchy
-    frame/camera frame/input_identity frame/lod frame/mesh frame/surface_mesh frame/height_query frame/height_demand frame/height_session
-    frame/record_storage frame/height_storage frame/terrain_storage frame/terrain_model)
-foreach(_source IN LISTS _sources)
+include("${TERRA_SDK_SOURCE_ROOT}/sdk/cmake/LightweightSources.cmake")
+foreach(_source IN LISTS TERRA_LIGHTWEIGHT_SOURCES)
     target_sources(terra_batch PRIVATE "${TERRA_SDK_SOURCE_ROOT}/sdk/src/${_source}.cpp")
     list(APPEND _core_sources "${TERRA_SDK_SOURCE_ROOT}/sdk/src/${_source}.cpp")
 endforeach()
@@ -35,6 +31,10 @@ set_target_properties(terra_batch PROPERTIES CXX_EXTENSIONS OFF SUFFIX ".wasm")
 
 # The identical Native ABI contract also executes on Wasm32. Its filesystem,
 # allocation observer and SHA oracle are test-only and do not enter terra_batch.
+option(TERRA_BUILD_BATCH_CONTRACT "Build the repository's Native/Wasm parity harness" ON)
+if(NOT TERRA_BUILD_BATCH_CONTRACT)
+    return()
+endif()
 add_executable(terra_batch_contract terra.cpp surface_geometry.cpp ${_core_sources}
     "${TERRA_SDK_SOURCE_ROOT}/tests/sdk/terra_batch_api.cpp"
     "${TERRA_SDK_SOURCE_ROOT}/tests/sdk/observed_allocations.cpp")

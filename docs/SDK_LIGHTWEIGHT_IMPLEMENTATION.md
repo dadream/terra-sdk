@@ -1,6 +1,6 @@
 # 轻量级 SDK 实施记录与验收清单
 
-本任务按 [设计方案](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN.md)、[复审约束](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN_GPT_REVIEW.md) 与 [初版发布目标（v1.0-web）](SDK_LIGHTWEIGHT_V1_RELEASE_TARGET.md) 实施；工程架构严守跨端轻量设计要求，初版发布以 Web 端最小可用实现先行闭环，再于后续版本扩展多端真机标定，不以阶段原型或少量通过的测试代替完整交付。
+本任务按 [设计方案](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN.md)、[复审约束](archive/SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN_GPT_REVIEW.md) 与 [初版发布目标（v1.0-web）](SDK_LIGHTWEIGHT_V1_RELEASE_TARGET.md) 实施；工程架构严守跨端轻量设计要求，初版发布以 Web 端最小可用实现先行闭环，再于后续版本扩展多端真机标定，不以阶段原型或少量通过的测试代替完整交付。
 
 ## 基线与工作区
 

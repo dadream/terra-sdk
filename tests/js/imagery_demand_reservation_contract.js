@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {textureByteSize} = require('../../adapters/webgl/texture_store')
-const {TerrainDemand} = require('../../sdk/js/terrain/terrain_demand')
+const {textureByteSize} = require('../reference/adapters/webgl/texture_store')
+const {TerrainDemand} = require('../reference/sdk/js/terrain/terrain_demand')
 
 // Both final groups fit, but the full future viewport cannot coexist with
 // both old parents. The next group must wait for an actual display receipt.

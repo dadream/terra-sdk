@@ -4,6 +4,7 @@
 })(typeof self === 'undefined' ? this : self, function() {
   'use strict'
   const names = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6']
+  const miniCeiling = 96 * 1024 * 1024
   const active = new WeakSet()
   const place = (longitudeDegrees, latitudeDegrees, rangeMeters, tiltDegrees) => ({
     schema: 'terra.view-state.v2', mode: 'globe', target: {longitudeDegrees, latitudeDegrees, heightMeters: 0},
@@ -12,24 +13,68 @@
   // Fault injection belongs to the demo transport. A cancelled simulated
   // callContainer retains the physical promise through the 300 ms deadline.
   function faultControl(request, setTimer) {
-    let enabled = false, sequence = 0, inFlight = 0, peak = 0
-    return {enable(value) { enabled = value; sequence = 0 }, stats: () => ({inFlight, peak, sequence}),
+    let enabled = false, sequence = 0, inFlight = 0, peak = 0, counts
+    return {enable(value) {
+        enabled = value
+        sequence = 0
+        peak = inFlight
+        counts = {serverErrors: 0, gatewayErrors: 0, missingDetails: 0}
+      }, stats: () => ({inFlight, peak, sequence, ...counts}),
       request(options) {
         if (!enabled || options.responseType !== 'arraybuffer') return request(options)
-        const n = ++sequence; peak = Math.max(peak, ++inFlight)
+        const n = ++sequence, injected = counts
+        peak = Math.max(peak, ++inFlight)
         const promise = new Promise(resolve => setTimer(resolve, 300)).then(() => {
-          if (n % 5 === 1) return {statusCode: 500, data: ''}
-          if (n % 5 === 2) return {statusCode: 404, data: '{"error":{"code":"gateway_route_missing"}}'}
-          if (n % 5 === 3 && /detail|patches/.test(options.url)) return {statusCode: 404, data: '{"error":{"code":"patch_not_found"}}'}
+          if (n % 5 === 1) {
+            ++injected.serverErrors
+            return {statusCode: 500, data: ''}
+          }
+          if (n % 5 === 2) {
+            ++injected.gatewayErrors
+            return {statusCode: 404, data: '{"error":{"code":"gateway_route_missing"}}'}
+          }
+          if (n % 5 === 3 && /detail|patches/.test(options.url)) {
+            ++injected.missingDetails
+            return {statusCode: 404, data: '{"error":{"code":"patch_not_found"}}'}
+          }
           return request(options).promise
         }).finally(() => { --inFlight })
         return {promise, supportsPhysicalAbort: false, abort() {}}
       }}
   }
+  function measurement(viewer, metrics = viewer.diagnostics.snapshot()) {
+    const {profile, budget} = viewer.getStatus()
+    const {peakCpuBytes, peakGpuBytes, peakPhysicalInFlight} = metrics.resources
+    const {framebufferReservedBytes, devicePixelRatio, terrainPixelError} = budget
+    const {count, p95Ms, maximumMs} = metrics.frameCoordinator.frame
+    return {profile, devicePixelRatio, terrainPixelError, peakCpuBytes, peakGpuBytes,
+      framebufferReservedBytes, maximumManagedBytes: peakCpuBytes + peakGpuBytes + framebufferReservedBytes,
+      maximumPhysical: peakPhysicalInFlight, frameTiming: {count, p95Ms, maximumMs}}
+  }
+
+  // Capture only measurements. Device identity, observed process memory and
+  // the reviewer's decision come from a separate hardware review receipt.
+  async function finishCapture(viewer, {execution, webAssembly, terrainOrigin, imageryOrigin, scenarios, destroy}) {
+    const records = {}
+    for (const name of names) {
+      if (!scenarios?.[name]) continue
+      const {metrics, error, final, ...summary} = scenarios[name]
+      records[name] = summary
+    }
+    const origin = value => /^https?:\/\/[a-z\d.:[\]-]+\/?$/i.test(value) ? value : null
+    const capture = {schema: 'terra.lightweight-capture.v1', capturedAt: new Date().toISOString(),
+      execution, webAssembly, terrainOrigin: origin(terrainOrigin), imageryOrigin: origin(imageryOrigin),
+      scenarios: records, session: measurement(viewer)}
+    await destroy()
+    const {cpuBytes, gpuBytes, physicalInFlight, physicalDecodes, sources, coreDrained} =
+      viewer.diagnostics.snapshot().resources
+    capture.cleanup = {cpuBytes, gpuBytes, physicalInFlight, physicalDecodes, sources, coreDrained}
+    return capture
+  }
   async function run(viewer, name, host) {
     if (!names.includes(name) || active.has(viewer) || !host || !host.frame) throw Error('Invalid or concurrent terrain scenario')
     const start = viewer.camera.getView(), environment = viewer.environment.getAtmosphere(), began = host.now()
-    const result = {scenario: name, input: host.input || 'portable packets', frames: 0, minimumDraws: null,
+    const result = {schema: 'terra.lightweight-scenario.v1', scenario: name, input: host.input || 'portable packets', frames: 0, minimumDraws: null,
       maximumPhysical: 0, maximumManagedBytes: 0, status: 'running', profile: viewer.getStatus().profile}
     let handle, rejectFrame
     const abort = () => {
@@ -86,22 +131,39 @@
       if (name === 'S4') {
         if (!host.fault) throw Error('This run needs the injectable terrain transport')
         host.fault.enable(true); set(116.5623,40.74863,9567,76)
-        for (let i=0;i<60;++i) { await frame(); if (i%10===0) viewer.retryFailed() }
+        for (let i=0;i<60;++i) {
+          await frame()
+          // S3 may already have cached the first destination.
+          if (i === 30 && !host.fault.stats().sequence) set(121.47,31.23,9567,76)
+          if (i%10===0) viewer.retryFailed()
+        }
+        const deadline = host.now() + 2000
+        while (host.now() < deadline && !host.fault.stats().serverErrors) await frame()
         result.network = host.fault.stats()
+        if (!result.network.serverErrors) throw Error('S4 did not exercise a terrain request')
       }
       if (name === 'S5') {
-        if (!host.secondSource || !host.restoreContext) throw Error('S5 needs the reprojected source and the context-loss extension')
+        if (!host.secondSource || host.secondSource.id === viewer.getStatus().imageryId || !host.restoreContext)
+          throw Error('S5 needs an alternate source and the context-loss extension')
         viewer.camera.flyTo([2.3522,48.8566,0], {durationMs:1800, rangeMeters:25000000})
         await frame(); viewer.imagery.setSource(host.secondSource)
         viewer.environment.setAtmosphere({enabled:true, sunEnabled:true, sunZenithDegrees:115})
         await host.restoreContext()
         for (let i=0;i<20;++i) await frame()
+        for (;;) {
+          const current = viewer.getStatus()
+          if (current.error) throw Error('S5 failed to present the restored imagery')
+          if (!current.contextLost && current.imageryId === host.secondSource.id && current.scene.coverage.available) break
+          await frame()
+        }
+        result.contextRestored = true
+        result.sourceSwitched = true
       }
-      if (name === 'S6' && (result.profile !== 'mini' || viewer.getStatus().budget.devicePixelRatio > 1.75 ||
-          viewer.getStatus().budget.terrainPixelError !== 1.8)) throw Error('S6 requires the mini profile and its quality settings')
-      const metrics = viewer.diagnostics.snapshot(), pool = metrics.resources || {}
-      result.maximumPhysical = pool.peakPhysicalInFlight
-      result.maximumManagedBytes = pool.peakCpuBytes + pool.peakGpuBytes + (viewer.getStatus().budget.framebufferReservedBytes || 0)
+      const metrics = viewer.diagnostics.snapshot()
+      Object.assign(result, measurement(viewer, metrics))
+      if (name === 'S6' && (result.profile !== 'mini' || !(result.devicePixelRatio > 0 && result.devicePixelRatio <= 1.75) ||
+          result.terrainPixelError !== 1.8 || !(result.maximumManagedBytes > 0 && result.maximumManagedBytes <= miniCeiling)))
+        throw Error('S6 requires the mini profile within the 96 MiB managed ceiling')
       result.final = viewer.getSceneState(); result.metrics = metrics
       result.elapsedMs = host.now() - began; result.status = 'completed'
       return result
@@ -110,8 +172,9 @@
       if (host.signal) host.signal.removeEventListener('abort',abort)
       if (name==='S4' && host.fault) host.fault.enable(false)
       if (handle!==undefined) host.cancelFrame(handle)
-      active.delete(viewer); viewer.camera.cancelAnimation()
+      active.delete(viewer)
       if (host.restore !== false) {
+        viewer.camera.cancelAnimation()
         viewer.environment.setAtmosphere(environment)
         if (name==='S5' && host.firstSource) viewer.imagery.setSource(host.firstSource)
         viewer.camera.setView(start)
@@ -122,5 +185,5 @@
     const listeners = new Set(), signal = {aborted:false, addEventListener:(_,fn)=>listeners.add(fn), removeEventListener:(_,fn)=>listeners.delete(fn)}
     return {signal, abort() {signal.aborted=true; for(const fn of listeners)fn(); listeners.clear()}}
   }
-  return {names, run, faultControl, controller}
+  return {names, run, faultControl, controller, finishCapture}
 })

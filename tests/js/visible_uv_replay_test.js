@@ -1,6 +1,6 @@
 const assert=require('assert')
 const {clipMeasurement,transitionWitness}=require('../../scripts/analyze_visible_uv')
-const {regionError}=require('../../sdk/js/terrain/terra_surface_plan')
+const {regionError}=require('../reference/sdk/js/terrain/terra_surface_plan')
 const uv={minimumU:0,minimumV:0,maximumU:1,maximumV:1}
 const triangle=[[0,0],[1,0],[0,1]]
 const projection=[0,100,0,0,0,100,1,0,2]

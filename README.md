@@ -5,6 +5,15 @@ Ratman/CBDAM terrain stack. This repository owns all source, build definitions,
 tests, fixtures, and regression tooling used by subsequent development. Do not
 depend on the former adjacent repositories.
 
+## Lightweight SDK preview
+
+For the standalone Web or npm archive, see the [quickstart](docs/public/QUICKSTART.md),
+[public API](docs/public/API_REFERENCE.md) and [release notes](docs/public/RELEASE_NOTES.md).
+The lightweight source archive can build independently. The
+[engineering guide](docs/SDK_RELEASE.md) describes the other targets and
+the checks required for a candidate. On the public workstation use the
+[data disk launcher](docs/WORKSTATION_TEST_STORAGE.md) for builds and tests.
+
 ## Layout
 
 - `spacelib/`: SL math, geometry, containers, codecs, and utilities.
@@ -168,6 +177,9 @@ oracles rather than SDK dependencies. See `docs/SDK_RELEASE.md` and
 user acceptance.
 
 ## Licensing
+
+The standalone lightweight packages each carry a copy of [sdk/LICENSE](sdk/LICENSE)
+and declare MIT. Imagery services and data require their own authorization.
 
 Imported components retain their original licenses and copyright notices. See
 `LICENSE`, `NOTICE`, `spacelib/COPYING`, and `ratman/LICENSE` before

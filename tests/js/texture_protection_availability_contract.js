@@ -1,6 +1,6 @@
 const assert=require('assert')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
 const {FakeGl,FakeCanvas}=require('./support/webgl_fixture')
 
 // Releasing display protection may create usable shared capacity without
@@ -86,5 +86,5 @@ module.exports=async function(Renderer) {
   console.log('Image protection availability: real shared admission, final-owner release, retained readers/demand/candidates and zero teardown passed')
 }
 
-if(require.main===module)module.exports(require('../../adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
+if(require.main===module)module.exports(require('../reference/adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
   .catch(error=>{console.error(error.stack);process.exitCode=1})

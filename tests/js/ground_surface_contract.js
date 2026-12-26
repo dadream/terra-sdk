@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {surfaceHit, surfaceHeight} = require('../../sdk/js/terrain/terra_ground')
+const {surfaceHit, surfaceHeight} = require('../reference/sdk/js/terrain/terra_ground')
 
 module.exports = function verifyGroundSurface() {
   const ray = (x, y, z = 1000) => ({origin:[x,y,z],direction:[0,0,-1]})

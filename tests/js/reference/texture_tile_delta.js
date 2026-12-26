@@ -1,4 +1,4 @@
-const {descendantTextureTile} = require('../../../sdk/js/imagery/terra_texture_tiles')
+const {descendantTextureTile} = require('../../reference/sdk/js/imagery/terra_texture_tiles')
 
 function textureTileAtDelta(tile, levelDelta, row, column) {
   if (levelDelta >= 0) {

@@ -1,9 +1,9 @@
 const assert = require('assert')
-const {EncodedTextureStore} = require('../../adapters/browser/encoded_texture_store')
-const {ImageTextureStore} = require('../../adapters/webgl/image_texture_store')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {globalCoverageTextureTiles, descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {EncodedTextureStore} = require('../reference/adapters/browser/encoded_texture_store')
+const {ImageTextureStore} = require('../reference/adapters/webgl/image_texture_store')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {globalCoverageTextureTiles, descendantTextureTile, textureCellTransform} = require('../reference/sdk/js/imagery/terra_texture_tiles')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports = async function verifyImageryOutput({Renderer, AsyncGl, FakeCanvas, frame, draw, imageSource = false}) {
   const saved = {Blob: global.Blob, AbortController: global.AbortController, createImageBitmap: global.createImageBitmap}

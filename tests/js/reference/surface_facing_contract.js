@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {PLANES, transform} = require('../../../sdk/js/math/projection')
+const {PLANES, transform} = require('../../reference/sdk/js/math/projection')
 
 // Independent reference: clip first, then measure the signed projected polygon.
 // This intentionally does not use the homogeneous orientation predicate.

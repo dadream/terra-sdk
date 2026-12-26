@@ -1,9 +1,9 @@
 const assert=require('assert')
-const {LocalTerrainExecution}=require('../../adapters/wasm/local_terrain_execution')
-const {LocalMeasurementDelivery}=require('../../adapters/wasm/measurement_delivery_local')
-const {NativePayloadBudget}=require('../../sdk/js/resources/native_payload_budget')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {TerraAbi}=require('../../adapters/wasm/terra_abi')
+const {LocalTerrainExecution}=require('../reference/adapters/wasm/local_terrain_execution')
+const {LocalMeasurementDelivery}=require('../reference/adapters/wasm/measurement_delivery_local')
+const {NativePayloadBudget}=require('../reference/sdk/js/resources/native_payload_budget')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {TerraAbi}=require('../reference/adapters/wasm/terra_abi')
 
 // Exercise the actual Direct adapter's grant dispatcher and response pump.
 // The fake native owner deliberately needs several host turns for one grant.

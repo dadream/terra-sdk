@@ -1,5 +1,5 @@
 const assert=require('assert')
-const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
+const {releaseMeasurements}=require('../reference/sdk/js/terrain/measurement_rows')
 
 // Freeze an unmeasured Direct host cut, publish different real CBDAM geometry,
 // then evict the idle Native mesh cache before resuming the original reader.

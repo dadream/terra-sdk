@@ -1,6 +1,6 @@
-const { triangles } = require('../../../sdk/js/terrain/terra_surface_plan')
-const { CooperativeTask } = require('../../../sdk/js/runtime/cooperative_task')
-const { ownMeshWork } = require('../../../sdk/js/resources/mesh_ownership')
+const { triangles } = require('../../reference/sdk/js/terrain/terra_surface_plan')
+const { CooperativeTask } = require('../../reference/sdk/js/runtime/cooperative_task')
+const { ownMeshWork } = require('../../reference/sdk/js/resources/mesh_ownership')
 
 // Replacement dependencies are a property of the two actual terrain surfaces,
 // independent of camera visibility, imagery tiles and upload order. A shared

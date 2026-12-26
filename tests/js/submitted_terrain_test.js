@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {SubmittedTerrain} = require('../../sdk/js/terrain/submitted_terrain')
+const {SubmittedTerrain} = require('../reference/sdk/js/terrain/submitted_terrain')
 
 function testSubmittedTerrain() {
   const progress = new SubmittedTerrain()

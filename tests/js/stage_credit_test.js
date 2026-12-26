@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {runCreditStage} = require('../../sdk/js/resources/stage_credit')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {runCreditStage} = require('../reference/sdk/js/resources/stage_credit')
 
 module.exports = async function verifyStageCredit() {
   for(const outcome of ['success','failure','cancel','cancel-failure']) {

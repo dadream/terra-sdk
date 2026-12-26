@@ -4,6 +4,8 @@ const{invariant}=require('../core/viewer_common')
 const{tileKey,parentCell,cellCovers,cellRectangle,cellFromBinding}=require('./terra_imagery_adapter')
 const{isEvenPattern:_iep,getSubtileIndexTable:_gsit,emitSubtileSlices:_ess,bindSubtile}=require('../terrain/subtile_index_table')
 const{subtileErrorEstimate:_see}=require('../terrain/imagery_error')
+const {resolveMercator}=require('./mercator_binding')
+const {intersectsMercatorPatch}=require('./mercator_projection')
 
 const DEFAULT_FADE_DURATION_MS=150
 const residentBinding=(c,s)=>{
@@ -41,7 +43,7 @@ class TileBindingResolver{
       const d=ds[i],cs=qCells(d,a)
       if(d.bindings?.length!==4)d.bindings=[null,null,null,null]
       d.previous=d.quadMix=null;d.mix=1
-      if((d.subtileCapable&&_iep(d.uvPattern))||d.oddSub)subs.set(i,{quadrants:cs,cells:new Map(),slots:new Set(),generation:0})
+      if(d.mercator||(d.subtileCapable&&_iep(d.uvPattern))||d.oddSub)subs.set(i,{quadrants:cs,cells:new Map(),slots:new Set(),generation:0})
       else for(let q=0;q<4;++q)qs[i*4+q]={c:cs[q],s:null,b:null,ps:null,pb:null,t:-1,m:1}
     }
     this.cuts.set(cut,st={cut,qs,subs,hasSub:subs.size>0,proj:null,ref:new Map(),fad:new Set(),af:0,dir:true,full:true,add:[]})
@@ -144,6 +146,7 @@ class TileBindingResolver{
     return this._ras
   }
   _rSub(st,di,d,o,now){
+    if(d.mercator)return resolveMercator(this,st,di,d,o,now)
     const t=this,p=t.pool,sb=st.subs.get(di),a=o.adapter||t.adapter
     const{maxLevel:ml=Infinity,targetByCell:tgt=null,settledCoherent:sc=false,allowDowngrade:ad=false,
       enableFade:ef=true,projection:proj=null,targetPixelError:tpe=1.25,maxSubGridDepth:msd=5,geometryMetric:gm=null,subtileTable:tb=null}=o
@@ -361,7 +364,7 @@ class TileBindingResolver{
     const unchanged=current&&samePolicy
     // Leaving a measured view must reveal finer residents immediately.
     // A fully drawn cell already at its finest resident has no work to do.
-    const unlock=(current||!f&&ss&&!st.full&&st.add.length)&&st.proj&&proj&&st.settled&&!sc&&!ad&&!tgt&&!st.af&&st.maxLevel===ml&&
+    const unlock=!a?.mercator&&(current||!f&&ss&&!st.full&&st.add.length)&&st.proj&&proj&&st.settled&&!sc&&!ad&&!tgt&&!st.af&&st.maxLevel===ml&&
       st.error===o.targetPixelError&&st.depth===o.maxSubGridDepth&&!p.occupiedAtlasLevels?.length&&t._ra()
     if(unchanged&&pS){
       const ch=st.af?t._sf(st,now):false;if(fs!==undefined)t._tc(st,fs)
@@ -388,8 +391,12 @@ class TileBindingResolver{
         // Keep it marked for that pose while its entire mesh stays outside.
         if(sb.culled&&!pS&&(unchanged||flt||unlock)&&d.bounds&&proj?.intersectsBounds&&!proj.intersectsBounds(d.bounds))continue
         if(flt&&(pS||!sb.culled)){
-          const ac=patchCell(sb,d.anchor,lo)
-          if(!flt.some(s=>cellCovers(s,ac)||cellCovers(ac,s)))continue
+          if(d.mercator){
+            if(!flt.some(s=>intersectsMercatorPatch(d.mercator,s)))continue
+          }else{
+            const ac=patchCell(sb,d.anchor,lo)
+            if(!flt.some(s=>cellCovers(s,ac)||cellCovers(ac,s)))continue
+          }
         }
         if(t._rSub(st,di,d,o,now))++rb;continue
       }

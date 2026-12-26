@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {releaseMeasurements}=require('../reference/sdk/js/terrain/measurement_rows')
 
 module.exports = async function verifyCandidateImagery(client, manifest, record) {
   const frames = new MeshFrames()
@@ -39,7 +39,7 @@ module.exports = async function verifyCandidateImagery(client, manifest, record)
         'Private forecast was already publishable')
       const draw=packet.draws.find(draw=>!(draw.flags&1)), rows=[]
       const scratch=frames.ledger.reserve('fixture-pricing',
-        require('../../adapters/wasm/prepared_partitions').preparedPartitionBytes(draw))
+        require('../reference/adapters/wasm/prepared_partitions').preparedPartitionBytes(draw))
       const task=client.createMeshPartitionPlanTask(packet.nativePlan.id,[{draw,cells:[{key:'quarter',
         sourceUv:true,bounds:{minimumU:0,maximumU:0.5,minimumV:0,maximumV:0.5}}]}],scratch.bytes,
       completed=>rows.push(...completed))

@@ -1,6 +1,6 @@
 const partitionSurface = require('../js/reference/partition_surface')
 const assert = require('assert')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 // Exercise actual ABI payload and both kinds of clipped output. Comparing the
 // outward radial/up direction catches root, fragment and strip-parity changes;
@@ -32,7 +32,7 @@ module.exports = function terrainWinding(abi, globe) {
     const mesh = abi.copyMeshResource(draw)
     const model = surface.prepareSurface(mesh.positions,mesh.textureUv,indices,draw.firstIndex,draw.indexCount)
     require('../js/reference/surface_facing_contract').verify(model,draw.origin,context,
-      require('../../sdk/js/terrain/surface_facing'))
+      require('../reference/sdk/js/terrain/surface_facing'))
     check(mesh.positions,model.faces,draw.origin)
     const b = model.bounds, width=b.maximumU-b.minimumU, height=b.maximumV-b.minimumV
     const cells=[{key:'winding',bounds:{minimumU:b.minimumU+width*.173,maximumU:b.minimumU+width*.781,

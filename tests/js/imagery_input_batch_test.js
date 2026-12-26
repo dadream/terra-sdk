@@ -1,9 +1,9 @@
 const assert=require('assert')
-const {ImageryInputBatch}=require('../../sdk/js/resources/imagery_input_batch')
-const {ImageryInputWorkspace}=require('../../sdk/js/resources/imagery_input_workspace')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {NativePayloadBudget}=require('../../sdk/js/resources/native_payload_budget')
-const {finishImageryGrant}=require('../../adapters/wasm/imagery_grants')
+const {ImageryInputBatch}=require('../reference/sdk/js/resources/imagery_input_batch')
+const {ImageryInputWorkspace}=require('../reference/sdk/js/resources/imagery_input_workspace')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {NativePayloadBudget}=require('../reference/sdk/js/resources/native_payload_budget')
+const {finishImageryGrant}=require('../reference/adapters/wasm/imagery_grants')
 
 module.exports=function() {
   // A CPU checkpoint is not an allocation receipt. Keep the funded window

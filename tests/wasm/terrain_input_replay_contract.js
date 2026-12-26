@@ -1,10 +1,10 @@
 const assert=require('assert'),fs=require('fs'),path=require('path'),vm=require('vm'),crypto=require('crypto')
-const {TerraAbi}=require('../../adapters/wasm/terra_abi')
-const loader=require('../../adapters/wasm/terra_wasm')
+const {TerraAbi}=require('../reference/adapters/wasm/terra_abi')
+const loader=require('../reference/adapters/wasm/terra_wasm')
 const replay=require('../benchmarks/navigation/input_replay')
 const capture=require('../benchmarks/navigation/input_capture')
 const {inputSummary}=require('../benchmarks/headless_scheduling/input_identity')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
 const manifest={formatVersion:1,patchDimension:64,transform:'cylindrical',heightScale:1/512,
   minimumU:-180,minimumV:-90,maximumU:180,maximumV:90,radius:6378000,
   texture:{kind:'global-geodetic',matrix_level_offset:0,minimum_level:0,maximum_level:8,

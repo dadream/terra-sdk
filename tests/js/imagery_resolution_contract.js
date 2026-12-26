@@ -1,8 +1,8 @@
 const assert = require('assert')
-const {TextureStore} = require('../../adapters/webgl/texture_store')
-const {ImageryPyramid} = require('../../sdk/js/imagery/terra_imagery_pyramid')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {parentTextureTile, descendantTextureTile} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {TextureStore} = require('../reference/adapters/webgl/texture_store')
+const {ImageryPyramid} = require('../reference/sdk/js/imagery/terra_imagery_pyramid')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {parentTextureTile, descendantTextureTile} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 module.exports = function verifyImageryResolution() {
   const root = {level:0, matrix:1, row:0, column:0}
@@ -84,7 +84,7 @@ module.exports = function verifyImageryResolution() {
   resident.set(key(root),{texture:{}})
   store.pyramid.refinementPriority=priority
 
-  const {ImageryResolution} = require('../../sdk/js/imagery/imagery_resolution')
+  const {ImageryResolution} = require('../reference/sdk/js/imagery/imagery_resolution')
   let probes = 0
   const ready = new Set([key(root),key(fine)])
   const resolution = new ImageryResolution(id => { ++probes; return ready.has(id) })

@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile: child} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 const installGeometry = require('./reference/geometry_payload')
 
 // One complete replacement: old geometry/image64 + producing host/native60 +
@@ -18,7 +18,7 @@ module.exports = async function verifyCandidateImages(Renderer, canvas) {
       assert.fail('Ownership fixture must not access a network')
     }, textureDescriptor: {tile_size: 1}, geometryCacheBytes: 10000,
     createTextureStore: action === 'queued' ? (renderer, options) =>
-      new (require('../../adapters/webgl/image_texture_store').ImageTextureStore)(renderer, options) : undefined,
+      new (require('../reference/adapters/webgl/image_texture_store').ImageTextureStore)(renderer, options) : undefined,
     partitionCacheBytes: 10000, meshPartitionWorkspaceBytes: () => 0,
     createMeshPartitionPlanTask(id, rows, onRows) {
       entered()
@@ -159,7 +159,7 @@ module.exports = async function verifyCandidateImages(Renderer, canvas) {
 }
 
 if (require.main === module) {
-  const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+  const {TerraWebGlRenderer} = require('../reference/adapters/webgl/terra_webgl_renderer')
   const {FakeCanvas, FakeGl} = require('./support/webgl_fixture')
   module.exports(TerraWebGlRenderer, new FakeCanvas(new FakeGl())).then(() =>
     console.log('Candidate images: joint exact-budget admission, producer identity and disposal passed'),

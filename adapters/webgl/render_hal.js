@@ -1,5 +1,6 @@
 'use strict'
 const {rgbaBytes} = require('../../sdk/js/imagery/texture_bytes')
+const {pickGroundDepth} = require('./ground_pick')
 const {getSubtileIndexTable, DEFAULT_DIMENSION, DESKTOP_MAX_SUBTILE_DEPTH, MINI_MAX_SUBTILE_DEPTH} = require('../../sdk/js/terrain/subtile_index_table')
 const {ViewerEnvironment, sunDirection} = require('./viewer_environment')
 const {createSurfaceProgram} = require('./lightweight_surface')
@@ -16,6 +17,18 @@ const tileRect = (g, u, r, prev) => {
   if (r instanceof Float32Array) g.uniform4fv(u, r)
   else g.uniform4f(u, r[0], r[1], r[2], r[3])
   return r
+}
+
+// A shared index edge already assigns the fragment to exactly one mesh
+// range. Rasterization snaps vertices to a subpixel grid, while interpolated
+// UVs can land just across that edge. Clipping it again can discard the
+// only fragment. Preserve every boundary that actually cuts a triangle.
+function tileClip(g, u, s) {
+  const c = s.clip
+  if (s.wholePatch) return g.uniform4fv(u, c)
+  const n = 1 << s.k
+  g.uniform4f(u, c[0]*n === s.subCol ? -1 : c[0], c[1]*n === s.subRow ? -1 : c[1],
+    c[2]*n === s.subCol+1 ? 2 : c[2], c[3]*n === s.subRow+1 ? 2 : c[3])
 }
 
 class WebGLRenderHAL {
@@ -303,7 +316,7 @@ class WebGLRenderHAL {
     this.validateDraw(d); this.preparedDraws.add(d)
     // Projected slices are resolved at draw time. The quadrant VAO
     // cannot be reused for either kind of dynamic index range.
-    return this.vertexArrays && !d.subtileCapable && !d.oddSub && !Array.isArray(d.subtiles)
+    return this.vertexArrays && !d.mercator && !d.subtileCapable && !d.oddSub && !Array.isArray(d.subtiles)
       ? this.vertexArrays.prepare(d, pk, up) : false
   }
   releaseDraw(d) { this.preparedDraws.delete(d); if (this.vertexArrays) this.vertexArrays.release(d) }
@@ -316,6 +329,7 @@ class WebGLRenderHAL {
     if (Array.isArray(d.subtiles)) {
       const dm = d.subtileDimension || DEFAULT_DIMENSION, mx = dm * dm * 3
       for (const s of d.subtiles) {
+        if (d.mercator) fin(s.clip, 4, 'clip')
         this.resource(s.texture, 'texture'); fin(s.rect, 4, 'xform')
         if (s.previousTexture) { this.resource(s.previousTexture, 'texture'); fin(s.previousRect || s.rect, 4, 'xform') }
         if (s.mix !== undefined && (!Number.isFinite(s.mix) || s.mix < 0 || s.mix > 1)) throw Error('fade')
@@ -332,10 +346,10 @@ class WebGLRenderHAL {
     this.validateBindings(d.bindings); if (d.previous) this.validateBindings(d.previous)
   }
   validateBindings(bs) { for (let i = 0; i < 4; ++i) { this.resource(bs[i].texture, 'texture'); fin(bs[i].rect, 4, 'rect') } }
-  surfaceProgram(sh, lg, hc = sh, sub = false) {
-    const k = (lg ? 1 : 0) + (sh ? 2 : 0) + (hc ? 4 : 0) + (sub ? 8 : 0)
+  surfaceProgram(sh, lg, hc = sh, sub = false, mercator = false) {
+    const k = (lg ? 1 : 0) + (sh ? 2 : 0) + (hc ? 4 : 0) + (sub ? 8 : 0) + (mercator ? 16 : 0)
     let p = this.programs.get(k)
-    if (!p) this.programs.set(k, p = createSurfaceProgram(this.gl, {quadrantAttribute: !sub, subtile: sub, logDepth: lg, shaded: sh, heightColor: hc, locations: this.vertexArrays ? locations : undefined}))
+    if (!p) this.programs.set(k, p = createSurfaceProgram(this.gl, {quadrantAttribute: !sub, subtile: sub, mercator, logDepth: lg, shaded: sh, heightColor: hc, locations: this.vertexArrays ? locations : undefined}))
     return p
   }
   prewarmGlobePrograms() {
@@ -344,6 +358,7 @@ class WebGLRenderHAL {
       try { this.surfaceProgram(true, l, !desktopWeb || !this.webgl2, s) } catch (_) { if (this.gl.isContextLost()) this.contextLost() }
     }
   }
+  pickGroundDepth(frame, draws, x, y) { return pickGroundDepth(this, frame, draws, x, y) }
   drawBatch(frame) {
     const beforeSubtiles = this.metrics.subtileDrawCalls
     const {projection, draws, clearColor = [0.02, 0.04, 0.07, 1], logDepth = 0, cull = 'none'} = frame
@@ -363,10 +378,11 @@ class WebGLRenderHAL {
     }
     const rts = this._rts, prts = this._prts, bTex = this._bTex; bTex.fill(undefined)
     let actP, mode, unit, lastD, bArr, lastM, lastEl, txV, oxV, defV = false
-    const act = sub => {
-      if (mode === sub) return actP
-      const p = actP = this.surfaceProgram(sh, logDepth > 0, hc, sub)
-      mode = sub; lastD = lastEl = txV = oxV = null; lastM = undefined
+    const act = (sub, mercator) => {
+      const next = mercator ? 2 : sub
+      if (mode === next) return actP
+      const p = actP = this.surfaceProgram(sh, logDepth > 0, hc, sub, mercator)
+      mode = next; lastD = lastEl = txV = oxV = null; lastM = undefined
       g.useProgram(p.program); g.uniformMatrix4fv(p.uniforms.projection, false, projection)
       if (hc) { g.uniform1f(p.uniforms.radius, frame.radius || 0); g.uniform1f(p.uniforms.mode, hm ? 1 : 0) }
       if (sh) {
@@ -395,7 +411,7 @@ class WebGLRenderHAL {
       for (let di = 0; di < draws.length; ++di) {
         const d = draws[di], sub = Array.isArray(d.subtiles)
         if (sub && !d.subtiles.length) continue
-        const p = act(sub), m = !sub && this.vertexArrays && this.vertexArrays.draws.get(d)
+        const p = act(sub, !!d.mercator), m = !sub && this.vertexArrays && this.vertexArrays.draws.get(d)
         if (m && m.shaded === sh) { g.bindVertexArray(m.vao); bArr = m }
         else {
           defV = true
@@ -413,9 +429,11 @@ class WebGLRenderHAL {
           this._orgU.set(o); g.uniform3fv(p.uniforms.origin, this._orgU)
         }
         if (sub) {
+          if (d.mercator) g.uniform4fv(p.uniforms.mercator, d.mercator.uniforms)
           const dm = d.subtileDimension || DEFAULT_DIMENSION
           for (let i = 0; i < d.subtiles.length; ++i) {
             const s = d.subtiles[i], el = s.indices ? resN(s.indices, 'buffer') : this.ensureSubtileIndexBuffer(s.k, dm).native
+            if (d.mercator) tileClip(g, p.uniforms.clip, s)
             if (lastEl !== el) { g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, el); lastEl = el }
             bT(0, s.texture)
             txV = tileRect(g, p.uniforms.tile_xform, s.rect, txV)

@@ -1,7 +1,7 @@
 const assert=require('assert')
 const {FakeGl,FakeCanvas,frame}=require('./support/webgl_fixture')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile,ancestorUvTransform}=require('../../sdk/js/imagery/terra_texture_tiles')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile,ancestorUvTransform}=require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 // Check command UVs, live residency and endpoint ownership through the real
 // draw planner. Reusing one synchronous lookup must not become a frame cache.
@@ -111,4 +111,4 @@ module.exports=function(Renderer) {
   }
 }
 
-if(require.main===module)module.exports(require('../../adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
+if(require.main===module)module.exports(require('../reference/adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)

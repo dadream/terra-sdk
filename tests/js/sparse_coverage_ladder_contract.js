@@ -1,6 +1,6 @@
 const assert=require('assert')
-const {ImageryPyramid}=require('../../sdk/js/imagery/terra_imagery_pyramid')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
+const {ImageryPyramid}=require('../reference/sdk/js/imagery/terra_imagery_pyramid')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
 module.exports=async function(makeStore,tick,completeDecode) {
   const leaf={level:17,matrix:18,row:50000,column:200000}
   const tree=new ImageryPyramid({coverageLevelStep:3}),resident=new Set()

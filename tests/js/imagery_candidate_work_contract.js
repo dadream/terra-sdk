@@ -1,12 +1,12 @@
 const assert = require('assert')
-const {PartitionGroups} = require('../../adapters/webgl/partition_groups')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
-const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
-const {textureKeyString:key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile} = require('../../sdk/js/imagery/terra_texture_tiles')
-const {imageryCandidate,imageryCandidateWork} = require('../../adapters/webgl/imagery_candidate')
-const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
+const {PartitionGroups} = require('../reference/adapters/webgl/partition_groups')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ownPayload} = require('../reference/sdk/js/resources/mesh_ownership')
+const {ImageryPresentation} = require('../reference/sdk/js/imagery/terra_imagery_presentation')
+const {textureKeyString:key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile} = require('../reference/sdk/js/imagery/terra_texture_tiles')
+const {imageryCandidate,imageryCandidateWork} = require('../reference/adapters/webgl/imagery_candidate')
+const {CooperativeTask} = require('../reference/sdk/js/runtime/cooperative_task')
 
 const flush = async () => { for(let i=0;i<10;++i)await Promise.resolve() }
 

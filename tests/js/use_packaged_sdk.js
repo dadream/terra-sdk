@@ -3,11 +3,11 @@ const fs = require('fs')
 const path = require('path')
 const Module = require('module')
 const root = path.resolve(__dirname, '../..')
-const packaged = path.join(root, 'workspace_old/package/miniprogram')
+const packaged = path.join(root, 'workspace_old/package/reference-miniprogram')
 const resolve = Module._resolveFilename
 Module._resolveFilename = function (...args) {
   const file = resolve.apply(this, args)
-  const relative = path.relative(root, file)
+  const relative = path.relative(root, file).replace(/^tests\/reference\//, '')
   if (relative.startsWith('sdk/js/') || relative.startsWith('adapters/')) {
     const target = path.join(packaged, relative)
     if (!fs.existsSync(target)) throw new Error('Packaged SDK module missing: ' + relative)

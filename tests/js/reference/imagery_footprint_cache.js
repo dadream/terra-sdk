@@ -1,5 +1,5 @@
 // Previous numeric memo retained as a test oracle; production uses WorldDisplayPlan.
-const {textureKeyString: key} = require('../../../sdk/js/core/terra_globe_common')
+const {textureKeyString: key} = require('../../reference/sdk/js/core/terra_globe_common')
 
 // World footprints and their last projection mask contain canonical numbers
 // only. Camera changes replace the mask, not the world topology. Readiness and

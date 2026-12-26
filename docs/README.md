@@ -2,9 +2,15 @@
 
 ## Public lightweight SDK
 
-Start with the [public SDK implementation and acceptance plan](SDK_LIGHTWEIGHT_PUBLIC_RELEASE_PLAN.md)
-for work after desktop Web v1 on `feature/public-sdk`. It covers the standalone
-MIT distribution, existing terrain service, Bing imagery tests and platform gates.
+For application development, start with the [quickstart](public/QUICKSTART.md),
+[API](public/API_REFERENCE.md), [data and imagery](public/DATA_AND_IMAGERY.md),
+[architecture](public/ARCHITECTURE.md) and [release notes](public/RELEASE_NOTES.md).
+
+For repository work, see the [implementation and acceptance plan](SDK_LIGHTWEIGHT_PUBLIC_RELEASE_PLAN.md),
+[execution record](SDK_LIGHTWEIGHT_PUBLIC_EXECUTION_20261226.md) and
+[workstation storage instructions](WORKSTATION_TEST_STORAGE.md).
+The [archive](archive/README.md) preserves earlier rendering designs and incident reports.
+The [comparison fixtures](../tests/reference/README.md) run separately from the shipped SDK.
 
 ## Current References
 
@@ -13,8 +19,8 @@ MIT distribution, existing terrain service, Bing imagery tests and platform gate
   data flow, and extraction constraints.
 - `BUILD_SYSTEM.md`: canonical Docker/CMake commands and artifact contract.
 - `BASELINE_STATUS.md`: supported build surface and baseline evidence.
-- `WORKSTATION_TEST_STORAGE.md`: data-disk test outputs, persistent workspace
-  mount, local Web service prerequisite and remaining old-copy cleanup.
+- `WORKSTATION_TEST_STORAGE.md`: data-disk test outputs, public worktree
+  launcher, service mount checks and migration history.
 - `REPOSITORY_SCOPE.md`: repository ownership and generated path contract.
 - `RATMAN_BASE_SDK_READINESS.md`: base-module dependency audit.
 - `SDK_MINIPROGRAM_ROADMAP.md`: staged SDK and mini-program delivery plan.
@@ -33,8 +39,6 @@ MIT distribution, existing terrain service, Bing imagery tests and platform gate
   UV pricing, request cancellation, exact-budget admission and retirement.
 - `SDK_TEARDOWN_OWNERSHIP.md`: exception-safe disposal, independent ABI buffers,
   uncertain native receipts and Worker termination before producer refunds.
-- `SDK_FUSED_MEASUREMENT_PLAN.md`: fixed-work evidence and the native measurement,
-  compaction, input/host ownership boundary; not yet a runtime integration.
 - `SDK_NATIVE_REGION_WORK.md`: production C++ resumable compaction, exact work
   credits, borrowed input, bounded output, and remaining runtime integration.
 - `SDK_NATIVE_SURFACE_PROJECTION.md`: real CBDAM frozen/resident readers and

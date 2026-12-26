@@ -2,7 +2,7 @@
 const assert=require('assert'),fs=require('fs'),path=require('path'),crypto=require('crypto')
 const {prepare}=require('../static_view/prepare')
 const {inputSummary,validateNative}=require('../headless_scheduling/input_identity')
-const {browserBundle,browserExports,workerExports}=require('../../../scripts/sdk_modules')
+const {browserBundle,browserExports,workerExports}=require('../../../scripts/reference_sdk_modules')
 const root=path.resolve(__dirname,'../../..')
 const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex')
 
@@ -52,6 +52,6 @@ module.exports=function prepareReplay(options,scene) {
     manifest.assets[name]={bytes:Buffer.byteLength(value),sha256:sha(value)}
   }
   manifest.inputReplay=options.inputReplay
-  manifest.productionWasmSha256=sha(fs.readFileSync(path.join(root,'workspace_old/package/miniprogram/wasm/terra_sdk.wasm')))
+  manifest.productionWasmSha256=sha(fs.readFileSync(path.join(root,'workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm')))
   fs.writeFileSync(manifestPath,JSON.stringify(manifest,null,2)+'\n')
 }

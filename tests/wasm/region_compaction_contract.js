@@ -1,6 +1,6 @@
 const assert=require('assert'),fs=require('fs')
-const loader=require('../../adapters/wasm/terra_wasm')
-const {TerraAbi}=require('../../adapters/wasm/terra_abi')
+const loader=require('../reference/adapters/wasm/terra_wasm')
+const {TerraAbi}=require('../reference/adapters/wasm/terra_abi')
 function fixtures(file) {
   const b=fs.readFileSync(file);let p=8
   assert.strictEqual(b.subarray(0,8).toString(),'TERRARC1')

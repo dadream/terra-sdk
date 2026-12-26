@@ -2,9 +2,9 @@
 
 const fs = require('fs')
 const {frozenCut} = require('./texture_density')
-const {projectTriangle, clipTriangle} = require('../../../../sdk/js/terrain/triangle_projection')
-const {backFacing} = require('../../../../sdk/js/terrain/surface_facing')
-const {spectral2} = require('../../../../sdk/js/math/projection')
+const {projectTriangle, clipTriangle} = require('../../../reference/sdk/js/terrain/triangle_projection')
+const {backFacing} = require('../../../reference/sdk/js/terrain/surface_facing')
+const {spectral2} = require('../../../reference/sdk/js/math/projection')
 const {quadrantBinding} = require('../../../../sdk/js/terrain/terrain_scene')
 const {rgbaBytes} = require('../../../../sdk/js/imagery/texture_bytes')
 

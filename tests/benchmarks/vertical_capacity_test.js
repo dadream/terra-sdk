@@ -2,8 +2,8 @@
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path')
 const {spawnSync} = require('child_process')
 const {compare,csv} = require('../../scripts/compare_vertical_capacity')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ResourceShare} = require('../../sdk/js/resources/resource_share')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ResourceShare} = require('../reference/sdk/js/resources/resource_share')
 const hash = 'a'.repeat(64), copy = value=>JSON.parse(JSON.stringify(value))
 
 function fixture() {

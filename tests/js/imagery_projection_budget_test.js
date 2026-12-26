@@ -1,8 +1,8 @@
 const assert=require('assert')
-const {ImageryPreparation}=require('../../adapters/wasm/imagery_preparation')
-const {projectedViewChange}=require('../../adapters/wasm/imagery_view_change')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {holdMeshes,ownPayload}=require('../../sdk/js/resources/mesh_ownership')
+const {ImageryPreparation}=require('../reference/adapters/wasm/imagery_preparation')
+const {projectedViewChange}=require('../reference/adapters/wasm/imagery_view_change')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {holdMeshes,ownPayload}=require('../reference/sdk/js/resources/mesh_ownership')
 const {TerrainWorkerHost,install:installWorker}=require('./reference/measurement_host_fixture')
 
 const identity=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]

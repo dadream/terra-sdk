@@ -7,7 +7,7 @@ const {validate, route} = require('../headless_scheduling/case')
 const {cameraForPose, verifyReferenceCamera} = require('../headless_scheduling/camera')
 const {cameraSnapshot} = require('../../../sdk/js/camera/terra_camera_snapshot')
 const {TIANDITU_TEXTURE} = require('../../../sdk/js/imagery/terra_imagery_profiles')
-const {browserBundle, workerBundle} = require('../../../scripts/sdk_modules')
+const {browserBundle, workerBundle} = require('../../../scripts/reference_sdk_modules')
 const {viewerOptions} = require('./visibility')
 const root = path.resolve(__dirname, '../../..')
 

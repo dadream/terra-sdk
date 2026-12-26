@@ -12,7 +12,8 @@
     <text class="globe__attribution">{{imageryAttribution}}</text>
     <view wx:if="{{hudOpen}}" class="globe__modebar">
       <picker range="{{scenarioNames}}" value="{{scenarioIndex}}" bindchange="selectScenario"><text>{{scenarioNames[scenarioIndex]}}</text></picker>
-      <button class="globe__mode" bindtap="runScenario">运行 / 停止</button>
+      <button class="globe__mode" bindtap="runScenario" disabled="{{controlsDisabled}}">运行 / 停止</button>
+      <button class="globe__mode" bindtap="finishDeviceReport" disabled="{{controlsDisabled}}">结束并复制</button>
     </view>
     <view class="globe__modebar">
       <button class="globe__mode" bindtap="toggleHud">HUD</button>

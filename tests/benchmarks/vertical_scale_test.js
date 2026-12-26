@@ -2,8 +2,8 @@ const assert = require('assert')
 const bench = require('./vertical_scale')
 const {csv, decodeHtml, argumentsMap} = require('../../scripts/benchmark_vertical_scale')
 const {read:readProbe, inputReceipts} = require('./vertical_scale_probe')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ResourceShare} = require('../../sdk/js/resources/resource_share')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ResourceShare} = require('../reference/sdk/js/resources/resource_share')
 
 function verifyShareProbe() {
   const ledger=new ResourceLedger(1000), share=new ResourceShare(ledger,'imagery',100,500)

@@ -1,7 +1,7 @@
 const assert = require('assert')
 const {depthEncoding,projectionMatrix} = require('../../sdk/js/camera/depth_encoding')
 const {cameraSnapshot} = require('../../sdk/js/camera/terra_camera_snapshot')
-const {visibilityBounds} = require('../../sdk/js/terrain/visibility_bounds')
+const {visibilityBounds} = require('../reference/sdk/js/terrain/visibility_bounds')
 const manifest = {transform: 'cylindrical', radius: 6378000}
 for (const height of [2, 510, 20000, 1e7]) for (const heading of [0, 1.7, 4.1]) {
   const frame = cameraSnapshot(manifest, {model: 'eye', distance: 0, targetHeightMeters: height,

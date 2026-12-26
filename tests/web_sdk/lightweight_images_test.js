@@ -32,7 +32,11 @@ void (async function () {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, lease.native)
       gl.bindFramebuffer(gl.FRAMEBUFFER, target)
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
-      assert(gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE, 'Uploaded image is not renderable')
+      const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER)
+      if (complete !== gl.FRAMEBUFFER_COMPLETE)
+        throw Error('Uploaded image is not renderable ' + JSON.stringify({complete, error: gl.getError(),
+          kind: lease.native?.constructor?.name, width: lease.native?.width, height: lease.native?.height,
+          contextLost: gl.isContextLost(), version: gl.getParameter(gl.VERSION)}))
       const pixels = new Uint8Array(lease.width * lease.height * 4)
       gl.readPixels(0, 0, lease.width, lease.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
       assert(gl.getError() === gl.NO_ERROR, 'Image upload/readback failed')

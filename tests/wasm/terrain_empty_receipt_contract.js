@@ -1,9 +1,9 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const {TerraPlanarRuntime} = require('../../adapters/wasm/terra_globe_runtime')
+const {TerraPlanarRuntime} = require('../reference/adapters/wasm/terra_globe_runtime')
 const createOwner = require('./support/terrain_owner')
-const {fnv1a64} = require('../../sdk/js/core/terra_globe_common')
+const {fnv1a64} = require('../reference/sdk/js/core/terra_globe_common')
 const {FakeCanvas, FakeGl} = require('../js/support/webgl_fixture')
 
 async function verify(bytes, worker) {

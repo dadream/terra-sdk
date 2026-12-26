@@ -11,9 +11,13 @@ const {demandOptions} = require('../terrain/ground_points')
 const {raiseEye, limitOrbitTilt, samePose, evaluatedCamera} = require('../camera/camera_clearance')
 const {FrameCoordinator} = require('./frame_coordinator')
 const {TerrainScene} = require('../terrain/terrain_scene')
-const {manifestForImagerySource} = require('../imagery/manifest_source')
+const {referenceManifest, referenceTransport, noTerrain, noTerrainQuery} = require('../terrain/reference_sphere')
+const {pickDisplayedGround} = require('../terrain/pick_ground')
+const {manifestForImagerySource, globeImageryKinds, planarImageryKinds} = require('../imagery/manifest_source')
+const {createXyzImagerySource} = require('../imagery/terra_imagery_adapter')
+const {registerImageryCredits, displayedImageryCredits} = require('../imagery/imagery_credits')
 const {clamp, invariant, finiteNumber, validateManifest, validatePlanarManifest, deriveFrameBudget,
-  joinServiceUrl, replaceTemplate, isAllowedResourceUrl, redactSensitiveText, sanitizeDiagnosticDetail} = require('../core/viewer_common')
+  joinServiceUrl, replaceTemplate, isAllowedImageryUrl, redactSensitiveText, sanitizeDiagnosticDetail} = require('../core/viewer_common')
 
 const radians = Math.PI / 180
 const desktopFlight = typeof TERRA_DESKTOP_WEB === 'undefined' || TERRA_DESKTOP_WEB
@@ -24,8 +28,10 @@ const resolvedImage = (scene, spec) => spec && Number.isFinite(spec.imageryError
   spec.imageryError <= scene.targetPixelError * 1.001 &&
   (!desktopFlight || !spec.imageryCoherence || spec.imageryCoherence.coherent === true)
 function modelManifest(raw, options) {
-  const globe = options.mode === 'globe', custom = options.imagery && options.imagery.resolveTile
-  const data = custom ? manifestForImagerySource(raw, options.imagery, globe ? 'global-geodetic' : ['planar-tms', 'planar-single']) : raw
+  const globe = options.mode === 'globe', custom = options.imagery
+  invariant(options.mercatorParentOptimization === undefined || typeof options.mercatorParentOptimization === 'boolean',
+    'mercatorParentOptimization must be a boolean')
+  const data = custom ? manifestForImagerySource(raw, options.imagery, globe ? globeImageryKinds : planarImageryKinds) : raw
   const manifest = (globe ? validateManifest : validatePlanarManifest)(data, custom ? options.imagery.id : options.textureId)
   manifest.contentRevision = raw.content_revision
   manifest.heightSafety = raw.height_safety
@@ -43,6 +49,12 @@ class LightweightViewerRuntime extends ViewCamera {
     this.atmosphere = normalizeAtmosphereOptions(options.atmosphere)
     this.debugOptions = {mode: 'texture', wireframe: false}
     this.textureUrlResolver = options.imagery && options.imagery.resolveTile
+    const grid = manifest.texture
+    if (!this.textureUrlResolver && grid.kind === 'global-mercator') {
+      this.textureUrlResolver = createXyzImagerySource({id: grid.id, url: grid.url_template,
+        subdomains: grid.subdomains, tileSize: grid.tile_size, minimumLevel: grid.matrix_level_offset,
+        maximumLevel: grid.matrix_level_offset + grid.maximum_level}).resolveTile
+    }
     this.walkController = new TerrainWalk(this)
     this.groundDemands = {options: demandOptions(options.terrainNavigation)}
     this.heightQueries = {peek: () => null, query: (x, y, config) => this.queryTerrain(x, y, config)}
@@ -50,7 +62,9 @@ class LightweightViewerRuntime extends ViewCamera {
 
   static async create(options, platform) {
     const profile = lightweightProfile(options.profile || platform.profile, options)
-    const raw = options.manifest || await platform.manifest(joinServiceUrl(options.serviceOrigin,
+    invariant(options.terrain === undefined || options.terrain === false, 'Unknown terrain option')
+    const raw = options.terrain === false ? referenceManifest(options) :
+      options.manifest || await platform.manifest(joinServiceUrl(options.serviceOrigin,
       options.manifestPath || '/terra/v1/datasets/' + options.mode + '/manifest'))
     const manifest = modelManifest(raw, options)
     const Runtime = manifest.radius ? LightweightViewerRuntime : LightweightPlanarRuntime
@@ -71,7 +85,11 @@ class LightweightViewerRuntime extends ViewCamera {
       requestFrame: cb => this.tasks.scheduleFrame(cb), cancelFrame: id => this.tasks.cancelFrame(id),
       setTask: (cb, delay) => p.setTimer(cb, delay), clearTask: id => p.clearTimer(id),
       onFrameSubmitted: this.tasks.recordForegroundWork && (ms => this.tasks.recordForegroundWork(ms)),
-      render: time => this.scene.render(time), onError: error => { this.scene.pause(); this.setStatus({phase: 'failed', error}) }})
+      render: time => this.scene.render(time), onError: error => {
+        this.presented = null
+        this.scene.pause()
+        this.setStatus({phase: 'failed', error})
+      }})
     if (this.tasks.setPresentationDemand)
       this.tasks.setPresentationDemand(() => this.frameClock.hasPendingPresentation())
     this.hal = platform.createRenderer(this.tasks)
@@ -88,13 +106,19 @@ class LightweightViewerRuntime extends ViewCamera {
     this.decoder = platform.createDecoder()
     this.scene = new TerrainScene({...profile.pipeline, shaded: true, manifest, tasks: this.tasks, core: this.core, renderHAL: this.hal,
       createRecordReader: profile.name === 'desktop' && platform.createRecordReader,
-      transport: platform.transport, imageTransport: platform.imageTransport, imageDecoder: this.decoder, targetPixelError: this.budget.terrainPixelError * this.budget.devicePixelRatio,
+      referenceSphere: options.terrain === false,
+      transport: options.terrain === false ? referenceTransport : platform.transport,
+      imageTransport: platform.imageTransport || platform.transport, imageDecoder: this.decoder,
+      targetPixelError: this.budget.terrainPixelError * this.budget.devicePixelRatio,
+      mercatorRowTrigger:options.mercatorParentOptimization === true ? 4 : Infinity,
       imagery: manifest.texture, maximumTileBytes: options.maximumTileBytes ?? 512 * 1024,
-      recordUrl: row => joinServiceUrl(options.serviceOrigin, replaceTemplate(row.kind === 1 ? manifest.rootEndpoint :
+      recordUrl: options.terrain === false ? row => row.kind === 1 ? manifest.rootEndpoint : manifest.detailEndpoint :
+        row => joinServiceUrl(options.serviceOrigin, replaceTemplate(row.kind === 1 ? manifest.rootEndpoint :
         manifest.detailEndpoint, {z: row.level, i: row.id[0], j: row.id[1], k: row.id[2]})),
       tileUrl: tile => this.textureUrl(tile), requestPresentation: (resident, blend) => this.requestPresentation(resident, blend),
       onState: status => this.setStatus(status), onFrame: snapshot => this.present(snapshot),
       onImageryIdle: () => { this.syncRegionalWarming(); this.publishState() }})
+    registerImageryCredits(this.scene.images, options.imagery || {attribution: manifest.texture.attribution})
     this.eyeGround = new ResidentEyeGround(this.scene,this.frameClock,
       ()=>this.frameClock.enqueueWork('camera-ground-surface',()=>this.scheduleCameraRefresh()))
     this.scene.environment = this.atmosphere; this.scene.debug = this.debugOptions
@@ -137,16 +161,17 @@ class LightweightViewerRuntime extends ViewCamera {
     const resolver = source.resolveTile
     this.scene.setImagerySource(descriptor, tile => {
       const url = resolver(tile)
-      invariant(isAllowedResourceUrl(url), 'Texture URL must use HTTPS or loopback HTTP')
+      invariant(isAllowedImageryUrl(url), 'Invalid imagery URL')
       return url
     })
+    registerImageryCredits(this.scene.images, source)
     if (this.tasks.noteImagerySwitch) this.tasks.noteImagerySwitch()
     this.manifest.texture = descriptor; this.textureUrlResolver = resolver; this.refresh()
   }
   textureUrl(tile) {
     const url = this.textureUrlResolver ? this.textureUrlResolver(tile) :
       replaceTemplate(this.manifest.texture.url_template, {z: tile.matrix, x: tile.column, y: tile.row})
-    invariant(isAllowedResourceUrl(url), 'Texture URL must use HTTPS or loopback HTTP')
+    invariant(isAllowedImageryUrl(url), 'Invalid imagery URL')
     return url
   }
   updateViewport(viewport) {
@@ -355,6 +380,11 @@ class LightweightViewerRuntime extends ViewCamera {
   present(snapshot) {
     this.lastFrame = snapshot
     const spec = this.scene.pipeline.displayedCut.spec
+    // A camera proposal can update lastFrame before the next draw. Keep
+    // only the identity and matrices of the last submitted terrain pass.
+    const frame = this.scene.frame
+    this.presented = {snapshot, budget: this.budget, epoch: this.scene.pipeline.surfaceEpoch,
+      id: spec.id, projection: frame?.projection, logDepth: frame?.logDepth, cull: frame?.cull}
     if (this.displayId !== spec.id) {
       this.displayId = spec.id
       const groundChanged=this.displayGroundIndex!==spec.groundIndex||this.renderedSurfaceRevision!==spec.revision
@@ -364,7 +394,7 @@ class LightweightViewerRuntime extends ViewCamera {
       }
       // A genuinely changed terrain representation may tighten the
       // current local floor. Imagery-only commits cannot move the camera.
-      if(groundChanged&&this.manifest.radius&&this.groundDemands.options.enabled&&!this.scene.flightActive&&
+      if(groundChanged&&this.options.terrain!==false&&this.manifest.radius&&this.groundDemands.options.enabled&&!this.scene.flightActive&&
           this.cameraGround?.eyeHeightMeters<=this.groundDemands.options.activationHeightMeters)
         this.frameClock.enqueueWork('camera-ground-surface',()=>this.scheduleCameraRefresh())
     }
@@ -432,6 +462,10 @@ class LightweightViewerRuntime extends ViewCamera {
       if (Math.abs(ray.direction[2]) < 1e-8) return null
       const t = (camera.targetHeightMeters - ray.origin[2]) / ray.direction[2]
       return t >= 0 ? {x, y, point: ray.origin.map((v, i) => v + t*ray.direction[i])} : null
+    }
+    if (this.options.terrain === false) {
+      const point = sphereHit(ray, radius)
+      return point && {x, y, point}
     }
     const hit = sphereHit(ray, radius + camera.targetHeightMeters)
     const fallback = hit || sphereHit(ray, radius)
@@ -505,7 +539,9 @@ class LightweightViewerRuntime extends ViewCamera {
     const clearance = this.options.minimumTerrainClearanceMeters ?? 2
     invariant(Number.isFinite(clearance)&&clearance>=0,'Invalid terrain clearance')
     const requested = evaluatedCamera(this.manifest,desired,viewport)
-    const estimate = (state,pose) => state.eyeHeightMeters<=rules.activationHeightMeters ?
+    // Synthetic zero patches provide geometry, never observations of terrain.
+    const useTerrain = this.options.terrain !== false
+    const estimate = (state,pose) => useTerrain && state.eyeHeightMeters<=rules.activationHeightMeters ?
       this.eyeGround.estimate(state.eye,pose.distance) : {source:'reference-sphere',heightMeters:null}
     const requestedGround=estimate(requested,desired),accepted={...desired}
     let evaluated=requested, ground=requestedGround
@@ -536,7 +572,7 @@ class LightweightViewerRuntime extends ViewCamera {
         requestedRangeMeters:desired.distance,acceptedRangeMeters:accepted.distance,
         requestedTiltDegrees:-desired.tiltRadians/radians,acceptedTiltDegrees:-accepted.tiltRadians/radians,
         constraintKind:this.cameraIntentKind||'absolute',constrained}
-      if(!this.scene.flightActive)
+      if(useTerrain&&!this.scene.flightActive)
         this.eyeGround.update(requested.eye,requested.eyeHeightMeters,requestedGround,rules.activationHeightMeters,clearance)
     }
     return evaluated.snapshot
@@ -556,6 +592,7 @@ class LightweightViewerRuntime extends ViewCamera {
   }
 
   async sampleTerrain(x, y) {
+    if (this.options.terrain === false) return noTerrain(x, y, this.renderedSurfaceRevision)
     const result = await this.scene.queryGround(x, y)
     return {status: result.heightMeters === null ? 'unavailable' : 'available', source: 'cbdam-cache',
       heightMeters: result.heightMeters, sampleSpacingMeters: result.sampleSpacingMeters || null,
@@ -564,6 +601,7 @@ class LightweightViewerRuntime extends ViewCamera {
   }
   sampleRenderedSurface(x, y) {
     const key = [x, y].join(','), cached = this.samples.get(key), revision = this.renderedSurfaceRevision
+    if (this.options.terrain === false && revision) return {status: 'ready', heightMeters: 0, revision}
     const near = this.scene.groundGrid.sample(x, y)
     if (near && near.revision === revision) return {status: 'approximate', heightMeters: near.heightMeters, revision}
     if (cached) return {status: cached.status, heightMeters: cached.heightMeters, revision}
@@ -580,7 +618,11 @@ class LightweightViewerRuntime extends ViewCamera {
     }
     return {status: 'unavailable', heightMeters: null, revision}
   }
-  queryTerrain(x, y, options) { return this.scene.queryTerrain(x, y, options) }
+  queryTerrain(x, y, options) {
+    return this.options.terrain === false ? noTerrainQuery(x, y, options, this.renderedSurfaceRevision) :
+      this.scene.queryTerrain(x, y, options)
+  }
+  pickGround(point) { return pickDisplayedGround(this, point) }
   diagnosticsSnapshot() {
     const scene = this.scene, target = scene.settledImagery
     const pool = scene.imageryPool?.stats()
@@ -620,7 +662,9 @@ class LightweightViewerRuntime extends ViewCamera {
     const active = (pool.physicalInFlight || 0) + (pool.terrainPhysicalInFlight || 0) - (terrain.active || 0) + (pool.physicalDecodes || 0)
     const queued = pool.queue.length - (terrain.queued || 0) + (pool.imageryInputs?.length || 0) +
       pool.imageQueue.length + (pool.decodeQueue?.length || 0)
+    const imageryAttributions = displayedImageryCredits(pool.displayedCut, scene.images, this.presented)
     return {profile: this.profile.name, radiusMeters: this.manifest.radius,
+      imageryAttributions, imageryAttribution: imageryAttributions.join(' · '),
       viewport: {width: this.budget.physicalWidth, height: this.budget.physicalHeight,
         devicePixelRatio: this.budget.devicePixelRatio}, paused: this.paused, contextLost: pool.surfaceLost, error: error ? redactSensitiveText(error) : null,
       view: this.getView(), transform: this.manifest.transform, datasetId: this.manifest.datasetId, camera: {...this.camera},
@@ -669,7 +713,7 @@ class LightweightViewerRuntime extends ViewCamera {
       this.destroyed = true
       this.syncRegionalWarming(false)
       this.eyeGround?.cancel()
-      this.displayGroundIndex = null
+      this.displayGroundIndex = this.presented = null
       this.initialFlightSurface = null; this.walkController.cancel()
       if (this.cameraAnimation) this.cancelAnimation()
       if (this.frameClock) this.frameClock.destroy()

@@ -254,7 +254,9 @@ class TerrainCoreWorkerFacade extends CoreFacadeBase {
   }
   destroy() {
     if (!this.destroyed) {
-      this.destroyed=true;this.rejectReady(abortError())
+      // Preserve startup failures (wrong protocol, Wasm load or ABI). Only
+      // an explicit cancellation should present as AbortError to the host.
+      this.destroyed=true;this.rejectReady(this.failure||abortError())
       for (const e of [...this.jobs.values()]) this.cancel(e)
       this.stopTimer=this.tasks.platform.setTimer(()=>{this.stopTimer=null;this.fail(Error('Numeric worker stop receipt timed out'))},this.stopTimeoutMs)
       this.send({type:'stop'})

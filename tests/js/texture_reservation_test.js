@@ -1,5 +1,5 @@
 const assert = require('assert')
-const { TextureStore } = require('../../adapters/webgl/texture_store')
+const { TextureStore } = require('../reference/adapters/webgl/texture_store')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
 function testAvailabilityIndependentOfGeometry() {
@@ -117,8 +117,8 @@ async function main() {
 }
 
 function testUploadSelection() {
-  const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-  const {descendantTextureTile}=require('../../sdk/js/imagery/terra_texture_tiles')
+  const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+  const {descendantTextureTile}=require('../reference/sdk/js/imagery/terra_texture_tiles')
   const root={level:0,matrix:1,row:0,column:0}
   const anchor=descendantTextureTile(root,7,63,49)
   const leaves=Array.from({length:1024},(_,i)=>descendantTextureTile(anchor,5,i>>5,i%32))
@@ -158,7 +158,7 @@ function testUploadSelection() {
 }
 
 function testCoverageCapacityAccounting() {
-  const {textureByteSize} = require('../../adapters/webgl/texture_store')
+  const {textureByteSize} = require('../reference/adapters/webgl/texture_store')
   const key = tile => `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`
   const roots = [0,1].map(column => ({level:0,matrix:0,row:0,column}))
   const details = Array.from({length:9}, (_,column) => ({level:3,matrix:3,row:0,column}))
@@ -199,9 +199,9 @@ function testCoverageCapacityAccounting() {
 }
 
 function testStableProductionProtection() {
-  const {EncodedTextureStore} = require('../../adapters/browser/encoded_texture_store')
-  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-  const {PartitionGroups} = require('../../adapters/webgl/partition_groups')
+  const {EncodedTextureStore} = require('../reference/adapters/browser/encoded_texture_store')
+  const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+  const {PartitionGroups} = require('../reference/adapters/webgl/partition_groups')
   const key = tile => `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`
   const root = {level:0,matrix:0,row:0,column:0}
   const children = [0,1].flatMap(row => [0,1].map(column => ({level:1,matrix:1,row,column})))
@@ -265,7 +265,7 @@ function testIndependentCoarseningGroups() {
 }
 
 function testPrivateCandidateDemand() {
-  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
   const ledger = new ResourceLedger(256)
   const renderer = {resourceLedger:ledger,canvas:{},gl:{deleteTexture(){}},options:{},requestRender(){},requestResources(){},presentedTextures:new Map()}
   const store = new TextureStore(renderer,{urlForTile:()=> 'unused',maximumBytes:256,maximumEntries:16,maximumConcurrent:1})
@@ -317,7 +317,7 @@ function testPrivateCandidateDemand() {
       'The accepted sibling-group continuation became unaffordable after publication')
     assert.strictEqual(store.resourceDemand().bytes,24,
       'Rolling production credit hid the outstanding final target')
-    const gate = new (require('../../sdk/js/terrain/terrain_demand').TerrainDemand)()
+    const gate = new (require('../reference/sdk/js/terrain/terrain_demand').TerrainDemand)()
     gate.expect('view',1)
     assert.strictEqual(gate.update('view',{sequence:1,...store.resourceDemand()},quote=>store.reserveDemand(quote)),false,
       'A funded local image continuation was rejected by the whole-view forecast')

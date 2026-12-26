@@ -31,7 +31,7 @@ function verify(Renderer) {
   }
 }
 if(require.main===module) {
-  verify(require('../../adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
+  verify(require('../reference/adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
   console.log('Retired geometry releases partition leases and GL handles across destroy/restore')
 }
 module.exports=verify

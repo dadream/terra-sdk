@@ -259,6 +259,8 @@ module.exports = async ({ evaluate, call, deadline }) => {
       return {
         webgl: c.getContext('webgl2') ? 2 : 1,
         version: gl ? gl.getParameter(gl.VERSION) : null,
+        devicePixelRatio: window.devicePixelRatio,
+        userAgent: navigator.userAgent,
         renderer: gl ? gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) : null
       }
     })()`)

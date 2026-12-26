@@ -62,7 +62,7 @@
   border-top: 1px solid #35434d;
   box-sizing: border-box;
   flex-shrink: 0;
-  height: calc(126px + env(safe-area-inset-bottom));
+  min-height: calc(126px + env(safe-area-inset-bottom));
   padding: 6px 10px calc(10px + env(safe-area-inset-bottom));
 }
 
@@ -70,9 +70,10 @@
   color: rgba(231, 242, 246, 0.82);
   display: block;
   font-size: 11px;
-  height: 18px;
+  min-height: 18px;
   line-height: 16px;
   text-align: right;
+  word-break: break-word;
 }
 
 .globe__modebar {

@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+const {TerraWebGlRenderer} = require('../reference/adapters/webgl/terra_webgl_renderer')
 
 // Resident image targets can meet SSE using loose bounds while preventing
 // terrain recovery. No missing image or producer refusal will request tighter

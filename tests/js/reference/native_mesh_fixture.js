@@ -1,5 +1,5 @@
-const {NativeMeshBudget} = require('../../../sdk/js/resources/native_mesh_budget')
-const {ownMesh} = require('../../../sdk/js/resources/mesh_ownership')
+const {NativeMeshBudget} = require('../../reference/sdk/js/resources/native_mesh_budget')
+const {ownMesh} = require('../../reference/sdk/js/resources/mesh_ownership')
 
 // JS fixtures own no actual native arrays. Real-Wasm and dedicated
 // production-credit tests exercise nonzero native residency and failures.
@@ -7,7 +7,7 @@ module.exports = {
   ...require('./imagery_task_fixture'),
   createMeshTask(packet, bytes) {
     const abi = this
-    return new (require('../../../sdk/js/runtime/cooperative_task').CooperativeTask)((function* () {
+    return new (require('../../reference/sdk/js/runtime/cooperative_task').CooperativeTask)((function* () {
       abi.materializeMeshFrame(packet, bytes)
       return packet
     })())

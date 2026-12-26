@@ -6,7 +6,7 @@ const {Worker, isMainThread, parentPort} = require('worker_threads')
 const {once} = require('events')
 const {performance} = require('perf_hooks')
 const {frozenCut} = require('./texture_density')
-const {shadedVertices} = require('../../../../sdk/js/terrain/surface_normals')
+const {shadedVertices} = require('../../../reference/sdk/js/terrain/surface_normals')
 const {geometryMetric} = require('../../../../sdk/js/terrain/imagery_error')
 
 function finish(iterator) {

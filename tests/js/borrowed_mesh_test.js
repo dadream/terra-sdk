@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {borrowMesh, bindMeshModel} = require('../../adapters/wasm/borrowed_mesh')
-const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
-const plan = require('../../sdk/js/terrain/terra_surface_plan')
+const {borrowMesh, bindMeshModel} = require('../reference/adapters/wasm/borrowed_mesh')
+const {holdMeshes} = require('../reference/sdk/js/resources/mesh_ownership')
+const plan = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports = function verifyBorrowedMesh() {
   const memory = new WebAssembly.Memory({initial: 1})

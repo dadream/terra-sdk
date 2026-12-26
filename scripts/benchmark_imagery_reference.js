@@ -7,7 +7,7 @@ async function main() {
   if (process.argv.includes('--help')) {
     console.log(`Usage: node scripts/benchmark_imagery_reference.js --report <terrain-reference/report.json> --output <new-directory>
   --sample <id>  Optional single scale.
-  --wasm <path>  Default workspace_old/package/miniprogram/wasm/terra_sdk.wasm.
+  --wasm <path>  Default workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm.
 First capture terrain using benchmark_terrain_reference.js --surfaces.
 Uses exact captured meshes, production projection and the native imagery planner,
 without production cache/transition quotas. No image downloads or GPU rendering.
@@ -45,7 +45,7 @@ This reference alone does not prove shared-memory or transition feasibility.`)
       if (cancelled) throw new Error('Imagery reference cancelled')
       const name=String(report.samples.length), request=path.join(output,name+'-input.json'), result=path.join(output,name+'-result.json')
       fs.writeFileSync(request,JSON.stringify({configuration:input.configuration,terrain:input.terrain,sample,
-        wasm:path.resolve(options.wasm || path.join(root,'workspace_old/package/miniprogram/wasm/terra_sdk.wasm'))}))
+        wasm:path.resolve(options.wasm || path.join(root,'workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm'))}))
       let stderr='', startupError, expired=false
       child=spawn(process.execPath,['--max-old-space-size=512',path.join(root,'tests/benchmarks/imagery_reference.js'),request,result],
         {stdio:['ignore','ignore','pipe']})

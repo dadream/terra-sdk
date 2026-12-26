@@ -1,7 +1,7 @@
 const assert = require('assert')
 const fs = require('fs')
-const loader = require('../../adapters/wasm/terra_wasm')
-const { TerraAbi } = require('../../adapters/wasm/terra_globe_runtime')
+const loader = require('../reference/adapters/wasm/terra_wasm')
+const { TerraAbi } = require('../reference/adapters/wasm/terra_globe_runtime')
 const { ImageryAdapter } = require('../../sdk/js/imagery/terra_imagery_adapter')
 
 async function main() {

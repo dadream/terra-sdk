@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {textureKeyString:key} = require('../../sdk/js/core/terra_globe_common')
+const {textureKeyString:key} = require('../reference/sdk/js/core/terra_globe_common')
 
 // Exercise the real encoded producer/frontier, with network dispatch paused.
 // A dependency wait may suppress request ranking, never coverage/protection.

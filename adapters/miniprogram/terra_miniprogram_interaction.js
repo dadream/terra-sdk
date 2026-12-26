@@ -1,11 +1,11 @@
 const { TerraInteractionController } = require(
   '../../sdk/js/interaction/terra_interaction_controller')
 
-function pointerFromTouch(touch, index) {
+function pointerFromTouch(touch, index, rect = {}) {
   return {
     id: touch.identifier === undefined ? index : touch.identifier,
-    x: Number(touch.clientX),
-    y: Number(touch.clientY)
+    x: Number.isFinite(touch.x) ? touch.x : Number(touch.clientX) - (rect.left || 0),
+    y: Number.isFinite(touch.y) ? touch.y : Number(touch.clientY) - (rect.top || 0)
   }
 }
 
@@ -13,11 +13,13 @@ class TerraMiniProgramInteractionAdapter {
   constructor(target, options) {
     const value = options || {}
     this.lastTimeMs = 0
+    this.canvasRect = value.canvasRect
     this.ownsController = !(target && typeof target.begin === 'function' &&
       typeof target.update === 'function' && typeof target.end === 'function')
     const canvas = value.canvas
     const controllerOptions = Object.assign({}, value)
     delete controllerOptions.canvas
+    delete controllerOptions.canvasRect
     if (!controllerOptions.requestFrame && canvas &&
       typeof canvas.requestAnimationFrame === 'function') {
       controllerOptions.requestFrame = (callback) =>
@@ -40,8 +42,9 @@ class TerraMiniProgramInteractionAdapter {
     const candidate = Number.isFinite(sourceTime) && sourceTime >= 0
       ? sourceTime : Date.now()
     this.lastTimeMs = Math.max(this.lastTimeMs, candidate)
+    const rect = this.canvasRect?.() || {}
     return {
-      pointers: touches.map(pointerFromTouch),
+      pointers: touches.slice(0, 2).map((touch, i) => pointerFromTouch(touch, i, rect)),
       timeMs: this.lastTimeMs
     }
   }

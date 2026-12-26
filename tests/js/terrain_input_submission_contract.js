@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {TerrainInputDiagnostics} = require('../../sdk/js/terrain/terrain_input_diagnostics')
+const {TerrainInputDiagnostics} = require('../reference/sdk/js/terrain/terrain_input_diagnostics')
 const {packet} = require('./terrain_input_diagnostics_test')
 
 module.exports = async function ({Renderer, FakeGl, FakeCanvas, frame}) {

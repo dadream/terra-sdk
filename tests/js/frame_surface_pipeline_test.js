@@ -497,6 +497,36 @@ async function immediateContextRestore() {
   await t.clean()
 }
 
+// WebGL1 can lack both sync objects and EXT_disjoint_timer_query. A
+// superseded plan holds a terrain capture until its upload payloads drain.
+// If no input or GPU limit is reached, a subsequent view still needs that slot.
+async function cancelledCaptureWithoutPollableFence() {
+  const t = setup({maximumGpuBytes: 1024, maximumCompletions: 64, fallback: true,
+    maximumInputBytes: 1024, retainGeometry: true})
+  let pressure = 0
+  const finish = t.hal.finishPending
+  t.hal.finishPending = reason => { if (reason === 'pressure') ++pressure; finish(reason) }
+  async function publish(id, root = false) {
+    t.cut(id, 1).start(root)
+    await t.ready()
+    assert(t.draw())
+    await t.drain()
+  }
+  await publish('root', true)
+  await publish('north')
+  assert(t.p.surfacePendingUploads > 0)
+  assert.strictEqual(pressure, 0)
+  await publish('antimeridian')
+  assert.deepStrictEqual(t.released, ['north'], 'Cancelled capture stranded at the last WebGL1 upload')
+  assert.strictEqual(pressure, 1, 'Only the cancelled capture requires a completion')
+  for (let i = 0; i < 3; ++i) { assert(t.draw()); await t.drain() }
+  assert.strictEqual(pressure, 1, 'Repeated draws must not force new finishes')
+  assert.strictEqual(t.frames.size, 0)
+  await publish('polar')
+  assert.strictEqual(pressure, 1, 'The already completed antimeridian capture has no pending payloads')
+  await t.clean()
+}
+
 async function admissionAndFallback() {
   const t = setup({maximumGpuBytes: 1024, maximumSurfaceEntries: 6, maximumCompletions: 1, fallback: true})
   const root = t.cut('root', 1).start(true)
@@ -534,6 +564,43 @@ async function admissionAndFallback() {
   assert.strictEqual(latest.result.value,'latest')
   assert.strictEqual(storm.p.stats().surfacePlans,1)
   await storm.clean()
+}
+
+// A Mini Program decoder's single native image remains busy after onload
+// until the corresponding GPU transfer releases its pixels. WebGL1 may lack
+// both fences and timer queries, so the next root tile has no event to await.
+async function singleDecoderPressure() {
+  const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=', 'base64'))
+  const {createMiniProgramImageDecoder} = require('../../adapters/miniprogram/image_decode')
+  for (const fallback of [true, false]) for (const mini of [true, false]) {
+    const decoder = mini ? createMiniProgramImageDecoder({createImage() {
+      return {width: 1, height: 1, set src(_) { queueMicrotask(() => this.onload()) }}
+    }}, {arrayBufferToBase64: bytes => Buffer.from(bytes).toString('base64')}, {maximumConcurrent: 1}) :
+      createBrowserImageDecoder({Blob: class {}, createImageBitmap: async () => ({width: 1, height: 1, close() {}})},
+        {maximumConcurrent: 1})
+    const t = setup({maximumInputBytes: 4096, maximumGpuBytes: 1024, maximumCompletions: 64, fallback,
+      imageDecoder: decoder, transport: {fetch() {
+        return {promise: Promise.resolve({status: 200, data: png, headers: {}}), supportsPhysicalAbort: false, abort() { return false }}
+      }}})
+    let pressure = 0
+    const finish = t.hal.finishPending
+    t.hal.finishPending = reason => { if (reason === 'pressure') ++pressure; finish(reason) }
+    const imagery = t.p.createSource('two-roots'), root = t.cut('two-roots', 1)
+    const limits = {maximumBytes: 96, maximumDimension: 1, maximumPixels: 1, expectedWidth: 1, expectedHeight: 1}
+    const resource = key => ({kind: 'texture', key, width: 1, height: 1, bytes: 4,
+      imageRequest: {source: imagery, key, url: '/' + key, maxBytes: 96, limits}})
+    const index = root.spec.resources.findIndex(entry => entry.key === 'root-image')
+    root.spec.resources[index] = resource('root-image')
+    root.spec.resources.push(resource('second'))
+    root.spec.draws[0].bindings[1].texture = 'second'
+    root.start(true)
+    await t.ready()
+    assert(t.draw())
+    await t.drain()
+    assert.strictEqual(t.p.stats().imagesDecoded, 2)
+    assert.strictEqual(pressure, mini && fallback ? 1 : 0, 'Unexpected blocking completion for decoder handoff')
+    await t.clean()
+  }
 }
 
 async function imageUploadOwnership() {
@@ -1104,6 +1171,8 @@ async function main() {
   await localHandoffRetainsCoverage()
   await terrainWhileImageryPending()
   await failureAndCancellation(); await contextAndCompletionPressure(); await immediateContextRestore()
+  await cancelledCaptureWithoutPollableFence()
+  await singleDecoderPressure()
   await admissionAndFallback(); await imageUploadOwnership(); await nestedImageContinuation(); await decoupledPoolWarmingAndCancellation()
   await physicalGeometryPreparation(); await retirementBeforeUploadReceipt(); await projectedZoomCoverage(); await reuseIdleGeometry()
   await trimIdleGeometryBeforeHandoff()

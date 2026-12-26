@@ -1,6 +1,6 @@
 const assert = require('assert')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
-const {invertMatrix4} = require('../../sdk/js/math/matrix')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
+const {invertMatrix4} = require('../reference/sdk/js/math/matrix')
 const {refineMeasurements} = require('./reference/measurement_refinement')
 
 function drain(work, afterStep) {
@@ -73,7 +73,7 @@ module.exports = function verifyMeasurementReuse(refine = refineMeasurements) {
   assert.strictEqual(refined.visible, false, 'Exact rejection retained provisional visibility')
   assert.deepStrictEqual(refined.regions, complete.regions)
   assert.deepStrictEqual(refined.uv, complete.uv)
-  const {mergeImageryDemand} = require('../../sdk/js/imagery/imagery_demand')
+  const {mergeImageryDemand} = require('../reference/sdk/js/imagery/imagery_demand')
   const target = {resourceId: 1, geometryKey: 'hidden', texture: {level: 0}}
   const merged = mergeImageryDemand([target], null, {draws: [], quality: {planningComplete: true}},
     new Map(), [{...refined, resourceId: 1}], {sameView: true, measurementsCurrent: true,

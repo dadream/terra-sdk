@@ -220,3 +220,9 @@ if(BUILD_TESTING)
     add_subdirectory("${CMAKE_SOURCE_DIR}/tests/sdk"
                      "${CMAKE_CURRENT_BINARY_DIR}/tests")
 endif()
+
+# The two C ABIs export overlapping symbols. Distribute independent components.
+option(TERRA_ENABLE_LIGHTWEIGHT_NATIVE "Build the standalone lightweight C/C++ library" OFF)
+if(TERRA_ENABLE_LIGHTWEIGHT_NATIVE)
+    add_subdirectory(lightweight)
+endif()

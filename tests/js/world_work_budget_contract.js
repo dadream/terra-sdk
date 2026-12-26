@@ -1,11 +1,11 @@
 const assert=require('assert')
-const {WorldDisplayPlan}=require('../../adapters/webgl/world_display_plan')
-const {PartitionPublication}=require('../../adapters/webgl/partition_publication')
-const {CooperativeTask,TASK_WAIT}=require('../../sdk/js/runtime/cooperative_task')
-const {TerraWebGlRenderer}=require('../../adapters/webgl/terra_webgl_renderer')
+const {WorldDisplayPlan}=require('../reference/adapters/webgl/world_display_plan')
+const {PartitionPublication}=require('../reference/adapters/webgl/partition_publication')
+const {CooperativeTask,TASK_WAIT}=require('../reference/sdk/js/runtime/cooperative_task')
+const {TerraWebGlRenderer}=require('../reference/adapters/webgl/terra_webgl_renderer')
 const {FakeGl,FakeCanvas,frame}=require('./support/webgl_fixture')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile}=require('../../sdk/js/imagery/terra_texture_tiles')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile}=require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 function verifyPendingFrontier(World) {
   const root={level:0,matrix:0,row:0,column:0}

@@ -666,6 +666,25 @@ async function dynamicBindingValidationInDrawBatch() {
     assert.strictEqual(bound.get(0), hal.resources.get(texB.handles[0]).native)
     assert.strictEqual(bound.get(4), hal.resources.get(texA.handles[0]).native)
 
+    // At (248,87) in Firefox's north-pole fixture the left triangle owns
+    // the pixel, but its UV is 0.125002056. Only the two non-aligned row
+    // boundaries should reach the fragment discard test for that range.
+    const clips = []
+    gl.uniform4f = (name, ...values) => { if (name === 'u_clip') clips.push(values) }
+    gl.uniform4fv = (name, values) => { if (name === 'u_clip') clips.push([...values]) }
+    const sample = {indices: draw.indices, count: 3, offset: 0, texture: texB.handles[0], rect: [1,1,0,0],
+      k: 3, subCol: 0, subRow: 1, clip: new Float32Array([-1,.21825081,.125,.240637])}
+    const projected = {...draw, mercator: {uniforms:[1,1,0,1]}, subtiles: [
+      sample, {...sample, subCol: 1, clip: [.125,.125,.25,.25]},
+      {...sample, clip: [.0625,.125,.12499,.25]}, {...sample, wholePatch: true}
+    ]}
+    assert(hal.drawBatch({projection, draws: [projected]}))
+    assert.deepStrictEqual(clips, [
+      [-1,sample.clip[1],2,sample.clip[3]], [-1,-1,2,2], [.0625,-1,.12499,2], [...sample.clip]
+    ])
+    assert.strictEqual(sample.clip[2], .125, 'Logical source coverage must remain unchanged')
+    assert.strictEqual(gl.queries, queriesBefore)
+
     // Retiring texA must immediately fail in-memory handle validation if still referenced by draw.previous.
     const retireA = hal.retire(texA.handles)
     assert.throws(() => hal.drawBatch({projection, draws: [draw]}), error => error.code === 'stale_gpu_handle')

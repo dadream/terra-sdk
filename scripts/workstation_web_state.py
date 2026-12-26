@@ -14,7 +14,20 @@ def upstream_state():
     state = dict(line.split('=', 1) for line in properties.splitlines())
     pid = int(state['MainPID'])
     sockets = subprocess.check_output(['ss', '-Hntp', 'state', 'established'], text=True, timeout=5)
-    remaining = [line for line in sockets.splitlines() if f'pid={pid},' in line and '49.233.185.96:80' in line]
+    # Count all outbound connections owned by the workstation service,
+    # including HTTPS CONNECT. Ignore users' inbound connections to 18766.
+    # Keep remote addresses out of reports.
+    remaining = []
+    for line in sockets.splitlines():
+        if f'pid={pid},' not in line:
+            continue
+        fields = line.split()
+        if len(fields) < 4:
+            raise RuntimeError('Cannot classify service socket')
+        local, remote = fields[2:4]
+        if not local.endswith(':18766'):
+            remaining.append('data' if remote.endswith(':80') else 'https' if remote.endswith(':443') else 'other')
+
     return {'servicePid': pid, 'serviceActive': pid > 0 and state['ActiveState'] == 'active', 'upstreamSockets': remaining}
 
 

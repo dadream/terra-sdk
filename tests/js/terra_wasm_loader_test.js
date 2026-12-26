@@ -1,5 +1,5 @@
 const assert = require('assert')
-const loader = require('../../adapters/wasm/terra_wasm')
+const loader = require('../reference/adapters/wasm/terra_wasm')
 
 async function main() {
   const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 })

@@ -29,7 +29,7 @@ removeTree(output)
 fs.mkdirSync(generated, { recursive: true })
 fs.mkdirSync(fixtures, { recursive: true })
 
-const { browserBundle, workerBundle } = require('./sdk_modules')
+const { browserBundle, workerBundle } = require('./reference_sdk_modules')
 const bundle = browserBundle(root)
 
 fs.writeFileSync(path.join(generated, 'terra_browser_bundle.js'), bundle)
@@ -37,7 +37,7 @@ fs.writeFileSync(path.join(generated, 'terra_browser_bundle.js'), bundle)
 const copies = [
   ['tests/planar_web/index.html', 'index.html'],
   ['tests/planar_web/harness.js', 'harness.js'],
-  ['workspace_old/package/miniprogram/wasm/terra_sdk.wasm',
+  ['workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm',
     'generated/terra_sdk.wasm'],
   ['testdata/miniprogram/golden/planar_root_record.bin',
     'fixtures/planar_root_record.bin'],

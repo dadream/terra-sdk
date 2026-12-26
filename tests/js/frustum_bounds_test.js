@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {outsideFrustumBox,frustumBoxMask,outsideFrustumMask} = require('../../sdk/js/terrain/frustum_bounds')
-const {projectionContext} = require('../../sdk/js/terrain/terra_surface_plan')
-const {PLANES, transform, spectral2} = require('../../sdk/js/math/projection')
+const {outsideFrustumBox,frustumBoxMask,outsideFrustumMask} = require('../reference/sdk/js/terrain/frustum_bounds')
+const {projectionContext} = require('../reference/sdk/js/terrain/terra_surface_plan')
+const {PLANES, transform, spectral2} = require('../reference/sdk/js/math/projection')
 
 module.exports = function () {
   let seed = 1234567

@@ -2,7 +2,7 @@
 const assert = require('assert'), fs = require('fs'), path = require('path')
 const {execFileSync} = require('child_process')
 const {Records, digest, datasetIdentity} = require('../headless_scheduling/records')
-const {browserBundle, workerBundle} = require('../../../scripts/sdk_modules')
+const {browserBundle, workerBundle} = require('../../../scripts/reference_sdk_modules')
 const {TIANDITU_TEXTURE} = require('../../../sdk/js/imagery/terra_imagery_profiles')
 const {readSnapshot} = require('./snapshot')
 const root = path.resolve(__dirname, '../../..')

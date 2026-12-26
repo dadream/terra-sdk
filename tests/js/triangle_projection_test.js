@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {projectTriangle, clipTriangle} = require('../../sdk/js/terrain/triangle_projection')
+const {projectTriangle, clipTriangle} = require('../reference/sdk/js/terrain/triangle_projection')
 
 module.exports = function () {
   const matrix = [1,0.5,0,-6378000,0,1,0,0,0,0,0.5,0,0.2,0,0.1,2-0.2*6378000]

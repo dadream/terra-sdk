@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
 const {ImageryAdapter} = require('../../sdk/js/imagery/terra_imagery_adapter')
 
 // Independent native contexts supply serial oracles. The subject interleaves

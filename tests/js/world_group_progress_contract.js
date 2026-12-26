@@ -1,9 +1,9 @@
 const assert=require('assert')
-const {PartitionPublication}=require('../../adapters/webgl/partition_publication')
+const {PartitionPublication}=require('../reference/adapters/webgl/partition_publication')
 const {FakeGl,FakeCanvas,frame}=require('./support/webgl_fixture')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile}=require('../../sdk/js/imagery/terra_texture_tiles')
-const {WorldDisplayPlan}=require('../../adapters/webgl/world_display_plan')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile}=require('../reference/sdk/js/imagery/terra_texture_tiles')
+const {WorldDisplayPlan}=require('../reference/adapters/webgl/world_display_plan')
 
 module.exports=async function verifyWorldGroupProgress(Renderer) {
   const root={level:0,matrix:1,row:0,column:0},child=descendantTextureTile(root,1,0,0)

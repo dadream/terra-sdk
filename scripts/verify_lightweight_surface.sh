@@ -14,6 +14,7 @@ fi
 if [ "${LIGHTWEIGHT_CORE_WORKER:-0}" = 1 ]; then CASE_NAME=core_worker; fi
 if [ "${LIGHTWEIGHT_NAVIGATION:-0}" = 1 ]; then CASE_NAME=navigation; fi
 if [ "${LIGHTWEIGHT_PUBLIC_VIEWER:-0}" = 1 ]; then CASE_NAME=viewer; fi
+if [ "${LIGHTWEIGHT_PUBLIC_MERCATOR:-0}" = 1 ]; then CASE_NAME=mercator; fi
 if [ -n "${LIGHTWEIGHT_FULL_REPLAY:-}" ]; then CASE_NAME=full_navigation; fi
 if [ -n "${LIGHTWEIGHT_FROZEN_NAVIGATION:-}" ]; then CASE_NAME=b2; fi
 OUTPUT_DIR=${LIGHTWEIGHT_OUTPUT_DIR:-${ROOT_DIR}/viewer_verify_output/lightweight_${CASE_NAME}_$(date +%Y%m%d_%H%M%S)}
@@ -26,7 +27,7 @@ mkdir -p "${OUTPUT_DIR}/site"
 node - "${ROOT_DIR}" "${OUTPUT_DIR}/site" "${TERRAIN_INPUTS}" "${CASE_NAME}" <<'JS'
 const fs = require('fs'), path = require('path')
 const [root, output, inputs, caseName] = process.argv.slice(2)
-const {browserBundle} = require(path.join(root, 'scripts/sdk_modules'))
+const {browserBundle} = require(path.join(root, 'scripts/reference_sdk_modules'))
 const entries = {
   lightweightSurface: 'adapters/webgl/lightweight_surface.js',
   closedCutPool: 'sdk/js/terrain/closed_cut_pool.js'
@@ -42,7 +43,7 @@ if (inputs) {
   for (const name of ['inputs.json', 'geometry.bin'])
     fs.copyFileSync(path.join(source, name), path.join(output, 'inputs', name))
 }
-if (['frame_pipeline', 'core_worker', 'navigation', 'viewer', 'full_navigation'].includes(caseName)) {
+if (['frame_pipeline', 'core_worker', 'navigation', 'viewer', 'mercator', 'full_navigation'].includes(caseName)) {
   Object.assign(entries, {pipeline: 'sdk/js/runtime/frame_pipeline.js', renderHAL: 'adapters/webgl/render_hal.js',
     tasks: 'adapters/browser/task_runner.js', transport: 'adapters/browser/transport.js',
     browserImage: 'adapters/browser/image_decode.js', miniImage: 'adapters/miniprogram/image_decode.js'})
@@ -51,7 +52,7 @@ if (['frame_pipeline', 'core_worker', 'navigation', 'viewer', 'full_navigation']
     255,216,255,192,0,17,8,0,1,0,1,3,1,17,0,2,17,0,3,17,0,
     255,218,0,12,3,1,0,2,0,3,0,0,63,0,1,2,3,255,217]))
 }
-if (['core_worker','navigation','viewer','full_navigation'].includes(caseName)) {
+if (['core_worker','navigation','viewer','mercator','full_navigation'].includes(caseName)) {
   Object.assign(entries, {core: 'adapters/wasm/lightweight/core_facade.js', workerCore: 'adapters/wasm/lightweight/core_worker_facade.js',
     batchWasm: 'adapters/wasm/lightweight/terra_abi.js', layoutAssets: 'sdk/js/terrain/layout_assets.js',
     depth: 'sdk/js/camera/depth_encoding.js', scene: 'sdk/js/terrain/terrain_scene.js'})
@@ -83,7 +84,7 @@ if (caseName === 'full_navigation') {
   fs.writeFileSync(path.join(output,'missing.json'),JSON.stringify(missing))
   fs.copyFileSync(process.env.LIGHTWEIGHT_FULL_REPLAY,path.join(output,'expected.json'))
 }
-if (caseName === 'viewer' || caseName === 'b2') {
+if (caseName === 'viewer' || caseName === 'mercator' || caseName === 'b2') {
   const releaseSource = caseName === 'b2' && process.env.LIGHTWEIGHT_B2_RELEASE_SOURCE
     ? path.resolve(process.env.LIGHTWEIGHT_B2_RELEASE_SOURCE) : root
   const {verifyRelease} = require(path.join(releaseSource,'scripts/stage_lightweight_sdk'))
@@ -106,9 +107,36 @@ if (caseName === 'viewer' || caseName === 'b2') {
   const wx = '\n;(function(){const load=(function(module){'+miniCode+';return module.exports})({});'+
     'window.TerraWebSdk.miniViewer=(function(require,module){'+miniEntry+
     ';return module.exports})(()=>load,{});})()\n'
-  fs.writeFileSync(path.join(output,'sdk.js'),read('web/terra_browser_bundle.js')+wx)
+  let helpers = ''
+  if (caseName === 'mercator') {
+    const projection = browserBundle(root, {projection:'sdk/js/imagery/mercator_projection.js'})
+    helpers = '\n;(()=>{const sdk=self.TerraWebSdk;' + projection +
+      ';self.mercatorProjection=self.TerraWebSdk.projection;self.TerraWebSdk=sdk})()\n'
+  }
+  fs.writeFileSync(path.join(output,'sdk.js'),read('web/terra_browser_bundle.js')+wx+helpers)
 } else fs.writeFileSync(path.join(output, 'sdk.js'), browserBundle(root, entries))
-let fixtureScripts = ''
+let fixtureScripts = '', driverRoot = root
+if (caseName === 'surface') {
+  // Retain the independent reference, childBindings and closed-cut helpers.
+  // Exercise the shader and HAL from the actual minified candidate. The
+  // additional assignments exist only in the test directory.
+  driverRoot = path.resolve(process.env.LIGHTWEIGHT_PIXEL_RELEASE_SOURCE || root)
+  const {browser, verifyRelease} = require(path.join(driverRoot,'scripts/stage_lightweight_sdk'))
+  const {moduleGraph} = require(path.join(driverRoot,'scripts/sdk_modules'))
+  const release = fs.realpathSync(process.env.LIGHTWEIGHT_TEST_RELEASE ||
+    path.join(root,'viewer_verify_output/lightweight_batch/verified-release'))
+  const {id, abi, protocol} = verifyRelease(release)
+  const ids = [...moduleGraph(driverRoot,browser).keys()].sort((a,b)=>a.localeCompare(b))
+  const surface = ids.indexOf(entries.lightweightSurface), hal = ids.indexOf(entries.renderHAL)
+  const bundle = fs.readFileSync(path.join(release,'web/terra_browser_bundle.js'),'utf8')
+  const marker = 'global.TerraWebSdk={'
+  if (surface < 0 || hal < 0 || bundle.split(marker).length !== 2) throw Error('Missing packaged pixel modules')
+  const hook = 'global.TerraWebSdk.lightweightSurface.createSurfaceProgram=r(' + surface +
+    ').createSurfaceProgram;global.TerraWebSdk.renderHAL=r(' + hal + ');global.packagedSdk={'
+  fs.writeFileSync(path.join(output,'pixel-sdk.js'), bundle.replace(marker, hook))
+  fs.writeFileSync(path.join(output,'candidate.json'), JSON.stringify({id, abi, protocol}))
+  fixtureScripts = '<script src="pixel-sdk.js"></script>'
+}
 if (caseName === 'b2') {
   const crypto = require('crypto'), frozen = path.resolve(process.env.LIGHTWEIGHT_FROZEN_NAVIGATION)
   const inputs = JSON.parse(fs.readFileSync(path.join(frozen,'inputs.json')))
@@ -160,7 +188,7 @@ if (caseName === 'b2') {
     fixtureScripts+='<script src="coverage.js"></script><script src="audit.js"></script>'
   }
 }
-fs.copyFileSync(path.join(root, 'tests/web_sdk/lightweight_' + caseName + '_test.js'), path.join(output, 'test.js'))
+fs.copyFileSync(path.join(driverRoot, 'tests/web_sdk/lightweight_' + caseName + '_test.js'), path.join(output, 'test.js'))
 fs.writeFileSync(path.join(output, 'index.html'), '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><title>Lightweight surface evidence</title><pre id="report"></pre><script src="sdk.js"></script>' + fixtureScripts + '<script src="test.js"></script>')
 JS
 
@@ -169,6 +197,7 @@ if [ "${CASE_NAME}" = surface ] && [ "${LIGHTWEIGHT_SURFACE_HEADED:-0}" = 1 ]; t
   DRIVER_ARGS=(--headed 1 --gpu-info-output "${OUTPUT_DIR}/gpu.json")
 fi
 TARGET_URL="http://127.0.0.1:${PORT}/"
+if [ "${CASE_NAME}" = mercator ] && [ "${LIGHTWEIGHT_MERCATOR_DISTANCE:-0}" = 1 ]; then TARGET_URL+="?distance=1"; fi
 TRACE_B2=0
 if [ "${CASE_NAME}" = viewer ]; then
   python3 -B "${ROOT_DIR}/tests/benchmarks/lightweight/mercator_fixture.py" "${OUTPUT_DIR}/site/reprojected"
@@ -213,24 +242,9 @@ for _ in $(seq 1 50); do
   sleep .1
 done
 set +e
-TERRA_PERFORMANCE_OUTPUT="${OUTPUT_DIR}" python3 -B - "${ROOT_DIR}" "${OUTPUT_DIR}" "${BROWSER_BIN}" \
+TERRA_PERFORMANCE_OUTPUT="${OUTPUT_DIR}" python3 -B "${ROOT_DIR}/scripts/run_fixture_chromium.py" "${OUTPUT_DIR}" "${BROWSER_BIN}" \
   --url "${TARGET_URL}" --local-fixture 1 "${DRIVER_ARGS[@]}" --dom-output "${OUTPUT_DIR}/result.html" \
-  --log-output "${OUTPUT_DIR}/browser.log" --timeout "${LIGHTWEIGHT_TEST_TIMEOUT:-90}" <<'PY'
-from pathlib import Path
-import subprocess, sys
-scripts = Path(sys.argv[1]) / 'scripts'
-sys.path.insert(0, str(scripts))
-from workstation_web_state import browser_profile
-
-# Match product and UX tests. Chromium's transient cache must not compete
-# with the recorded HTTP data and evidence writes on the test volume.
-output, browser = Path(sys.argv[2]), sys.argv[3]
-with browser_profile(browser, output) as profile:
-    (output / 'profile-path.txt').write_text(str(profile))
-    result = subprocess.run(['node', str(scripts / 'run_chromium_evidence.js'),
-                             '--browser', browser, '--profile', str(profile), *sys.argv[4:]])
-sys.exit(result.returncode)
-PY
+  --log-output "${OUTPUT_DIR}/browser.log" --timeout "${LIGHTWEIGHT_TEST_TIMEOUT:-90}"
 RUNNER_STATUS=$?
 set -e
 cleanup
@@ -246,6 +260,12 @@ assert not profile.exists()
 report['browserProfileStorage'] = 'tmpfs' if profile.parent == Path('/dev/shm') else 'test-volume'
 report['processCleanup'] = {'browserStopped': True, 'profileRemoved': True, 'fixtureServerStopped': True}
 report['runnerExitCode'] = int(sys.argv[2])
+if report.get('schema') == 'terra.lightweight-surface.v1':
+    import hashlib
+    site = output / 'site'
+    report['release'] = json.loads((site / 'candidate.json').read_text())
+    report['pixelInputs'] = {name: hashlib.sha256((site / name).read_bytes()).hexdigest()
+                             for name in ('sdk.js', 'pixel-sdk.js', 'test.js', 'index.html')}
 for name, encoded in report.pop('images', {}).items():
     assert name in ('candidate', 'reference') and encoded.startswith('data:image/png;base64,')
     (output / (name + '.png')).write_bytes(base64.b64decode(encoded.split(',', 1)[1]))

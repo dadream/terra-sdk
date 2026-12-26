@@ -1,11 +1,11 @@
 const assert=require('assert')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {ownPayload}=require('../../sdk/js/resources/mesh_ownership')
-const {WorldDisplayPlan}=require('../../adapters/webgl/world_display_plan')
-const {PartitionPublication}=require('../../adapters/webgl/partition_publication')
-const {PartitionGroups}=require('../../adapters/webgl/partition_groups')
-const {ResourceCache}=require('../../sdk/js/resources/resource_cache')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {ownPayload}=require('../reference/sdk/js/resources/mesh_ownership')
+const {WorldDisplayPlan}=require('../reference/adapters/webgl/world_display_plan')
+const {PartitionPublication}=require('../reference/adapters/webgl/partition_publication')
+const {PartitionGroups}=require('../reference/adapters/webgl/partition_groups')
+const {ResourceCache}=require('../reference/sdk/js/resources/resource_cache')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
 
 function verifyPreparationReceipt() {
   const ledger=new ResourceLedger(10000),root={level:0,matrix:0,row:0,column:0}

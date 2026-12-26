@@ -1,7 +1,7 @@
 const assert = require('assert')
 const fs = require('fs'), path = require('path')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
-const {surfaceIds} = require('../../sdk/js/terrain/surface_replacement')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
+const {surfaceIds} = require('../reference/sdk/js/terrain/surface_replacement')
 
 module.exports = async function verifyBoundaryCredit(module) {
   const abi = new TerraAbi(module)
@@ -39,5 +39,5 @@ module.exports = async function verifyBoundaryCredit(module) {
   } finally {abi.destroy()}
 }
 
-if (require.main===module) require('../../adapters/wasm/terra_wasm').instantiateTerraWasmBytes(
+if (require.main===module) require('../reference/adapters/wasm/terra_wasm').instantiateTerraWasmBytes(
   fs.readFileSync(process.argv[2])).then(module.exports).catch(error=>{console.error(error);process.exitCode=1})

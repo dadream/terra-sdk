@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {TerrainCapacity} = require('../../sdk/js/terrain/terrain_capacity')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+const {TerrainCapacity} = require('../reference/sdk/js/terrain/terrain_capacity')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
 
 module.exports = async function verifyIncrementalRecovery() {
   // A complete local producer fits beside the old display even though another

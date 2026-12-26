@@ -1,8 +1,8 @@
 const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile: child} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 module.exports = async function verifyPreparationCredit(Renderer, canvas) {
   for (const mode of ['complete', 'cancel', 'stopped', 'failed', 'short', 'imagery-grant']) {

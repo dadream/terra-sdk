@@ -1,8 +1,8 @@
 const assert = require('assert')
 const {createReplacementTask} = require('./reference/surface_replacement')
 const {patch, surface} = require('./terrain_surface_fixture')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ownPayload} = require('../reference/sdk/js/resources/mesh_ownership')
 
 const lower = [[0, 0], [1, 0], [0, 1]], upper = [[1, 1], [0, 1], [1, 0]]
 function groups(before, after, global = false) {
@@ -63,7 +63,7 @@ for (const cancel of [true, false]) {
 }
 console.log('Terrain surface replacement tests passed.')
 
-const {identityReplacementPlan, atomicReplacementPlan, bindReplacementPlan} = require('../../sdk/js/terrain/surface_replacement')
+const {identityReplacementPlan, atomicReplacementPlan, bindReplacementPlan} = require('../reference/sdk/js/terrain/surface_replacement')
 const oldCut = surface([a,b]), newCut = surface([changedA,changedB])
 const identity = identityReplacementPlan(oldCut.draws, [b.draw, a.draw, a.draw, {resourceId: 99, flags: 1}])
 assert.deepStrictEqual(identity, {groups: [{before: [1], after: [1]}, {before: [2], after: [2]}]})
@@ -89,7 +89,7 @@ assert.strictEqual(bindReplacementPlan(proof, newCut, oldCut), null)
 
 // Native calls are short bounded units: spend up to the same 4ms slice instead
 // of paying one clamped browser timer after every eight units.
-const {CooperativeTask, TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
+const {CooperativeTask, TASK_WAIT} = require('../reference/sdk/js/runtime/cooperative_task')
 {
   let steps = 0, ticks = 0
   const task = new CooperativeTask((function* () {for (;;) {++steps; yield}})(), 64, () => 0)

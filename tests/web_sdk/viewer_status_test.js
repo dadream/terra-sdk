@@ -188,7 +188,7 @@ async function walkControls() {
   const runtime = new LightweightViewerRuntime({onStateChange() {
     status.updateWalkControls(panel, map.camera, runtime.getView())
     notifications.push(disabled())
-  }}, {}, {radius: 6371000}, {})
+  }}, {}, {radius: 6371000, texture: {id: 'blue-marble', kind: 'global-geodetic'}}, {})
   let now = 0, nextFrame, finishQuery
   runtime.frameClock = {now: () => now, enqueueWork: (_, fn) => fn(),
     request(_, fn) { nextFrame = fn; return 1 }, cancel() {}, destroy() {}}
@@ -196,7 +196,7 @@ async function walkControls() {
   runtime.getView = () => ({schema: 'terra.eye-view.v1', mode: 'globe', headingDegrees: 0, pitchDegrees: -5,
     position: {longitudeDegrees: 117, latitudeDegrees: 36, heightMeters: 520}})
   runtime.queryTerrain = () => new Promise(resolve => { finishQuery = resolve })
-  const map = new TerraViewer(runtime)
+  const map = new TerraViewer(runtime, runtime.options)
   status.updateWalkControls(panel, null) // Closed panel does not read the camera.
   panel.hidden = false
   status.updateWalkControls(panel, null, {schema: 'terra.view-state.v2'})

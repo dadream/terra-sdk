@@ -17,6 +17,16 @@ button:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px
 [hidden] { display: none !important; }
 #terra-canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 #terra-canvas:active { cursor: grabbing; }
+.ground-pick {
+  position: absolute; z-index: 2; bottom: 56px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: calc(100% - 32px); padding: 9px 14px;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--panel);
+  color: var(--ink); font-size: 12px; font-variant-numeric: tabular-nums; text-align: center;
+}
+.ground-pick::before { content: '◎'; margin-right: 8px; color: var(--green); }
+@media (max-width: 780px) {
+  .ground-pick { bottom: 94px; left: 12px; transform: none; max-width: calc(100% - 90px); }
+}
 
 .viewer-header, .workspace-panel, .navigation-tools, .environment-panel, .debug-panel, .scenario-controls, .error-banner, .status-bar { position: absolute; z-index: 3; }
 .viewer-header {
@@ -103,7 +113,7 @@ button[aria-pressed="true"] { color: #d7fff3; border-color: rgba(120, 223, 197, 
 .zoom-group > span { width: 1px; height: 19px; background: rgba(255, 255, 255, .18); }
 
 .status-bar { right: 0; bottom: 0; left: 0; display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 38px; padding: 5px 19px; color: #c2cecb; background: rgba(9, 15, 17, .9); border-top: 1px solid var(--line); font-size: 11px; }
-.attribution { white-space: nowrap; color: #aabbb6; }
+.attribution { min-width: 0; overflow-wrap: anywhere; color: #aabbb6; }
 .status-readouts { display: flex; align-items: center; justify-content: flex-end; gap: 19px; font-variant-numeric: tabular-nums; }
 .status-readouts > div { white-space: nowrap; }
 .status-readouts strong { margin-left: 4px; color: #edf6f2; font-weight: 550; }

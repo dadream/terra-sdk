@@ -85,7 +85,7 @@ if [ "${GLOBE_TOUR_SKIP_BUILD:-0}" != "1" ]; then
       >"${OUTPUT_DIR}/terrain_build.log" 2>&1
 fi
 
-if [ ! -f "${ROOT_DIR}/workspace_old/package/miniprogram/wasm/terra_sdk.wasm" ]; then
+if [ ! -f "${ROOT_DIR}/workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm" ]; then
   echo "Missing verified Wasm package; run scripts/verify_miniprogram_wasm.sh." >&2
   exit 2
 fi

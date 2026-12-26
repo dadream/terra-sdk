@@ -1,6 +1,6 @@
 const assert = require('assert')
 const {FrameCoordinator} = require('../../sdk/js/runtime/frame_coordinator')
-const {CooperativeStages} = require('../../sdk/js/runtime/cooperative_stages')
+const {CooperativeStages} = require('../reference/sdk/js/runtime/cooperative_stages')
 const {FakeGl, FakeCanvas} = require('./support/webgl_fixture')
 
 // Keep the real renderer resource entry points and host scheduler. GPU/CPU
@@ -200,6 +200,6 @@ module.exports = function (Renderer) {
 }
 
 if (require.main === module) {
-  module.exports(require('../../adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
+  module.exports(require('../reference/adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
   console.log('Presentation resource fairness: original budgets, bounded progress and stopped callbacks passed')
 }

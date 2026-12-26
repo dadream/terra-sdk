@@ -1,9 +1,9 @@
 // Test-only canonical 4b960e4 display footprint algorithm.
 // Keep projection pruning here independent of the persistent world implementation.
-const {textureKeyString: tileKey} = require('../../../sdk/js/core/terra_globe_common')
-const {textureTileContains, parentTextureTile, descendantTextureTile, textureCellTransform} = require('../../../sdk/js/imagery/terra_texture_tiles')
-const surfacePlan = require('../../../sdk/js/terrain/terra_surface_plan')
-const {MeasurementRows} = require('../../../sdk/js/terrain/measurement_rows')
+const {textureKeyString: tileKey} = require('../../reference/sdk/js/core/terra_globe_common')
+const {textureTileContains, parentTextureTile, descendantTextureTile, textureCellTransform} = require('../../reference/sdk/js/imagery/terra_texture_tiles')
+const surfacePlan = require('../../reference/sdk/js/terrain/terra_surface_plan')
+const {MeasurementRows} = require('../../reference/sdk/js/terrain/measurement_rows')
 
 // The canonical cell footprint used by both display and production planning.
 // A prospective texture view changes readiness only; it owns no GPU resources

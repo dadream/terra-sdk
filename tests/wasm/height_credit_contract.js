@@ -1,6 +1,6 @@
 const assert = require('assert')
 const fs = require('fs'), path = require('path')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
 
 // The same real producer must refuse unfunded work, release its cursor, resume
 // after capacity changes and reclaim only idle heights on both transports.

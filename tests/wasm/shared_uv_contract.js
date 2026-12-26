@@ -1,7 +1,7 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
 
 // Native sharing must survive separate mesh loans, topology replacement, cache
 // eviction and manifest reset. Views still expose each mesh's exact coordinates;

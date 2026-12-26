@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {GlSubmission} = require('../../adapters/webgl/gl_allocation')
-const {SubmissionQueue} = require('../../adapters/webgl/submission_queue')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {GlSubmission} = require('../reference/adapters/webgl/gl_allocation')
+const {SubmissionQueue} = require('../reference/adapters/webgl/submission_queue')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
 
 for (const outcome of ['complete', 'allocation-error', 'wait-error', 'destroy', 'lost']) {
   const ledger = new ResourceLedger(64), queue = new SubmissionQueue(), syncs = new Set()

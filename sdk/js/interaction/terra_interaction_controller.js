@@ -130,6 +130,8 @@ class TerraInteractionController {
     // input. Preserve pending displacement when the user changes gestures
     // before the next animation frame.
     this.flush()
+    const continuing = Boolean(this.active)
+    this.finishActive(false)
     this.finishWheel(false)
     this.pending = null
     this.cancelScheduledFrame()
@@ -139,6 +141,7 @@ class TerraInteractionController {
     this.active = {
       gesture: ++this.gesture,
       ids: pointers.map((pointer) => pointer.id),
+      canTap: !continuing && pointers.length === 1,
       semantic: pointers.length === 2 ? 'pinch' :
         (requestedMode || this.options.mode),
       startPointers: pointers,
@@ -163,7 +166,6 @@ class TerraInteractionController {
     }
     if (!this.active || !samePointerIds(
       pointers, this.active.lastPointers)) {
-      this.finishActive(false)
       this.begin({ pointers, timeMs })
       return
     }
@@ -204,27 +206,48 @@ class TerraInteractionController {
   }
 
   updatePinch(pointers) {
-    const previous = this.active.moved ? this.active.lastPointers : this.active.startPointers
+    const active = this.active, start = active.startPointers
+    const previous = active.moved ? active.lastPointers : start
     const previousDistance = distance(previous)
     const currentDistance = distance(pointers)
     const previousCenter = centroid(previous)
     const currentCenter = centroid(pointers)
-    const centerTravel = Math.hypot(
-      currentCenter.x - centroid(this.active.startPointers).x,
-      currentCenter.y - centroid(this.active.startPointers).y)
-    const distanceTravel = Math.abs(
-      currentDistance - distance(this.active.startPointers))
-    if (!this.active.moved && Math.max(centerTravel, distanceTravel) <
-      this.options.deadZonePixels) {
-      return
+    const initial = centroid(start), initialDistance = distance(start)
+    const span = Math.abs(currentDistance - initialDistance)
+    const twist = wrapDegrees(angleDegrees(pointers) - angleDegrees(start))
+    const arc = Math.abs(twist) * Math.PI / 360 * Math.max(currentDistance, initialDistance)
+    const dx = currentCenter.x - initial.x, dy = currentCenter.y - initial.y
+    const dead = this.options.deadZonePixels
+    if (!active.moved) {
+      if (Math.max(Math.hypot(dx,dy), span, arc) < dead) return
+      const a = pointers[0].y - start[0].y, b = pointers[1].y - start[1].y
+      // Pointer Events deliver the contacts separately. Defer the first
+      // unpaired vertical sample even on a low-rate touch panel.
+      const vertical = this.options.tiltEnabled && Math.abs(dx) * 2 < Math.abs(dy) &&
+        Math.abs(start[1].x - start[0].x) > initialDistance * .6
+      if (vertical && !active.waitForPair && (Math.hypot(pointers[0].x - start[0].x, a) < dead ||
+          Math.hypot(pointers[1].x - start[1].x, b) < dead)) {
+        active.waitForPair = true
+        return
+      }
+      active.tilting = vertical && a * b > 0 && span <= Math.max(4, Math.abs(dy) * .4) &&
+        Math.abs(a - b) <= Math.max(4, Math.abs(dy) * .5)
+      if (active.tilting && this.options.onOrbitBegin) this.options.onOrbitBegin(active.gesture)
     }
     this.markActiveMoved()
+    if (active.tilting) {
+      this.queue({tiltDegrees: -(currentCenter.y - previousCenter.y) * .2, orbitGesture: active.gesture})
+      return
+    }
     const zoomScale = previousDistance > 0 && currentDistance > 0
       ? previousDistance / currentDistance
       : 1
-    const headingDegrees = this.options.rotateEnabled
-      ? wrapDegrees(angleDegrees(pointers) - angleDegrees(previous))
-      : 0
+    let headingDegrees = 0
+    if (this.options.rotateEnabled && currentDistance > dead && previousDistance > dead &&
+        (active.rotating || Math.abs(twist) >= 3 && arc >= dead)) {
+      headingDegrees = active.rotating ? wrapDegrees(angleDegrees(pointers) - angleDegrees(previous)) : twist
+      active.rotating = true
+    }
     this.queue({
       xPixels: currentCenter.x - previousCenter.x,
       yPixels: currentCenter.y - previousCenter.y,
@@ -246,10 +269,17 @@ class TerraInteractionController {
     if (pointers.length && samePointerIds(pointers, this.active.lastPointers)) {
       return
     }
+    if (pointers.length) {
+      // Rebase immediately so the next one-finger delta is neither lost
+      // nor measured from the old pinch center.
+      this.begin({pointers, timeMs: packet.timeMs})
+      return
+    }
     this.flush()
     const completed = this.active
     this.finishActive(true)
     if (!completed.moved) {
+      if (!completed.canTap) { this.settle(); return }
       const point = completed.lastPointers[0]
       this.emit('tap', { x: point.x, y: point.y })
       if (typeof this.options.onTap === 'function') {

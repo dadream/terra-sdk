@@ -1,9 +1,9 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
-const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
-const {ResourceShare} = require('../../sdk/js/resources/resource_share')
-const {ImageryGroupAdmission} = require('../../sdk/js/imagery/imagery_group_admission')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ResourceCache} = require('../reference/sdk/js/resources/resource_cache')
+const {ResourceWorkspace} = require('../reference/sdk/js/resources/resource_workspace')
+const {ResourceShare} = require('../reference/sdk/js/resources/resource_share')
+const {ImageryGroupAdmission} = require('../reference/sdk/js/imagery/imagery_group_admission')
 
 // A complete GPU/UV group needs both a prior producer's surplus and an actual
 // imagery grant. Neither transfer may manufacture global free capacity.

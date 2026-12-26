@@ -1,5 +1,5 @@
 const assert=require('assert')
-const {TerraGlobeRuntime}=require('../../adapters/wasm/terra_globe_runtime')
+const {TerraGlobeRuntime}=require('../reference/adapters/wasm/terra_globe_runtime')
 
 module.exports=async(entry,FakeRuntime)=>{
   const frames=new Map(),tasks=new Map(),calls=[],cancelled=[]
@@ -49,7 +49,7 @@ module.exports=async(entry,FakeRuntime)=>{
     }})
   viewer.destroy()
   assert.deepStrictEqual(Object.getOwnPropertyDescriptors(canvas),properties,'Browser entry mutated its canvas')
-  const {createFrameScheduler}=require('../../adapters/browser/frame_scheduler')
+  const {createFrameScheduler}=require('../reference/adapters/browser/frame_scheduler')
   for(const canvas of [{},{ownerDocument:{}},{ownerDocument:{defaultView:{}}},
     {ownerDocument:{defaultView:{requestAnimationFrame(){}}}}])
     assert.throws(()=>createFrameScheduler(canvas),/owning animation-frame window/)

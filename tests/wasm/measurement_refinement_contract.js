@@ -1,5 +1,5 @@
 const assert=require('assert')
-const surface=require('../../sdk/js/terrain/terra_surface_plan')
+const surface=require('../reference/sdk/js/terrain/terra_surface_plan')
 const {TerrainWorkerHost}=require('../js/reference/measurement_host_fixture')
 
 module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
@@ -50,7 +50,7 @@ module.exports=async function verifyMeasurementRefinement(abi,descriptor) {
   // while tightening only the remaining derivative summaries.
   const matrix=[1,0,0,0,0,1,0,0,0,0,1,0,0.8,0,0,1]
   const context=surface.projectionContext({projectionView:matrix},viewport,
-    require('../../sdk/js/math/matrix').invertMatrix4(matrix))
+    require('../reference/sdk/js/math/matrix').invertMatrix4(matrix))
   const drain=work=>{let next;do{next=work.next()}while(!next.done);return next.value}
   const before=surface.measureSurface(model,draw.origin,context)
   const refined=drain(require('../js/reference/measurement_refinement').refineMeasurements(model,draw.origin,context,before))

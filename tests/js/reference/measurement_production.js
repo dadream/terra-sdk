@@ -1,9 +1,9 @@
 // Explicit JS oracle for synthetic scheduling fixtures. Real CBDAM/Wasm,
 // Worker/Direct candidate and browser contracts use the default Native producer.
-const surface=require('../../../sdk/js/terrain/terra_surface_plan')
+const surface=require('../../reference/sdk/js/terrain/terra_surface_plan')
 const {refineMeasurements}=require('./measurement_refinement')
-const {NativeMeasurementLoans}=require('../../../adapters/wasm/native_surface_measurement')
-const {Cleanup}=require('../../../sdk/js/runtime/cleanup')
+const {NativeMeasurementLoans}=require('../../reference/adapters/wasm/native_surface_measurement')
+const {Cleanup}=require('../../reference/sdk/js/runtime/cleanup')
 
 function managedRows(rows) {
   if(rows.borrow)return rows

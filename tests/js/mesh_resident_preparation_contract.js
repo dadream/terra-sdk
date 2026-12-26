@@ -1,10 +1,10 @@
 const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
-const {createPreparedPartitionBatch, preparedPartitionBytes} = require('../../adapters/wasm/prepared_partitions')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
+const {createPreparedPartitionBatch, preparedPartitionBytes} = require('../reference/adapters/wasm/prepared_partitions')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile: child} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 function fixture(Renderer, canvas, options) {
   const ledger = new ResourceLedger(20000 + 32 * 1024 * 1024), r = new Renderer(canvas, Object.assign({

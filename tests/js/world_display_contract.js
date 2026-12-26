@@ -1,9 +1,9 @@
 const assert=require('assert')
-const {TerraWebGlRenderer}=require('../../adapters/webgl/terra_webgl_renderer')
+const {TerraWebGlRenderer}=require('../reference/adapters/webgl/terra_webgl_renderer')
 const {FakeGl,FakeCanvas,frame}=require('./support/webgl_fixture')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile}=require('../../sdk/js/imagery/terra_texture_tiles')
-const {MeshOutputPlan}=require('../../adapters/webgl/mesh_output_plan')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile}=require('../reference/sdk/js/imagery/terra_texture_tiles')
+const {MeshOutputPlan}=require('../reference/adapters/webgl/mesh_output_plan')
 
 // Exercise the real renderer with independently delivered display/resource
 // turns. The reference samples cover the entire square, including unrequested

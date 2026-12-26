@@ -1,7 +1,7 @@
 const assert=require('assert')
 const {install,TerrainWorkerHost}=require('./reference/measurement_host_fixture')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {NativePayloadBudget}=require('../../sdk/js/resources/native_payload_budget')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {NativePayloadBudget}=require('../reference/sdk/js/resources/native_payload_budget')
 
 // Exercise the installed response pump: cancellation can arrive after a CPU
 // checkpoint, while its numeric mirror is waiting for host credit. The mirror's

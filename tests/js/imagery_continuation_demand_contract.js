@@ -1,10 +1,10 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {TerrainDemand} = require('../../sdk/js/terrain/terrain_demand')
-const {TextureStore} = require('../../adapters/webgl/texture_store')
-const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
-const {mergeImageryDemand} = require('../../sdk/js/imagery/imagery_demand')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {TerrainDemand} = require('../reference/sdk/js/terrain/terrain_demand')
+const {TextureStore} = require('../reference/adapters/webgl/texture_store')
+const {TerraWebGlRenderer} = require('../reference/adapters/webgl/terra_webgl_renderer')
+const {mergeImageryDemand} = require('../reference/sdk/js/imagery/imagery_demand')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
 
 module.exports = function verifyContinuationDemand() {
   const root = {level:0,matrix:0,row:0,column:0}, leaf = {level:1,matrix:1,row:0,column:0}

@@ -1,11 +1,11 @@
 const assert=require('assert')
-const {TerraAbi}=require('../../adapters/wasm/terra_abi')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {ImageryInputWorkspace}=require('../../sdk/js/resources/imagery_input_workspace')
-const {compactRegionSteps}=require('../../sdk/js/terrain/region_compaction')
-const {grid}=require('../js/reference/compaction_fixture')
-const {compactRegions:reference}=require('../js/reference/compact_regions_reference')
-const {TASK_WAIT}=require('../../sdk/js/runtime/cooperative_task')
+const {TerraAbi}=require('../reference/adapters/wasm/terra_abi')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {ImageryInputWorkspace}=require('../reference/sdk/js/resources/imagery_input_workspace')
+const {compactRegionSteps}=require('../reference/sdk/js/terrain/region_compaction')
+const {grid}=require('../reference/tests/js/reference/compaction_fixture')
+const {compactRegions:reference}=require('../reference/tests/js/reference/compact_regions_reference')
+const {TASK_WAIT}=require('../reference/sdk/js/runtime/cooperative_task')
 
 function drain(work){let next;do{next=work.next()}while(!next.done);return next.value}
 function wait(work){let next,steps=0;do{assert(++steps<=100000,'Scratch producer did not reach its allocation wait');next=work.next()}while(!next.done&&next.value!==TASK_WAIT);assert.strictEqual(next.value,TASK_WAIT)}
@@ -61,9 +61,9 @@ module.exports=async function verifyImageryScratch(module) {
     assert.strictEqual(ledger.bytes,baseline+bytes)
     remote.destroy();assert.strictEqual(ledger.bytes,baseline)
 
-    const {TerrainWorkerHost}=require('../../adapters/wasm/terra_worker_host')
+    const {TerrainWorkerHost}=require('../reference/adapters/wasm/terra_worker_host')
     const host=new TerrainWorkerHost({abi})
-    await host.handle({type:'initialize',protocol:require('../../adapters/wasm/worker_protocol').WORKER_PROTOCOL,
+    await host.handle({type:'initialize',protocol:require('../reference/adapters/wasm/worker_protocol').WORKER_PROTOCOL,
       generation:abi.receiptOwnerGeneration})
     assert(host.measurementProduction&&abi.nativeSurfaceOwners.has(host.measurementProduction.registration),
       'Worker did not bind Native measurement production after delayed ABI initialization')
@@ -82,7 +82,7 @@ module.exports=async function verifyImageryScratch(module) {
 }
 
 if(require.main===module) {
-  const fs=require('fs'),loader=require('../../adapters/wasm/terra_wasm')
+  const fs=require('fs'),loader=require('../reference/adapters/wasm/terra_wasm')
   loader.instantiateTerraWasmBytes(fs.readFileSync(process.argv[2])).then(module.exports)
     .catch(error=>{console.error(error);process.exitCode=1})
 }

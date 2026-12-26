@@ -5,7 +5,7 @@ const {instantiate} = require('../../adapters/wasm/lightweight/terra_abi')
 const {TerrainCoreFacade} = require('../../adapters/wasm/lightweight/core_facade')
 const {TaskRunner} = require('../../sdk/js/runtime/task_runner')
 const {quadrantLayoutSteps, remapPositions, nativeEvenLayout} = require('../../sdk/js/terrain/quadrant_mesh')
-const {shadedVertices} = require('../../sdk/js/terrain/surface_normals')
+const {shadedVertices} = require('../reference/sdk/js/terrain/surface_normals')
 const {oddSubtileLayoutSteps, oddSubtileRanges} = require('../../sdk/js/terrain/odd_subtile_layout')
 const {metricBytes} = require('../../sdk/js/terrain/imagery_error')
 

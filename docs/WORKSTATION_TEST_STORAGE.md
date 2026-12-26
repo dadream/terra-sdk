@@ -1,5 +1,42 @@
 # Workstation test output storage
 
+## Public SDK worktree on 2026-12-26
+
+The public worktree shares the existing data disk. Its writable root is
+`/mnt/1t/terra-sdk-anti/terra-sdk-miniprogram/viewer_verify_output/lightweight_sdk/public_sdk`.
+Keep the parent directory intact, including the signed Web v1 artifacts, the
+hardware browser, frozen inputs and this subdirectory. No second copy of the
+lightweight tree or boot configuration change is needed.
+
+On this workstation, run each output-producing command through the launcher.
+
+```sh
+cd /home/holo/wksp/terra-sdk-anti/terra-sdk-public
+scripts/with_public_output.sh bash -ec '
+  mountpoint -q viewer_verify_output
+  ls -A viewer_verify_output >/dev/null
+  df -h viewer_verify_output
+  test workspace_old -ef viewer_verify_output/build_workspace
+'
+```
+
+The checkout needs an empty `viewer_verify_output/` directory and the ignored
+relative link `workspace_old -> viewer_verify_output/build_workspace`. Provision
+`public_sdk/build_workspace` only after checking the data mount. A missing
+mount, incorrect directory identity, unreadable volume or nonempty local
+placeholder stops the launcher. When the destination has no persistent bind
+mount the launcher creates one for its own process tree using a Linux user
+and mount namespace. Host privileges stay unchanged. The bind ends with the
+last child. A separate shell without the launcher will see the empty directory.
+
+The Docker daemon runs outside this namespace. The launcher adds a scoped
+`docker run -v` wrapper to translate the repository mounts to physical data
+paths, preserving read-only options. Chromium uses a disposable RAM-backed
+profile. Other test data, reports, deployment backups and CMake output go
+under the public root. Use the same launcher in both the Web service build
+and start steps. Preserve at least 8 GiB of headroom and check the estimated
+peak for each test group, especially for repeated B2 traces.
+
 ## Lightweight SDK worktree on 2026-11-26
 
 The implementation worktree is `/home/holo/wksp/terra-sdk-anti/terra-sdk-lightweight`.

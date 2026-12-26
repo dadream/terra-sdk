@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {PartitionGroups} = require('../../adapters/webgl/partition_groups')
-const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {PartitionGroups} = require('../reference/adapters/webgl/partition_groups')
+const {ResourceCache} = require('../reference/sdk/js/resources/resource_cache')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
 
 module.exports = async function(Owner = PartitionGroups) {
   const results = []

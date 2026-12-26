@@ -1,9 +1,9 @@
 const assert = require('assert')
-const {GroundDemands, groundPoints, demandOptions} = require('../../sdk/js/terrain/ground_demands')
+const {GroundDemands, groundPoints, demandOptions} = require('../reference/sdk/js/terrain/ground_demands')
 const {cameraSnapshot} = require('../../sdk/js/camera/terra_camera_snapshot')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {TerraGlobeRuntime} = require('../../adapters/wasm/terra_globe_runtime')
-const ground = require('../../sdk/js/terrain/terra_ground')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {TerraGlobeRuntime} = require('../reference/adapters/wasm/terra_globe_runtime')
+const ground = require('../reference/sdk/js/terrain/terra_ground')
 
 const manifest = {transform: 'cylindrical', radius: 6378000}
 const viewport = {width: 800, height: 600, fovRadians: 0.6}

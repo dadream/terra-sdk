@@ -1,8 +1,8 @@
 const assert = require('assert')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
 const {ImageryAdapter} = require('../../sdk/js/imagery/terra_imagery_adapter')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ImageryInputWorkspace} = require('../../sdk/js/resources/imagery_input_workspace')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ImageryInputWorkspace} = require('../reference/sdk/js/resources/imagery_input_workspace')
 
 module.exports = function verifyImageryCreditTurns(module, manifest) {
   const abi = new TerraAbi(module), ledger = new ResourceLedger(16 * 1024 * 1024)

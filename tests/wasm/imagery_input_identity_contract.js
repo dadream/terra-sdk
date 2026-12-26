@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
 const {ImageryAdapter} = require('../../sdk/js/imagery/terra_imagery_adapter')
 
 module.exports = function verifyInputIdentity(module, manifest) {

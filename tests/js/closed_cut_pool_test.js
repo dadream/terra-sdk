@@ -1,6 +1,6 @@
 'use strict'
 const assert = require('assert')
-const {ClosedCutPool} = require('../../sdk/js/terrain/closed_cut_pool')
+const {ClosedCutPool} = require('../reference/sdk/js/terrain/closed_cut_pool')
 const {ancestorRect, childBindings, createSurfaceProgram} = require('../../adapters/webgl/lightweight_surface')
 
 // Independent fixture closure oracle: dyadic intervals must exactly cover the

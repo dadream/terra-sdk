@@ -1,7 +1,7 @@
 const assert = require('assert')
 const fs = require('fs'), path = require('path'), crypto = require('crypto')
 const {create} = require('./navigation_terrain')
-const {fnv1a64} = require('../../sdk/js/core/terra_globe_common')
+const {fnv1a64} = require('../reference/sdk/js/core/terra_globe_common')
 
 async function main() {
   const root = path.join(__dirname, '../../testdata/miniprogram/navigation_terrain')

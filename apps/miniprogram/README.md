@@ -21,18 +21,19 @@ bash scripts/verify_miniprogram_foundation.sh
 bash scripts/verify_miniprogram_wasm.sh
 ```
 
-The SDK source lives in `sdk/js/` and `adapters/`. Run `node scripts/stage_sdk_js.js apps/miniprogram/vendor/terra miniprogram` from the repository root before opening this application in DevTools. Pages consume that generated distribution through `vendor/terra/adapters/miniprogram/terra_viewer.js`. The generated
-`terra_sdk.wasm`, C header, facade, and package manifest are staged under
-`workspace_old/package/miniprogram/`; generated binaries are not committed.
+Open the verified `workspace_old/package/miniprogram-demo/` directory in
+DevTools. Its two pages consume the same lightweight bundle and Wasm build as
+`workspace_old/package/miniprogram/`. The Web and Mini Program Wasm hashes
+must match. The internal `reference-miniprogram/` directory is reserved for
+regression comparisons. Keep generated files out of the source tree.
 
 M1 is not complete from simulator output alone. Follow
 `docs/miniprogram/CAPABILITY_PROBE.md` for Android and iOS evidence.
 
 ## Globe Runtime
 
-The default page is the M6 Blue Marble globe runtime. Build the verified Wasm
-package and stage its ignored local artifacts before opening this app in
-DevTools:
+The staged example opens the Globe page first. To verify the SDK and refresh
+the links to the immutable SDK and demo directories, run
 
 ```bash
 bash scripts/verify_miniprogram_wasm.sh

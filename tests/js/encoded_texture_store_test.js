@@ -1,8 +1,8 @@
 const assert = require('assert')
-const { EncodedTextureStore } = require('../../adapters/browser/encoded_texture_store')
-const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
-const { textureByteSize } = require('../../adapters/webgl/texture_store')
-const {globalCoverageTextureTiles} = require('../../sdk/js/imagery/terra_texture_tiles')
+const { EncodedTextureStore } = require('../reference/adapters/browser/encoded_texture_store')
+const { ResourceLedger } = require('../reference/sdk/js/resources/resource_ledger')
+const { textureByteSize } = require('../reference/adapters/webgl/texture_store')
+const {globalCoverageTextureTiles} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
 async function main() {

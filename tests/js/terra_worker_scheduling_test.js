@@ -1,15 +1,15 @@
-const {WORKER_PROTOCOL}=require('../../adapters/wasm/worker_protocol')
+const {WORKER_PROTOCOL}=require('../reference/adapters/wasm/worker_protocol')
 const nativeFixture = require('./reference/native_mesh_fixture')
 const assert = require('assert')
 const { install, TerrainWorkerHost } = require('./reference/measurement_host_fixture')
-const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
-const { TerrainEpoch } = require('../../sdk/js/terrain/terra_terrain_epoch')
-const { CooperativeTask } = require('../../sdk/js/runtime/cooperative_task')
-const { SurfaceMeasurementCache } = require('../../sdk/js/terrain/surface_measurement_cache')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {MeasurementReceiver}=require('../../adapters/wasm/measurement_transport')
-const {MeasurementDeliveryClient}=require('../../adapters/wasm/measurement_delivery_client')
-const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
+const surfacePlan = require('../reference/sdk/js/terrain/terra_surface_plan')
+const { TerrainEpoch } = require('../reference/sdk/js/terrain/terra_terrain_epoch')
+const { CooperativeTask } = require('../reference/sdk/js/runtime/cooperative_task')
+const { SurfaceMeasurementCache } = require('../reference/sdk/js/terrain/surface_measurement_cache')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {MeasurementReceiver}=require('../reference/adapters/wasm/measurement_transport')
+const {MeasurementDeliveryClient}=require('../reference/adapters/wasm/measurement_delivery_client')
+const {releaseMeasurements}=require('../reference/sdk/js/terrain/measurement_rows')
 
 
 // Exercise both production transfer phases in fixtures that focus on scheduling.
@@ -635,7 +635,7 @@ async function main() {
   await handle(economical, {type:'call',recordCreditBytes: 0, method: 'loadManifest',args:[{radius:6378000}]})
   await handle(economical, Object.assign({type:'step',threshold:1,budget:{},residentIds:[]},view))
   economical.imageryScale = 1
-  const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+  const {TerraWebGlRenderer} = require('../reference/adapters/webgl/terra_webgl_renderer')
   const policy = Object.create(TerraWebGlRenderer.prototype)
   let planningChanges = 0
   Object.assign(policy, {mode:'texture',current:{},cameraVersion:1,interactionActive:true,
@@ -762,7 +762,7 @@ async function main() {
     assert(complete.imageryPlan.quality.planningComplete && backgroundRounds===40)
   } finally {Date.now=clockBeforeZoom;autonomous.clearPlanning()}
   // One RPC must make progress to completion without main-thread polling.
-  const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
+  const { TerrainWorkerClient } = require('../reference/adapters/wasm/terra_worker_client')
   let streamRounds = 0, targetRounds = 60, progressCount = 0, dataAt = null
   const streamAbi = Object.assign({}, abi, {
     getUpdateState: () => ({modelRevision: 1}), getMeshResources: () => [target(1)],

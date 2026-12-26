@@ -3,7 +3,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const vm = require('vm')
-const { moduleGraph, browserExports, workerExports, miniprogramEntries, browserBundle, workerBundle, stageModules } = require('../../scripts/sdk_modules')
+const { moduleGraph, browserExports, workerExports, miniprogramEntries, browserBundle, workerBundle, stageModules } = require('../../scripts/reference_sdk_modules')
 const root = path.resolve(__dirname, '../..')
 const worker = moduleGraph(root, workerExports)
 assert(!Array.from(worker.keys()).some(name => name.includes('webgl') || name.includes('globe_runtime') || name.includes('terra_viewer')),
@@ -101,7 +101,7 @@ try {
     assert.strictEqual(typeof sdk.TerraViewer.create, 'function')
     assert(!Object.keys(require.cache).some(file => /adapters\\/browser|terra_worker_|worker_protocol/.test(file)))
   `, temporary])
-  fs.writeFileSync(path.join(temporary, 'sdk/js/forbidden.js'), "require('../../adapters/webgl/terra_webgl_renderer')")
+  fs.writeFileSync(path.join(temporary, 'sdk/js/forbidden.js'), "require('../reference/adapters/webgl/terra_webgl_renderer')")
   assert.throws(() => moduleGraph(temporary, { invalid: 'sdk/js/forbidden.js' }), /Portable SDK must not depend on adapters/)
 } finally { removeTree(temporary) }
 console.log('SDK dependency boundaries, standalone package, browser and isolated worker passed')

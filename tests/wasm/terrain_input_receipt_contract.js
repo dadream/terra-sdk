@@ -1,12 +1,12 @@
 const assert=require('assert')
 const fs=require('fs'),path=require('path'),crypto=require('crypto')
 const createOwner=require('./support/terrain_owner')
-const {MeshFrames}=require('../../sdk/js/terrain/terra_mesh_frames')
-const {LocalTerrainExecution}=require('../../adapters/wasm/local_terrain_execution')
-const {drawMembership,copyReceipt}=require('../../sdk/js/terrain/terrain_input_diagnostics')
+const {MeshFrames}=require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {LocalTerrainExecution}=require('../reference/adapters/wasm/local_terrain_execution')
+const {drawMembership,copyReceipt}=require('../reference/sdk/js/terrain/terrain_input_diagnostics')
 const {samePacketReceipt,sameSelectionReceipt,validatePacketReceipt,validateReselection}=
-  require('../../adapters/wasm/terrain_receipts')
-const {surfaceIds}=require('../../sdk/js/terrain/surface_replacement')
+  require('../reference/adapters/wasm/terrain_receipts')
+const {surfaceIds}=require('../reference/sdk/js/terrain/surface_replacement')
 
 const manifest={formatVersion:1,patchDimension:64,transform:'cylindrical',heightScale:1/512,
   minimumU:-180,minimumV:-90,maximumU:180,maximumV:90,radius:6378000,

@@ -19,9 +19,11 @@ node "${ROOT_DIR}/tests/web_sdk/pan_quality_oracle_test.js"
 node "${ROOT_DIR}/tests/web_sdk/ux_streaming_common_test.js"
 node "${ROOT_DIR}/tests/web_sdk/imagery_stream_test.js"
 node "${ROOT_DIR}/tests/web_sdk/workstation_imagery_test.js"
+node "${ROOT_DIR}/tests/web_sdk/workstation_aerial_test.js"
 python3 -B "${ROOT_DIR}/tests/web_sdk/web_terrain_supplement_test.py"
 python3 -B "${ROOT_DIR}/tests/web_sdk/web_tilt_detail_test.py"
 python3 -B "${ROOT_DIR}/tests/web_sdk/web_candidate_report_test.py"
+python3 -B "${ROOT_DIR}/tests/web_sdk/web_baseline_gate_test.py"
 docker run --rm \
   --user "$(id -u):$(id -g)" \
   -v "${ROOT_DIR}:/workspace:ro" \

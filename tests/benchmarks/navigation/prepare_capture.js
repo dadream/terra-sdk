@@ -2,7 +2,7 @@
 const fs=require('fs'),path=require('path'),assert=require('assert'),crypto=require('crypto')
 const root=path.resolve(__dirname,'../../..'),{prepare}=require('../static_view/prepare')
 module.exports=function prepareCapture(options,scene) {
-  const {browserBundle,browserExports,workerExports}=require(path.join(root,'scripts/sdk_modules'))
+  const {browserBundle,browserExports,workerExports}=require(path.join(root,'scripts/reference_sdk_modules'))
   assert(!options.inputReplaySource&&!options.liveImagery&&!options.terrainUpstream&&!options.sdkSnapshot&&!options.cpuProfile&&!options.tracePipeline,
    'Native input capture requires isolated offline live metadata, without replay/profile/snapshot overrides')
   const heightKeys=options.captureHeightKeys?JSON.parse(fs.readFileSync(options.captureHeightKeys)):[]

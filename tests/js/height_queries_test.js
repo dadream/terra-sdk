@@ -1,10 +1,10 @@
 const assert = require('assert')
-const {TerrainTransport} = require('../../sdk/js/terrain/terrain_transport')
-const {HeightQueries} = require('../../sdk/js/terrain/height_queries')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
+const {TerrainTransport} = require('../reference/sdk/js/terrain/terrain_transport')
+const {HeightQueries} = require('../reference/sdk/js/terrain/height_queries')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ResourceCache} = require('../reference/sdk/js/resources/resource_cache')
 const {FrameCoordinator} = require('../../sdk/js/runtime/frame_coordinator')
-const {fnv1a64} = require('../../sdk/js/core/terra_globe_common')
+const {fnv1a64} = require('../reference/sdk/js/core/terra_globe_common')
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 const deferred = () => { let resolve, reject

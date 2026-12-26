@@ -1,12 +1,12 @@
 const nativeFixture = require('./reference/native_mesh_fixture')
 const adoptPacket = require('./reference/mesh_packet')
 const assert = require('assert')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {MeshReceipts} = require('../../sdk/js/terrain/mesh_receipts')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {MeshReceipts} = require('../reference/sdk/js/terrain/mesh_receipts')
 const {TerrainWorkerHost, install} = require('./reference/measurement_host_fixture')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {holdMeshes, ownMeshWork} = require('../../sdk/js/resources/mesh_ownership')
+const {TerrainWorkerClient} = require('../reference/adapters/wasm/terra_worker_client')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {holdMeshes, ownMeshWork} = require('../reference/sdk/js/resources/mesh_ownership')
 
 function packet(sequence, ids, added = ids) {
   return {frame: {sequence}, draws: ids.map(resourceId => ({resourceId, textureResourceId: 4294967296 + resourceId, vertexCount: 3, firstIndex: 0, indexCount: 3})),

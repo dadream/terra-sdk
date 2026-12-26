@@ -1,11 +1,11 @@
 const assert=require('assert')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {preparePreviewBounds,releasePreviewBounds}=require('../../sdk/js/terrain/surface_preview_bounds')
-const surface=require('../../sdk/js/terrain/terra_surface_plan')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {preparePreviewBounds,releasePreviewBounds}=require('../reference/sdk/js/terrain/surface_preview_bounds')
+const surface=require('../reference/sdk/js/terrain/terra_surface_plan')
 const {projectionContext}=surface
 const {AsyncGl,FakeCanvas,frame}=require('./support/webgl_fixture')
 const {area}=require('./reference/surface_facing_contract')
-const {transform}=require('../../sdk/js/math/projection')
+const {transform}=require('../reference/sdk/js/math/projection')
 const previewCharge=ledger=>{
   const total=ledger.ownerTotals['surface-preview-bounds']
   return total?total.resident:0
@@ -147,4 +147,4 @@ function verifyRenderer(Renderer) {
   assert.strictEqual(host.r.resourceLedger.bytes,0,'Pending upload cancellation retained preview credit')
 }
 
-if(require.main===module)module.exports(require('../../adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
+if(require.main===module)module.exports(require('../reference/adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)

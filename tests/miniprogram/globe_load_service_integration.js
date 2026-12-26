@@ -3,8 +3,8 @@ const fs = require('fs')
 const http = require('http')
 
 const imageryProfiles = require('../../sdk/js/imagery/terra_imagery_profiles')
-const runtimeModule = require('../../adapters/wasm/terra_globe_runtime')
-const wasmModule = require('../../adapters/wasm/terra_wasm')
+const runtimeModule = require('../reference/adapters/wasm/terra_globe_runtime')
+const wasmModule = require('../reference/adapters/wasm/terra_wasm')
 const {responseLimit, responseSizeError} = require('../../sdk/js/transport/response_limits')
 
 const BEIJING_SHARED_DIAMOND = '/patches/-134217728/134217728/-134217728'
@@ -171,7 +171,7 @@ async function instantiate(wasmPath) {
 async function main() {
   const serviceOrigin = process.argv[2] || 'http://127.0.0.1:18082'
   const wasmPath = process.argv[3] ||
-    'workspace_old/package/miniprogram/wasm/terra_sdk.wasm'
+    'workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm'
   const imageryOrigin = process.argv[4] || serviceOrigin
   const terraModule = await instantiate(wasmPath)
   const abi = new runtimeModule.TerraAbi(terraModule)

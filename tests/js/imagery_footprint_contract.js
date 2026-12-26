@@ -1,10 +1,10 @@
 const assert = require('assert')
 const {ImageryFootprintCache} = require('./reference/imagery_footprint_cache')
-const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {imageryCandidate} = require('../../adapters/webgl/imagery_candidate')
-const {textureKeyString:key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {ImageryPresentation} = require('../reference/sdk/js/imagery/terra_imagery_presentation')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {imageryCandidate} = require('../reference/adapters/webgl/imagery_candidate')
+const {textureKeyString:key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 module.exports = function verifyImageryFootprints() {
   const ledger = new ResourceLedger(8 * 1024 * 1024)

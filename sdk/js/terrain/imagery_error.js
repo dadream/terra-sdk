@@ -1,9 +1,11 @@
 'use strict'
+const {sphereEnvelope,clipSourceBox} = require('../imagery/mercator_projection')
 const B = 4, F = 7, metricBytes = 4 * B * F * 8, rBounds = new WeakMap()
 
-function* geometryMetric(lay, packed) {
-  const pos = new Float32Array(packed.buffer, packed.byteOffset, packed.byteLength / 4), m = new Float64Array(4 * B * F)
-  for (let i = 0; i < m.length; i += F) { m.fill(Infinity, i, i + 3); m.fill(-Infinity, i + 3, i + 6) }
+function* geometryMetric(lay, packed, mercator = null, m = new Float64Array(4 * B * F), origin, radius) {
+  let diameter2 = 0
+  const pos = new Float32Array(packed.buffer, packed.byteOffset, packed.byteLength / 4)
+  for (let i = 0; i < m.length; i += F) { m.fill(Infinity, i, i + 3); m.fill(-Infinity, i + 3, i + 6); m[i+6] = 0 }
   const uv = lay.uv, idx = lay.indices, cls = lay.cells
   for (let i = 0; i < idx.length; i += 3) {
     const a = idx[i], b = idx[i + 1], c = idx[i + 2], qx = cls[a * 2], qy = cls[a * 2 + 1]
@@ -19,12 +21,25 @@ function* geometryMetric(lay, packed) {
       uu += du * du; vv += dv * dv; cr += du * dv
     }
     if (det) {
+      if (mercator) {
+        // Invert the source y derivative BEFORE taking the singular
+        // value. The largest cosine over this triangle bounds the entire
+        // interval (including inclined terrain and non-orthogonal axes).
+        const lo = Math.min(uv[a*2+1],uv[b*2+1],uv[c*2+1])
+        const hi = Math.max(uv[a*2+1],uv[b*2+1],uv[c*2+1])
+        const nearest = Math.max(0, mercator.north - mercator.span*hi, mercator.span*lo - mercator.north)
+        const cos = Math.cos(nearest)
+        vv *= cos*cos; cr *= cos
+        const width = Math.max(0,u1,u2) - Math.min(0,u1,u2)
+        diameter2 = Math.max(diameter2,width*width+(hi-lo)*(hi-lo))
+      }
       const dl = uu - vv, tc = 2 * cr, sq = dl * dl + tc * tc
       m[o + 6] = Math.max(m[o + 6], (uu + vv + (Number.isFinite(sq) ? Math.sqrt(sq) : Math.hypot(dl, tc))) * .5)
     }
-    if (i % 192 === 0) yield
+    if (i % (mercator ? 768 : 192) === 0) yield
   }
   for (let i = 6; i < m.length; i += F) m[i] = Math.sqrt(m[i])
+  if (mercator && origin && radius > 0) m.envelope = yield* sphereEnvelope(mercator,radius,origin,pos,uv,diameter2)
   return m
 }
 
@@ -132,13 +147,14 @@ function subtileErrorEstimate(m, pat, k, sc, sr, o, pr, ts, cn = null, out = {})
   if (!m || !pr) { out.visible = true; out.unitError = Infinity; return out }
   out.visible = false; out.unitError = 0
   const box = subtileBox(m, pat, k, sc, sr, cn, scratchBox); if (!box) return out
+  if (m.envelope && !clipSourceBox(m.envelope,k,sc,sr,o,box)) return out
   for (let i = 0; i < pr.sides.length; ++i) {
     const p = pr.sides[i]
     if (p[3] + p[0] * (o[0] + box[p[4]]) + p[1] * (o[1] + box[p[5]]) + p[2] * (o[2] + box[p[6]]) < -1) return out
   }
   const v = pr.snapshot.viewMatrix; let mn = -v[11], mx = -v[11]
   for (let j = 0; j < 3; ++j) { const z = -v[8 + j]; mn += z * (o[j] + box[(z < 0 ? 3 : 0) + j]); mx += z * (o[j] + box[(z < 0 ? 0 : 3) + j]) }
-  if (mx < pr.snapshot.nearPlane) return out
+  if (mx < pr.snapshot.nearPlane || m.envelope && mn > pr.snapshot.farPlane) return out
   out.visible = true
   out.unitError = box[6] * pr.focal * pr.diagonal / (Math.max(pr.snapshot.nearPlane, mn) * ts)
   return out

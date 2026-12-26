@@ -13,7 +13,9 @@ void (async function () {
       buffer(new Float32Array(6).fill(.5)),
       buffer(new Uint16Array([0,1,2]), 'index'),
       {kind:'texture', width:2, height:2, bytes:16,
-        pixels:new Uint8Array([255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255])}
+        pixels:new Uint8Array([255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255])},
+      buffer(new Float32Array([-4,-4,-2, 4,-4,-6, 0,4,-4])),
+      buffer(new Float32Array([-20000,-20000,0, 20000,-20000,0, 0,20000,0]))
     ])
     hal.finishPending('pressure')
     await batch.completion
@@ -32,6 +34,67 @@ void (async function () {
       assert(batch.accepted, type + ' test texture upload failed')
       hal.setViewport(128,128)
       const first = sample([255,255,255,255])
+      // The plane d=4+x/2 intersects the ray x=d/4 at d=32/7.
+      // Draw it before a farther surface to prove depth, not draw order.
+      const near=.1, far=100, projection=new Float32Array([1,0,0,0,0,1,0,0,0,0,-(far+near)/(far-near),-1,0,0,-2*far*near/(far-near),0])
+      const frame={budget:{physicalWidth:128,physicalHeight:128}, projection, cull:'none'}
+      const foreground={positions:batch.handles[4],indices,count:3,origin:[0,0,0]}
+      const background={...foreground,origin:[0,0,-2]}
+      for (const logDepth of [0,1/Math.log2(1+far)]) {
+        const depth=hal.pickGroundDepth({...frame,logDepth},[foreground,background],.25,0)
+        assert(Math.abs(depth-32/7)<.001,type+' wrong nearest slope depth '+depth)
+      }
+      assert(hal.pickGroundDepth(frame,[foreground],.98,.98)===null,type+' sky pick')
+      // Two fragments at 44 and 44.1 km share the same 16-bit perspective
+      // depth code for this real oblique camera. Exercise both draw orders.
+      const n=44, f=1357378.085, distant={...frame,snapshot:{farPlane:f},projection:
+        new Float32Array([1,0,0,0,0,1,0,0,0,0,-(f+n)/(f-n),-1,0,0,-2*f*n/(f-n),0])}
+      const layers=[44000,44100].map(d=>({positions:batch.handles[5],indices,count:3,origin:[0,0,-d]}))
+      const state=()=>[gl.FRAMEBUFFER_BINDING,gl.RENDERBUFFER_BINDING,gl.TEXTURE_BINDING_2D,gl.CURRENT_PROGRAM,
+        gl.ARRAY_BUFFER_BINDING,gl.ELEMENT_ARRAY_BUFFER_BINDING,gl.CULL_FACE_MODE,gl.FRONT_FACE,gl.DEPTH_FUNC,
+        gl.DEPTH_WRITEMASK,gl.COLOR_WRITEMASK,gl.COLOR_CLEAR_VALUE,gl.VIEWPORT,
+        ...(type==='webgl2'?[gl.READ_FRAMEBUFFER_BINDING,gl.VERTEX_ARRAY_BINDING,
+          gl.PIXEL_PACK_BUFFER_BINDING,gl.PIXEL_UNPACK_BUFFER_BINDING]:[])]
+        .flatMap(p=>{const v=gl.getParameter(p);return Array.isArray(v)||ArrayBuffer.isView(v)?[...v]:[v]})
+        .concat([gl.BLEND,gl.DITHER,gl.CULL_FACE,gl.DEPTH_TEST,gl.SCISSOR_TEST,gl.STENCIL_TEST].map(p=>gl.isEnabled(p)))
+      gl.viewport(8,7,105,106);gl.enable(gl.SCISSOR_TEST);gl.enable(gl.BLEND)
+      gl.colorMask(false,true,false,true);gl.depthMask(false)
+      const before=state()
+      const verifyState=()=>assert(state().every((v,i)=>v===before[i]),type+' pick modified GL state')
+      try {
+        for (const order of [layers,[...layers].reverse()]) {
+          const depth=hal.pickGroundDepth(distant,order,0,0)
+          assert(Math.abs(depth-44000)<.1,type+' distant foreground lost '+depth)
+          verifyState()
+        }
+        if(type==='webgl'){
+          // Simulate a WebGL 1 device without VAOs or a complete packed
+          // framebuffer. Use real GL storage and drawing for the fallback.
+          const formats=[]
+          let denyAll=false
+          const proxy=new Proxy(gl,{get(g,k){
+            if(k==='getExtension')return name=>name==='OES_vertex_array_object'?null:g.getExtension(name)
+            if(k==='renderbufferStorage')return (...args)=>{formats.push(args[1]);g.renderbufferStorage(...args)}
+            if(k==='checkFramebufferStatus')return target=>denyAll||formats[formats.length-1]===g.DEPTH_STENCIL?
+              g.FRAMEBUFFER_INCOMPLETE_ATTACHMENT:g.checkFramebufferStatus(target)
+            const value=g[k];return typeof value==='function'?value.bind(g):value
+          }})
+          const fallback=Object.create(hal);fallback.gl=proxy
+          const depth=hal.fragmentDepth?fallback.pickGroundDepth(distant,layers,0,0):
+            fallback.pickGroundDepth(frame,[foreground,background],.25,0)
+          assert(Math.abs(depth-(hal.fragmentDepth?44000:32/7))<.1,'WebGL 1 depth fallback failed '+depth)
+          assert(formats[0]===gl.DEPTH_STENCIL&&formats[1]===gl.DEPTH_COMPONENT16,'WebGL 1 fallback format')
+          verifyState()
+          denyAll=true
+          assert(fallback.pickGroundDepth(frame,[foreground],0,0)===null,'Incomplete pick framebuffer returned a hit')
+          verifyState()
+        }
+      } finally {
+        gl.viewport(0,0,128,128);gl.disable(gl.SCISSOR_TEST);gl.disable(gl.BLEND)
+        gl.colorMask(true,true,true,true);gl.depthMask(true)
+      }
+      assert(gl.getError()===gl.NO_ERROR,type+' pick pass GL error')
+      report.cases.push({type,kind:'pick-occluded-slope',distantMeters:44000,stateRestored:true,packedFallback:type==='webgl'})
       Object.assign(slice, {rect:[.5,.5,0,.5], previousTexture:texture, previousRect:[.5,.5,.5,0], mix:.5})
       const blend = sample([0,128,128,255])
       report.cases.push({type,kind:'first-subtile-transform',first,blend})

@@ -1,10 +1,10 @@
 const assert = require('assert')
-const {visibilityBounds} = require('../../sdk/js/terrain/visibility_bounds')
-const {visibilityMembers, hiddenResources} = require('../../sdk/js/terrain/visibility_evidence')
-const {visibilityCoverage, coversVisibility} = require('../../sdk/js/terrain/visibility_coverage')
-const {relativeProjectionView, rowMajorToWebGlMatrix} = require('../../sdk/js/core/terra_globe_common')
+const {visibilityBounds} = require('../reference/sdk/js/terrain/visibility_bounds')
+const {visibilityMembers, hiddenResources} = require('../reference/sdk/js/terrain/visibility_evidence')
+const {visibilityCoverage, coversVisibility} = require('../reference/sdk/js/terrain/visibility_coverage')
+const {relativeProjectionView, rowMajorToWebGlMatrix} = require('../reference/sdk/js/core/terra_globe_common')
 const {TerrainWorkerHost} = require('./reference/measurement_host_fixture')
-const {offscreenCoverage} = require('../../adapters/webgl/visibility_dependencies')
+const {offscreenCoverage} = require('../reference/adapters/webgl/visibility_dependencies')
 
 async function verifyTerrainVisibility() {
   require('./visibility_proofs_contract')()

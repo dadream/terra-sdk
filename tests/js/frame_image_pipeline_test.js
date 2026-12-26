@@ -192,9 +192,52 @@ async function failuresAndBounds() {
   one.cancel(); await shape.clean()
 }
 
+async function providerHeaders() {
+  const t = setup({maximumResidentInputBytes: 96})
+  const cases = [
+    [200, {'X-VE-Tile-Info': ' No-Tile '}, 410], [200, {'Blank-Tile': 'TRUE'}, 410],
+    [404, {}, 404], [401, {}, 401], [403, {}, 403], [429, {'Retry-After': '5'}, 429],
+    [503, {'X-VE-Tile-Info': 'no-tile'}, 503]
+  ]
+  for (const [status, headers, expected] of cases) {
+    const item = t.request('same-tile')
+    await t.drain()
+    t.calls[t.calls.length - 1].resolve({status, headers, data: png})
+    await t.drain()
+    const error = item.result.error
+    assert.strictEqual(error.status, expected)
+    assert.strictEqual(error.retryable, status === 429 || status >= 500)
+    if (status === 429) assert.strictEqual(error.retryAfterMs, 5000)
+    assert.strictEqual(t.decoded.length, 0)
+    assert.strictEqual(t.p.stats().entries, 0)
+  }
+  assert.strictEqual(t.p.stats().imageNoTile, 2)
+  assert.strictEqual(t.p.stats().imageAuthErrors, 2)
+  assert.strictEqual(t.p.stats().imageRateLimits, 1)
+  assert.strictEqual(t.p.stats().imageServerErrors, 1)
+  // A preview GET must not poison the byte cache for a later full request.
+  const preview = t.p.requestImageInput({source: t.source, key: 'same-tile', url: '/same-tile', maxBytes: 96})
+  await t.drain()
+  t.calls[cases.length].resolve({status: 200, headers: {'blank-tile': 'true'}, data: png})
+  await t.drain()
+  const lease = await preview.promise
+  assert.strictEqual(lease.status, 410)
+  lease.release()
+  assert.strictEqual(t.p.stats().entries, 0)
+  const item = t.request('same-tile')
+  await t.drain()
+  t.calls[cases.length + 1].resolve({status: 200, headers: {'blank-tile': 'false'}, data: png})
+  await t.drain()
+  assert.strictEqual(t.decoded.length, 1)
+  t.bitmap(0); await t.drain()
+  item.result.value.release(); await t.drain()
+  t.disposals[0].resolve(); await t.drain()
+  await t.clean()
+}
+
 async function main() {
   await admissionAndRetirement(); await sharedInputsAndRenewal(); await cancellationAndSourceFence()
-  await cooperativeInspection(); await failuresAndBounds()
+  await cooperativeInspection(); await failuresAndBounds(); await providerHeaders()
   console.log('FramePipeline images: funded continuations, shared leases, decode/disposal accounting, source fences, renewed demand, failed cleanup retry and destroyed-zero ownership passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

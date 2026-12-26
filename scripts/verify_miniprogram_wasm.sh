@@ -12,12 +12,11 @@ BUILD_JOBS=${TERRA_SDK_BUILD_JOBS:-4}
 MAX_WASM_SIZE=${TERRA_SDK_WASM_MAX_SIZE_BYTES:-1048576}
 CORE_SIZE_REFERENCE=${TERRA_SDK_MINIPROGRAM_CORE_SIZE_REFERENCE_BYTES:-524288}
 BUILD_DIR="${ROOT_DIR}/workspace_old/build/wasm"
-PACKAGE_DIR="${ROOT_DIR}/workspace_old/package/miniprogram"
+PACKAGE_DIR="${ROOT_DIR}/workspace_old/package/reference-miniprogram"
 LOG_FILE="${ROOT_DIR}/viewer_verify_output/miniprogram_wasm_verify.log"
 
 bash "${ROOT_DIR}/scripts/check_desktop_oracle.sh"
 bash "${ROOT_DIR}/scripts/build_wasm_image.sh"
-node "${ROOT_DIR}/scripts/stage_sdk_js.js" "${ROOT_DIR}/apps/miniprogram/vendor/terra" miniprogram
 rm -rf "${PACKAGE_DIR}"
 mkdir -p "${BUILD_DIR}" "${PACKAGE_DIR}/include/terra/c_api" \
   "${PACKAGE_DIR}/wasm" \
@@ -114,6 +113,13 @@ set +e
   # Isolated migration core: Native/Wasm bytes, actual old/new terrain geometry,
   # and Direct/Worker parity. No network or second production ABI is staged.
   bash "${ROOT_DIR}/scripts/verify_lightweight_core.sh"
+  bash "${ROOT_DIR}/scripts/stage_miniprogram_globe.sh"
+  # Include the extra local probe pages without staging untracked vendor files
+  # in the checkout. The distributed two-page demo is tested separately.
+  mini_fixture=$(mktemp -d "${ROOT_DIR}/viewer_verify_output/mini-pages.XXXXXXXX")
+  mkdir -p "${mini_fixture}/vendor"
+  cp -R "${ROOT_DIR}/apps/miniprogram/"{app.json,app.js,config,pages,utils} "${mini_fixture}/"
+  cp -R "$(realpath -e "${ROOT_DIR}/workspace_old/package/miniprogram")" "${mini_fixture}/vendor/terra"
 
   # Exercise the actual persistent C++ work on Wasm32 via private test exports.
   # This executable stays in the data-disk test mount, outside SDK packages.
@@ -132,7 +138,7 @@ set +e
   docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
     "${WASM_IMAGE}" bash -lc '
       set -euo pipefail
-      node tests/js/generate_surface_projection_golden.js testdata/miniprogram/golden/surface_projection_v1.bin --check
+      node tests/reference/tests/js/generate_surface_projection_golden.js testdata/miniprogram/golden/surface_projection_v1.bin --check
       emcmake cmake -S tests/wasm/surface_projection \
         -B viewer_verify_output/native_surface_projection_contract/build -DCMAKE_BUILD_TYPE=Release
       cmake --build viewer_verify_output/native_surface_projection_contract/build \
@@ -358,6 +364,7 @@ set +e
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
+    -v "${mini_fixture}:/workspace/apps/miniprogram:ro" \
     -w /workspace \
     "${WASM_IMAGE}" \
     node tests/miniprogram/globe_page_test.js
@@ -370,18 +377,21 @@ set +e
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
+    -v "${mini_fixture}:/workspace/apps/miniprogram:ro" \
     -w /workspace \
     "${WASM_IMAGE}" \
     node tests/miniprogram/planar_page_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
+    -v "${mini_fixture}:/workspace/apps/miniprogram:ro" \
     -w /workspace \
     "${WASM_IMAGE}" \
     node tests/miniprogram/terra_planar_load_probe_test.js
 
   docker run --rm \
     -v "${ROOT_DIR}:/workspace" \
+    -v "${mini_fixture}:/workspace/apps/miniprogram:ro" \
     -w /workspace \
     "${WASM_IMAGE}" \
     node tests/miniprogram/planar_load_page_test.js
@@ -428,7 +438,7 @@ cp "${BUILD_DIR}/package/terra_sdk_wasm_manifest.json" \
   "${PACKAGE_DIR}/wasm/terra_sdk_wasm_manifest.json"
 cp "${ROOT_DIR}/sdk/include/terra/c_api/terra.h" \
   "${PACKAGE_DIR}/include/terra/c_api/terra.h"
-node "${ROOT_DIR}/scripts/stage_sdk_js.js" "${PACKAGE_DIR}"
+node "${ROOT_DIR}/scripts/stage_reference_sdk.js" "${PACKAGE_DIR}"
 cp "${ROOT_DIR}/docs/miniprogram/WASM_SDK_V1.md" \
   "${PACKAGE_DIR}/README.md"
 cp "${ROOT_DIR}/docs/miniprogram/SDK_PRODUCT_API.md" \
@@ -444,26 +454,26 @@ cp "${ROOT_DIR}/spacelib/COPYING" \
 cp "${ROOT_DIR}/ratman/LICENSE" "${PACKAGE_DIR}/licenses/ratman/LICENSE"
 
 docker run --rm -v "${ROOT_DIR}:/workspace" -w /workspace \
-  "${WASM_IMAGE}" node scripts/minify_sdk_package.js workspace_old/package/miniprogram
+  "${WASM_IMAGE}" node scripts/minify_sdk_package.js workspace_old/package/reference-miniprogram
 
 docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -e \
-  "require('./workspace_old/package/miniprogram')"
+  "require('./workspace_old/package/reference-miniprogram')"
 
 # Reuse source contracts against the exact distributed modules. Compression
 # must not change public properties, scheduling or rendering.
 docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
-  tests/wasm/imagery_scratch_contract.js workspace_old/package/miniprogram/wasm/terra_sdk.wasm
+  tests/wasm/imagery_scratch_contract.js workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm
 docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
-  tests/wasm/abi_teardown_contract.js workspace_old/package/miniprogram/wasm/terra_sdk.wasm
+  tests/wasm/abi_teardown_contract.js workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm
 docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
-  tests/wasm/native_surface_measurement_contract.js workspace_old/package/miniprogram/wasm/terra_sdk.wasm
+  tests/wasm/native_surface_measurement_contract.js workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm
 docker run --rm -v "${ROOT_DIR}:/workspace:ro" -w /workspace \
   "${WASM_IMAGE}" node -r ./tests/js/use_packaged_sdk.js \
-  tests/wasm/terrain_input_receipt_contract.js workspace_old/package/miniprogram/wasm/terra_sdk.wasm
+  tests/wasm/terrain_input_receipt_contract.js workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm
 for contract in globe_motion_timing terra_interaction_controller terra_viewer terra_globe_common terra_camera_motion terra_surface_plan \
   terra_imagery_presentation terra_webgl_renderer terra_worker_client \
   terra_worker_scheduling terra_globe_runtime native_record_budget height_work_batch resource_ledger resource_cache resource_reclamation shared_mesh_coordinates native_mesh_budget resource_pressure height_queries ground_demands terrain_walk depth_encoding submission_queue texture_reservation encoded_texture_store imagery_group_admission resource_workspace partition_groups surface_replacement mesh_receipts mesh_transfer region_compaction abi_teardown; do
@@ -508,5 +518,5 @@ cat > "${PACKAGE_DIR}/release_manifest.json" <<JSON
 }
 JSON
 
-printf 'Mini Program Wasm verification passed: %s bytes, package %s\n' \
+printf 'Reference Wasm regression passed: %s bytes, internal package %s\n' \
   "${wasm_size}" "${PACKAGE_DIR}"

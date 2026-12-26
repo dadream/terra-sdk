@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {EncodedTextureStore} = require('../../adapters/browser/encoded_texture_store')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {textureByteSize} = require('../../adapters/webgl/texture_store')
+const {EncodedTextureStore} = require('../reference/adapters/browser/encoded_texture_store')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {textureByteSize} = require('../reference/adapters/webgl/texture_store')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
 async function verifyCase(maximumBytes, expectedBodies) {

@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {ImageryPyramid} = require('../../sdk/js/imagery/terra_imagery_pyramid')
-const {textureKeyString:key} = require('../../sdk/js/core/terra_globe_common')
-const {parentTextureTile} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {ImageryPyramid} = require('../reference/sdk/js/imagery/terra_imagery_pyramid')
+const {textureKeyString:key} = require('../reference/sdk/js/core/terra_globe_common')
+const {parentTextureTile} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 const snapshot = tree => ({revision:tree.revision, desired:[...tree.desired], roots:[...tree.roots],
   children:[...tree.children].map(([id,children]) => [id,[...children]]),

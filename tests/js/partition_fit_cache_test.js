@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {PartitionFitCache} = require('../../sdk/js/terrain/partition_fit_cache')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {PartitionFitCache} = require('../reference/sdk/js/terrain/partition_fit_cache')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports = function () {
   const fixture = require('./reference/grid_surface_fixture')(32)

@@ -1,5 +1,5 @@
 const assert = require('assert')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports = function () {
   const n = 64, {positions: p, uv: t, indices} = require('./reference/grid_surface_fixture')(n)

@@ -1,9 +1,9 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {NativeMeshBudget} = require('../../sdk/js/resources/native_mesh_budget')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {NativeMeshBudget} = require('../reference/sdk/js/resources/native_mesh_budget')
+const {TerrainWorkerClient} = require('../reference/adapters/wasm/terra_worker_client')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
 const {transportReply}=require('./reference/terrain_receipt_fixture')
 
 async function main() {

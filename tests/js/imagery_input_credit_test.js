@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ImageryInputWorkspace} = require('../../sdk/js/resources/imagery_input_workspace')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ImageryInputWorkspace} = require('../reference/sdk/js/resources/imagery_input_workspace')
+const {TerrainWorkerClient} = require('../reference/adapters/wasm/terra_worker_client')
 
 module.exports = async function () {
   for(const boundary of ['quote','receipt']) {
@@ -118,7 +118,7 @@ module.exports = async function () {
     }
     assert.strictEqual(ledger.bytes,0)
   }
-  const {reclaimImageryReferences} = require('../../sdk/js/resources/imagery_reference_reclamation')
+  const {reclaimImageryReferences} = require('../reference/sdk/js/resources/imagery_reference_reclamation')
   const producer = {imageryReferenceRevision:3}
   let slices = 0, yields = 0
   assert.strictEqual(await reclaimImageryReferences(producer,30,async (needed,restart) => {
@@ -152,7 +152,7 @@ module.exports = async function () {
   },async () => {throw new Error('A changed planning epoch restarted reclamation indefinitely')}),5)
   assert.strictEqual(slices,1)
   assert.strictEqual(producer.imageryReferenceReclamation.interrupted,1)
-  const {TerraGlobeRuntime} = require('../../adapters/wasm/terra_globe_runtime')
+  const {TerraGlobeRuntime} = require('../reference/adapters/wasm/terra_globe_runtime')
   const runtime = Object.create(TerraGlobeRuntime.prototype), ledger = new ResourceLedger(1000)
   let attempts = 0, scheduled = 0
   Object.assign(runtime, {resourceLedger:ledger, cameraRevision:1, imageryRevision:0,
@@ -170,7 +170,7 @@ module.exports = async function () {
   ++runtime.cameraRevision
   await runtime.refreshImagery()
   assert.strictEqual(attempts,3,'A new camera could not replace a refused input')
-  const {TerrainCapacity} = require('../../sdk/js/terrain/terrain_capacity')
+  const {TerrainCapacity} = require('../reference/sdk/js/terrain/terrain_capacity')
   runtime.terrainCapacity = new TerrainCapacity(900,100)
   runtime.meshFrames.presented.draws = [{resourceId:1, textureResourceId:1,
     positionFloatCount:100, textureFloatCount:50}]

@@ -1,8 +1,8 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const {sampleRegion, queryGrid, HeightRegions} = require('../../sdk/js/terrain/height_regions')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {sampleRegion, queryGrid, HeightRegions} = require('../reference/sdk/js/terrain/height_regions')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
 
 const manifest = {formatVersion: 1, patchDimension: 64, transform: 'cylindrical',
   heightScale: 1 / 512, minimumU: -180, minimumV: -90, maximumU: 180, maximumV: 90,

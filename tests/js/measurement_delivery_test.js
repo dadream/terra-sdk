@@ -1,13 +1,13 @@
 const assert=require('assert')
 const {MessageChannel,receiveMessageOnPort}=require('worker_threads')
-const {MeasurementDeliveryHost}=require('../../adapters/wasm/measurement_delivery_host')
-const {MeasurementDeliveryClient}=require('../../adapters/wasm/measurement_delivery_client')
-const {LocalMeasurementDelivery}=require('../../adapters/wasm/measurement_delivery_local')
-const {MeasurementSender,MeasurementReceiver}=require('../../adapters/wasm/measurement_transport')
-const {TerrainWorkerClient}=require('../../adapters/wasm/terra_worker_client')
-const {transferList}=require('../../adapters/wasm/terra_worker_host')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {MeasurementRows,MeasurementLoans,releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
+const {MeasurementDeliveryHost}=require('../reference/adapters/wasm/measurement_delivery_host')
+const {MeasurementDeliveryClient}=require('../reference/adapters/wasm/measurement_delivery_client')
+const {LocalMeasurementDelivery}=require('../reference/adapters/wasm/measurement_delivery_local')
+const {MeasurementSender,MeasurementReceiver}=require('../reference/adapters/wasm/measurement_transport')
+const {TerrainWorkerClient}=require('../reference/adapters/wasm/terra_worker_client')
+const {transferList}=require('../reference/adapters/wasm/terra_worker_host')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {MeasurementRows,MeasurementLoans,releaseMeasurements}=require('../reference/sdk/js/terrain/measurement_rows')
 
 const uv={minimumU:0,minimumV:0,maximumU:1,maximumV:1}
 const measurement=(id,count)=>({resourceId:id,visible:true,pixelsPerUv:64,bounds:uv,

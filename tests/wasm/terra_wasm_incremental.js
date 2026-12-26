@@ -1,11 +1,11 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const loader = require('../../adapters/wasm/terra_wasm')
-const { TerraAbi, REQUEST_ROOT } = require('../../adapters/wasm/terra_globe_runtime')
+const loader = require('../reference/adapters/wasm/terra_wasm')
+const { TerraAbi, REQUEST_ROOT } = require('../reference/adapters/wasm/terra_globe_runtime')
 const { createReplacementTask } = require('../js/reference/surface_replacement')
 const preparedUv = require('./prepared_uv_contract')
-const {preparedSurfaceBytes} = require('../../adapters/wasm/prepared_surface')
+const {preparedSurfaceBytes} = require('../reference/adapters/wasm/prepared_surface')
 
 async function main() {
   const wasmPath = process.argv[2]
@@ -128,7 +128,7 @@ async function main() {
     // short-circuits it). Shared boundary storage must still emit both owners,
     // survive cancellation and leave the published mesh arrays untouched.
     {
-      const before = require('../../sdk/js/terrain/surface_replacement').surfaceIds(abi.getMeshResources())
+      const before = require('../reference/sdk/js/terrain/surface_replacement').surfaceIds(abi.getMeshResources())
       const plan = abi.prepareMeshFrame(1, budget), payload = abi.meshPayloadBytes()
       const bytes = abi.replacementWorkBytes(plan.nativePlan, before)
       const cancelled = abi.replacementSteps(plan.nativePlan, before, bytes)
@@ -189,7 +189,7 @@ async function main() {
       const f = packet.frame, nativeBytes = previousSurface ? replay.getUpdateState().meshBytes : 0
       let nativeProof = null
       if (previousSurface && f.coverageComplete && replacementChecks < 12) {
-        const beforeIds = require('../../sdk/js/terrain/surface_replacement').surfaceIds(previousSurface.draws)
+        const beforeIds = require('../reference/sdk/js/terrain/surface_replacement').surfaceIds(previousSurface.draws)
         const bytes = replay.replacementWorkBytes(packet.nativePlan, beforeIds)
         const denied = replay.createReplacementTask(packet.nativePlan, beforeIds, bytes - 1)
         assert.throws(() => denied.step(), error => error.status === 9)

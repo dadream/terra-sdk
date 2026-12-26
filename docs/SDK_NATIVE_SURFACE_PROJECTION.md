@@ -2,7 +2,7 @@
 
 2026-10-19：`Terra::frame`增加`surface_source`、`triangle_projection`和
 `surface_projection_work`。它们将已选精确面的真实CBDAM读取、计数、逐行生成
-和区域压缩放在同一侧完成，是[同侧测量方案](SDK_FUSED_MEASUREMENT_PLAN.md)
+和区域压缩放在同一侧完成，是[同侧测量方案](archive/SDK_FUSED_MEASUREMENT_PLAN.md)
 的生产核心。当前尚未替换Web测量路径，不能将专项正确性解释为交互提速。
 CBDAM、八根纹理树、外部TMS/WMTS适配和像素误差目标不变。
 

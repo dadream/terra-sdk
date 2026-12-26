@@ -128,7 +128,7 @@ assert.throws(() => compareReference(reference, wrongSource), /Different imagery
 for (const key of ['2/2/0/0','2/3/4/0','2/3/0/8','2/3/0/-1','2/3/0/00'])
   assert.throws(() => physicalKey(key, source), /identity/)
 
-const {visibilityMembers} = require('../../sdk/js/terrain/visibility_evidence')
+const {visibilityMembers} = require('../reference/sdk/js/terrain/visibility_evidence')
 const {read:readVisibility, viewerOptions} = require('./joint_capacity/visibility')
 assert.strictEqual(readVisibility({renderer:{current:null}}), null, 'Keep initial-frame timeout evidence')
 const frame = {projectionView:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1], cameraPosition:[0,0,10]}

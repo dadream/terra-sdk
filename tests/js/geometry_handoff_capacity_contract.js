@@ -1,7 +1,7 @@
 const assert = require('assert')
 const installGeometry = require('./reference/geometry_payload')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {textureResourceKey} = require('../../sdk/js/resources/mesh_coordinates')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {textureResourceKey} = require('../reference/sdk/js/resources/mesh_coordinates')
 
 // The old complete display and a smaller successor each fit the steady cache,
 // but their overlap does not. Only the shared ledger can fund that overlap.

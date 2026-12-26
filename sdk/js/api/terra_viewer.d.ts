@@ -79,7 +79,7 @@ export interface RouteValue {
 
 export interface TerrainSample {
   status: 'available' | 'unavailable'
-  source: 'cbdam-cache'
+  source: 'cbdam-cache' | 'reference-sphere'
   heightMeters: number | null
   /** Conservative horizontal spacing of real data, not vertical accuracy. */
   sampleSpacingMeters: number | null
@@ -105,7 +105,7 @@ export interface TerrainQueryOptions {
 }
 export interface TerrainQueryResult {
   status: 'ready' | 'limited' | 'unavailable'
-  source: 'cbdam-query'
+  source: 'cbdam-query' | 'reference-sphere'
   available: boolean
   heightMeters: number | null
   sampleSpacingMeters: number | null
@@ -136,6 +136,18 @@ export interface ScreenPoint {
   y: number
 }
 
+/** Surface of the last submitted frame. Heights describe rendered geometry,
+ * not a high-resolution elevation query. The reference sphere is at zero. */
+export type GroundHit = {
+  coordinate: [number, number, number]
+  heightMeters: number
+  revision: number
+} & (
+  | {mode: 'globe'; longitudeDegrees: number; latitudeDegrees: number; source: 'reference-sphere'; status: 'reference'}
+  | (({mode: 'globe'; longitudeDegrees: number; latitudeDegrees: number} | {mode: 'planar'; x: number; y: number}) &
+    {source: 'rendered-surface'; status: 'ready' | 'approximate'})
+)
+
 export interface Projection extends ScreenPoint {
   depth: number
   visible: boolean
@@ -162,7 +174,7 @@ export interface ImagerySource {
   matrixLevelOffset?: number
   texture?: {
     id: string
-    kind: 'global-geodetic' | 'planar-tms' | 'planar-single'
+    kind: 'global-geodetic' | 'global-mercator' | 'planar-tms' | 'planar-single'
     url_template: string
     minimum_level?: 0
     maximum_level: number
@@ -171,11 +183,13 @@ export interface ImagerySource {
     level_zero_columns?: number
     level_zero_rows?: number
     origin?: 'top-left' | 'bottom-left'
-    crs?: 'EPSG:4326' | 'EPSG:4490' | 'CRS:84'
+    crs?: 'EPSG:4326' | 'EPSG:4490' | 'CRS:84' | 'EPSG:3857'
     matrix_ids?: Array<string | number>
     bounds?: [[number, number], [number, number]]
   }
   attribution?: string
+  /** Attribution for visible tiles, expressed in SDK levels and north-first rows. */
+  getAttributions?(tiles: ReadonlyArray<{level: number; row: number; column: number}>): readonly string[]
   resolveTile(tile: {
     level: number
     matrix: string | number
@@ -273,11 +287,19 @@ export interface ViewerCreateOptions {
   verticalFovRadians?: number
   terrainPixelError?: number
   imageryPixelError?: number
+  /** Opt in to measured Web Mercator parent selection above four rows.
+   * Desktop WebGL2 only. Preserves imageryPixelError. Off by default. */
+  mercatorParentOptimization?: boolean
   planarLevel?: number
   mode: ViewerMode
+  /** Globe only. Requires an explicit imagery source and no terrain manifest. */
+  terrain?: false
   dataset?: object
   manifest?: object
   imagery?: ImagerySource
+  /** Browser only. A dedicated text node for visible imagery credits.
+   * Defaults to a bottom-right overlay in the canvas's positioned parent. */
+  attributionContainer?: {textContent: string | null}
   viewport: {
     width: number
     height: number
@@ -464,6 +486,9 @@ export class TerraViewer {
   /** Exact rendered-triangle intersection; terrain precision remains approximate. */
   sampleRenderedSurface(coordinate: [number, number] |
     [number, number, number]): SurfaceSample
+  /** Canvas-local CSS pixels, origin at top left. Synchronous, no network.
+   * Returns null for sky, out of bounds or an unavailable frame. */
+  pickGround(point: ScreenPoint): GroundHit | null
   pickPoi(point: ScreenPoint): PickedPoi | null
   project(coordinate: [number, number] |
     [number, number, number]): Projection
@@ -492,6 +517,58 @@ export interface ImagerySourceOptions {
 }
 
 export function createTmsImagerySource(options: ImagerySourceOptions): ImagerySource
+export interface XyzImagerySourceOptions {
+  id: string
+  /** HTTPS, loopback HTTP or root-relative. Use {z}, {x}, {y} in any order, or {quadkey}. */
+  url: string
+  projection?: 'EPSG:3857'
+  /** Absolute service zoom. Defaults to 1 for QuadKey, 0 for XYZ. */
+  minimumLevel?: 0 | 1
+  /** Absolute service zoom, up to 28. Defaults to 19. */
+  maximumLevel?: number
+  tileSize?: 256 | 512
+  /** Host labels for {s} or {subdomain}. */
+  subdomains?: readonly string[]
+  attribution?: string
+}
+export function createXyzImagerySource(options: XyzImagerySourceOptions): ImagerySource
+export interface BingMapsImageryMetadata {
+  statusCode?: number
+  authenticationResultCode?: string
+  copyright?: string
+  resourceSets: ReadonlyArray<{
+    resources: ReadonlyArray<{
+      imageUrl: string
+      imageUrlSubdomains?: readonly string[]
+      imageWidth: number
+      imageHeight: number
+      zoomMin: number
+      zoomMax: number
+      imageryProviders?: ReadonlyArray<{
+        attribution: string
+        coverageAreas: ReadonlyArray<{
+          /** South, west, north, east in degrees. */
+          bbox: readonly number[]
+          zoomMin: number
+          zoomMax: number
+        }>
+      }>
+      [field: string]: unknown
+    }>
+    [field: string]: unknown
+  }>
+  [field: string]: unknown
+}
+export interface BingMapsImagerySourceOptions<Signal extends TerrainQueryOptions['signal'] = TerrainQueryOptions['signal']> {
+  id: string
+  /** Host-authorized Imagery Metadata JSON or a loader that observes the supplied signal. */
+  metadata: BingMapsImageryMetadata | ((options: {signal: Signal}) =>
+    Promise<BingMapsImageryMetadata>)
+  signal?: Signal
+  culture?: string
+}
+export function createBingMapsImagerySource<Signal extends TerrainQueryOptions['signal'] = undefined>(
+  options: BingMapsImagerySourceOptions<Signal>): Promise<ImagerySource>
 export function createWmtsImagerySource(options: ImagerySourceOptions & {
   layer: string
   matrixSet: string
@@ -549,6 +626,8 @@ export interface ViewerState {
   scene: SceneState
   cameraMotion: CameraMotionState | null
   cameraGround?: CameraTerrainState | null
+  imageryAttribution: string
+  imageryAttributions: readonly string[]
   terrainSelection: {desiredViewRevision: number; preparedViewRevision?: number | null; presentedViewRevision: number | null; presentedModelRevision: number}
   paused: boolean
   [key: string]: unknown
@@ -564,6 +643,9 @@ export interface ViewerStatus {
   /** The displayed imagery can lag behind a requested source switch. */
   imageryId: string
   requestedImageryId?: string
+  /** Plain text for the imagery on screen, including visible provider credits. */
+  imageryAttribution: string
+  imageryAttributions: readonly string[]
   paused: boolean
   radiusMeters: number
   viewport: {width: number; height: number; devicePixelRatio: number}
@@ -578,6 +660,8 @@ declare global {
       TerraViewer: typeof TerraViewer
       createTmsImagerySource: typeof createTmsImagerySource
       createWmtsImagerySource: typeof createWmtsImagerySource
+      createXyzImagerySource: typeof createXyzImagerySource
+      createBingMapsImagerySource: typeof createBingMapsImagerySource
       bindInteraction(viewer: TerraViewer, canvas: ViewerCreateOptions['canvas'], options?: {
         /** Allow native scroll and modified-wheel browser zoom on a host-owned viewport. Default prevent. */
         wheelDefault?: 'prevent' | 'allow'
@@ -590,6 +674,8 @@ declare global {
       }): { destroy(): void }
     }
     imagery: {
+      createXyzImagerySource: typeof createXyzImagerySource
+      createBingMapsImagerySource: typeof createBingMapsImagerySource
       resolveImageryProfile(name: 'blue-marble' | 'tianditu-img-c', credential: string,
         textureId: string, proxyOrigin: string): ImagerySource
       resolvePlanarImageryProfile(imageryOrigin: string): ImagerySource

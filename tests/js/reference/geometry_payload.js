@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {geometryRequests} = require('../../../adapters/webgl/geometry_cache')
-const {textureResourceKey} = require('../../../sdk/js/resources/mesh_coordinates')
+const {geometryRequests} = require('../../reference/adapters/webgl/geometry_cache')
+const {textureResourceKey} = require('../../reference/sdk/js/resources/mesh_coordinates')
 
 // Install an independently admitted position/UV pair without issuing GL calls.
 // Rendering tests use real uploads; admission tests only need their lifetimes.

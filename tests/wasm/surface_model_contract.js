@@ -1,11 +1,11 @@
 const assert=require('assert'),fs=require('fs'),path=require('path'),vm=require('vm'),crypto=require('crypto')
 const {createRequire}=require('module')
-const loader=require('../../adapters/wasm/terra_wasm'),{TerraAbi}=require('../../adapters/wasm/terra_abi')
-const {preparedSurfaceBytes}=require('../../adapters/wasm/prepared_surface')
-const {prepareSurface}=require('../../sdk/js/terrain/surface_preparation')
-const {splitSurfaceBlock}=require('../../sdk/js/terrain/surface_blocks')
-const {invertMatrix4:inverse}=require('../../sdk/js/math/matrix')
-const {compactRegions}=require('../js/reference/compact_regions_reference')
+const loader=require('../reference/adapters/wasm/terra_wasm'),{TerraAbi}=require('../reference/adapters/wasm/terra_abi')
+const {preparedSurfaceBytes}=require('../reference/adapters/wasm/prepared_surface')
+const {prepareSurface}=require('../reference/sdk/js/terrain/surface_preparation')
+const {splitSurfaceBlock}=require('../reference/sdk/js/terrain/surface_blocks')
+const {invertMatrix4:inverse}=require('../reference/sdk/js/math/matrix')
+const {compactRegions}=require('../reference/tests/js/reference/compact_regions_reference')
 const limit=32*1024*1024
 const hash=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 function drain(work){let p;do{p=work.next()}while(!p.done);return p.value}
@@ -17,7 +17,7 @@ function code(root,path){return root*21+(path.length===0?0:path.length===1?1+pat
 // Execute the actual JS selection/math with private provenance instrumentation
 // and the frozen compactor. This shim changes no numeric or visibility rule.
 function referenceModule() {
-  const file=path.resolve(__dirname,'../../sdk/js/terrain/terra_surface_plan.js'),localRequire=createRequire(file)
+  const file=path.resolve(__dirname,'../reference/sdk/js/terrain/terra_surface_plan.js'),localRequire=createRequire(file)
   const provenance=new WeakMap(),roots=new WeakMap(),output={exports:{}};let rawCount=0
   function requireReference(name) {
     if(name==='./measurement_domains')return {
@@ -214,7 +214,7 @@ async function main() {
   const report={schema:'terra.native-surface-model-contract.v1',scope:'Native model and whole selection/compaction, actual nonflat CBDAM; no product Web/Worker integration, GPU or live services',
     comparisons:records.length,subdivisionCases,coarseCases,selectiveCases,backgroundHeightBuilds,
     inputHeightRanges:fixtures.map(f=>({resourceId:f.draw.resourceId,minimum:f.minimum,maximum:f.maximum})),records,
-    references:['../../sdk/js/terrain/terra_surface_plan.js','../../sdk/js/terrain/surface_preparation.js','../../sdk/js/terrain/surface_blocks.js','../js/reference/compact_regions_reference.js']
+    references:['../reference/sdk/js/terrain/terra_surface_plan.js','../reference/sdk/js/terrain/surface_preparation.js','../reference/sdk/js/terrain/surface_blocks.js','../reference/tests/js/reference/compact_regions_reference.js']
       .map(file=>({file,sha256:hash(path.resolve(__dirname,file))})),rawAbiAllocationsAfterDestroy:abi.nativeAllocations.size,workHandlesAfterDestroy:call('handles')}
   if(process.argv[3])fs.writeFileSync(process.argv[3],JSON.stringify(report,null,2)+'\n')
   console.log('Wasm native surface model:',records.length,'actual whole-model comparisons, lazy/shallow/selective, UV reuse, real loans, grants and cancellation passed')

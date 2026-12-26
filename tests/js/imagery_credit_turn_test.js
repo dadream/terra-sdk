@@ -1,7 +1,7 @@
 const assert = require('assert')
 const {TerrainWorkerHost} = require('./reference/measurement_host_fixture')
-const {CooperativeTask, TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {CooperativeTask, TASK_WAIT} = require('../reference/sdk/js/runtime/cooperative_task')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 // Exercise the real host's nested scheduling loops. A remote grant cannot
 // arrive until this RPC returns; repeating a blocked iterator is never work.

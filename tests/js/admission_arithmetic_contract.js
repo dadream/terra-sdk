@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
 
 module.exports = function () {
   // Admission must agree with exact integer arithmetic before evicting any

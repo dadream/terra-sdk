@@ -5,6 +5,18 @@ void (async () => {
   const owners=[], contexts=[], bindings=[]
   const assert=(condition,message)=>{if(!condition)throw Error(message)}
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+  function checkPick(viewer, point, mode, source) {
+    const requests=viewer.diagnostics.snapshot().navigation.requests
+    const hit=viewer.pickGround(point)
+    assert(hit && hit.mode===mode && hit.source===source && Number.isFinite(hit.heightMeters) &&
+      hit.revision===viewer.getStatus().terrainSelection.presentedModelRevision,
+      'Missing or stale ground hit '+mode+' '+JSON.stringify(hit))
+    const back=viewer.project(hit.coordinate)
+    assert(Math.hypot(back.x-point.x, back.y-point.y)<=1,'Ground hit reprojection error')
+    assert(viewer.pickGround({x:-1,y:point.y})===null,'Out of viewport')
+    assert(requests===viewer.diagnostics.snapshot().navigation.requests,'Ground pick caused a terrain request')
+    return hit
+  }
   async function until(test,label) {
     const end=performance.now()+30000
     for (;;) {
@@ -67,6 +79,7 @@ void (async () => {
           status:viewer.getStatus(),diagnostics:viewer.diagnostics.snapshot()})
       })
       await settle()
+      const ground=checkPick(viewer,{x:128,y:80},'globe','rendered-surface')
       const before=viewer.diagnostics.snapshot()
       const sample=await viewer.queryTerrain([-74,40],{maximumLevel:0,sampleSpacingMeters:1})
       assert(sample.available&&sample.status==='limited'&&sample.sampleSpacingMeters>1&&sample.verticalAccuracyMeters===null,'Independent public height contract')
@@ -86,7 +99,7 @@ void (async () => {
         }
         for(const name of ['wheel','pointerdown']) canvas.addEventListener(name,counted)
         window.terrainTrusted={ready:true,x:80,y:65,done:false}
-        try {await until(()=>window.terrainTrusted.done,'Trusted input driver did not finish')}
+        try {await until(()=>window.terrainTrusted.done,()=>'Trusted input driver did not finish '+JSON.stringify({execution,type,wheel,pointer,negative,positive}))}
         finally {for(const name of ['wheel','pointerdown'])canvas.removeEventListener(name,counted)}
         const delivery=window.terrainTrusted.delivery
         assert(delivery.sent===60 && wheel>0 && pointer>0 && negative===-4000 && positive===2800,
@@ -96,6 +109,7 @@ void (async () => {
       }
       const daylight=new Uint8Array(4)
       viewer.camera.setView({...viewer.camera.getView(),rangeMeters:25000000,tiltDegrees:0});await settle()
+      assert(viewer.pickGround({x:1,y:1})===null,'Sky pick fell back to camera target')
       gl.readPixels(5,5,1,1,gl.RGBA,gl.UNSIGNED_BYTE,daylight)
       viewer.environment.setAtmosphere({enabled:true,sunEnabled:true,sunZenithDegrees:115})
       viewer.setPois([{id:'origin',coordinate:[0,0,0]}])
@@ -104,17 +118,66 @@ void (async () => {
       await settle()
       const ext=gl.getExtension('WEBGL_lose_context');assert(ext,'Missing context loss extension')
       const lost=contextEvent(canvas,'webglcontextlost');ext.loseContext();await lost;await delay(40)
+      assert(viewer.pickGround({x:128,y:80})===null,'Stale context hit')
       const restored=contextEvent(canvas,'webglcontextrestored');ext.restoreContext();await restored;await settle()
+      checkPick(viewer,{x:128,y:80},'globe','rendered-surface')
       const bytes=new Uint8Array(256*160*4);gl.readPixels(0,0,256,160,gl.RGBA,gl.UNSIGNED_BYTE,bytes)
       assert(gl.getError()===gl.NO_ERROR && bytes.some((v,i)=>i%4===1 && v>40),'Missing restored terrain color')
       const stats=viewer.diagnostics.snapshot()
       assert(stats.resources.peakCpuBytes<=stats.resources.maximumCpuBytes && stats.tasks.pendingFrames<=2,'Managed quota or frame leak')
       if(profile==='mini')assert(stats.resources.peakCpuBytes+stats.resources.peakGpuBytes+viewer.getStatus().budget.framebufferReservedBytes<=96*1048576,'Mini managed ceiling')
       report.cases.push({type,execution,platform:execution==='wx-direct'?'simulated wx host with real Wasm/WebGL':'browser',profile,rootRequests:before.navigation.requests,query:sample,rendered:viewer.getSceneState(),
-        managedCpu:stats.resources.peakCpuBytes,managedGpu:stats.resources.peakGpuBytes,
+        ground,managedCpu:stats.resources.peakCpuBytes,managedGpu:stats.resources.peakGpuBytes,
         timing:stats.frameCoordinator,inputMetric:'inputToSubmit',atomicMaxMs:stats.tasks.maximumAtomicMs})
       attachment.destroy();await viewer.destroy();canvas.remove()
+      assert(viewer.pickGround({x:128,y:80})===null,'Destroyed ground hit')
       assert(viewer.diagnostics.snapshot().resources.cpuBytes===0&&viewer.diagnostics.snapshot().resources.gpuBytes===0,'Public destroy left managed resources')
+    }
+    report.spheres=[]
+    for(const execution of ['direct','worker']){
+      const canvas=document.createElement('canvas');document.body.appendChild(canvas)
+      const gl=canvas.getContext('webgl2',{antialias:false,depth:true,alpha:false,preserveDrawingBuffer:true})
+      contexts.push(gl)
+      let terrainRequests=0
+      const viewer=await api.TerraViewer.create({mode:'globe',terrain:false,canvas,gl,imagery:initial,
+        viewport:{width:256,height:160},profile:'desktop',wasmUrl:'terra_batch.wasm',
+        workerUrl:execution==='worker'?'public-worker.js':null,
+        request(){++terrainRequests;throw Error('Unexpected terrain request')}})
+      owners.push(viewer)
+      const ready=()=>until(()=>{
+        const state=viewer.getStatus()
+        if(state.error)throw Error(state.error)
+        return state.renderer.quality.quiescent&&state.scene.coverage.current
+      },()=>JSON.stringify(viewer.getStatus()))
+      await ready()
+      const center=checkPick(viewer,{x:128,y:80},'globe','reference-sphere')
+      assert(center.heightMeters===0&&center.status==='reference','Nonzero reference height')
+      viewer.resize({width:280,height:170,devicePixelRatio:2})
+      assert(viewer.pickGround({x:140,y:85})===null,'Stale resize hit')
+      viewer.camera.setView({...viewer.camera.getView(),rangeMeters:30000,tiltDegrees:65,
+        target:{longitudeDegrees:179.999,latitudeDegrees:45,heightMeters:0}})
+      await ready()
+      const tilted=checkPick(viewer,{x:143.25,y:90.75},'globe','reference-sphere')
+      const state=viewer.camera.getTerrainState()
+      assert(state.eyeHeightMeters<20000&&state.constraintSource==='reference-sphere'&&
+        state.requestedConstraintSource==='reference-sphere'&&state.terrainHeightMeters===null&&
+        state.requestedTerrainHeightMeters===null&&!state.sampling&&!viewer.runtime.scene.groundGrid.pending,
+        'Reference camera sampled synthetic terrain')
+      const sample=await viewer.sampleTerrain(tilted.coordinate),query=await viewer.queryTerrain(tilted.coordinate)
+      assert(sample.status==='unavailable'&&!query.available&&query.heightMeters===null&&
+        query.source==='reference-sphere'&&query.peakBytes===0&&!terrainRequests,'Reference returned terrain data')
+      const ext=gl.getExtension('WEBGL_lose_context'), lost=contextEvent(canvas,'webglcontextlost')
+      assert(ext,'Reference context loss unsupported')
+      ext.loseContext()
+      assert(viewer.pickGround({x:140,y:85})===null,'Reference pick between loss and event')
+      await lost;await delay(40)
+      assert(viewer.pickGround({x:140,y:85})===null,'Lost reference context returned a hit')
+      const restored=contextEvent(canvas,'webglcontextrestored')
+      ext.restoreContext();await restored;await ready()
+      checkPick(viewer,{x:140,y:85},'globe','reference-sphere')
+      assert(!terrainRequests&&gl.getError()===gl.NO_ERROR,'Reference recovery requested terrain or invalid GL state')
+      report.spheres.push({execution,center,tilted,terrainRequests,constraintSource:state.constraintSource,restored:true})
+      await viewer.destroy();canvas.remove()
     }
     const canvas=document.createElement('canvas');document.body.appendChild(canvas)
     const gl=canvas.getContext('webgl2',{antialias:false,depth:true,alpha:false,preserveDrawingBuffer:true})
@@ -133,10 +196,16 @@ void (async () => {
       return status.renderer.quality.quiescent&&status.scene.coverage.current&&status
     },()=> 'Planar scene failed to settle: '+JSON.stringify(planar.getStatus()))
     assert(plane.renderer.draws.submitted>=2,'Planar cut omitted a fragment')
-    report.planar={draws:plane.renderer.draws.submitted,coverage:plane.scene.coverage}
+    report.planar={draws:plane.renderer.draws.submitted,coverage:plane.scene.coverage,
+      ground:checkPick(planar,{x:128,y:80},'planar','rendered-surface')}
     await planar.destroy();canvas.remove()
     report.status='passed'
-  } catch(error){report.status='failed';report.error=error.stack||String(error)}
+  } catch(error){
+    report.status='failed'
+    // Firefox's Error.stack contains frame locations without the message.
+    const reason=String(error), stack=error.stack||''
+    report.error=stack.includes(reason)?stack:reason+(stack?'\n'+stack:'')
+  }
   finally {
     try {
       for(const binding of bindings) binding.destroy()

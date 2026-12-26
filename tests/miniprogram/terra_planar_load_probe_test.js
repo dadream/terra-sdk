@@ -1,5 +1,5 @@
 const assert = require('assert')
-const common = require('../../sdk/js/core/terra_globe_common')
+const common = require('../reference/sdk/js/core/terra_globe_common')
 const probe = require('../../apps/miniprogram/utils/terra_planar_load_probe')
 
 function record(payload) {

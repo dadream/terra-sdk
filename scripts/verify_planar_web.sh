@@ -6,7 +6,7 @@ OUTPUT_DIR=$(realpath -m "${PLANAR_WEB_OUTPUT_DIR:-\
 ${ROOT_DIR}/viewer_verify_output/planar_web}")
 SITE_DIR="${OUTPUT_DIR}/site"
 WASM_IMAGE=${TERRA_SDK_WASM_IMAGE:-terra-sdk-wasm:emscripten-3.1.5}
-PORT=${PLANAR_WEB_PORT:-18766}
+PORT=${PLANAR_WEB_PORT:-18778}
 BROWSER_TIMEOUT_SECONDS=${PLANAR_WEB_BROWSER_TIMEOUT_SECONDS:-45}
 BROWSER_BIN=${WEB_SDK_BROWSER_BIN:-}
 SERVER_PID=
@@ -45,7 +45,7 @@ mkdir -p "${OUTPUT_DIR}"
 if [ "${PLANAR_WEB_SKIP_WASM_GATE:-0}" != "1" ]; then
   bash "${ROOT_DIR}/scripts/verify_miniprogram_wasm.sh"
 fi
-WASM_FILE="${ROOT_DIR}/workspace_old/package/miniprogram/wasm/terra_sdk.wasm"
+WASM_FILE="${ROOT_DIR}/workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm"
 if [ ! -f "${WASM_FILE}" ]; then
   echo "Verified Mini Program Wasm package is missing" >&2
   exit 2
@@ -99,10 +99,6 @@ if [[ "${BROWSER_BIN}" == *.exe ]]; then
   BROWSER_PROFILE="/mnt/c/tmp/terra-planar-web-$PPID-$$"
   mkdir -p "${BROWSER_PROFILE}"
   PROFILE_ARGUMENT=$(wslpath -w "${BROWSER_PROFILE}")
-else
-  BROWSER_PROFILE="${OUTPUT_DIR}/browser-profile"
-  mkdir -p "${BROWSER_PROFILE}"
-  PROFILE_ARGUMENT=${BROWSER_PROFILE}
 fi
 
 set +e
@@ -126,10 +122,7 @@ else
     echo "Node.js is required for Chromium evidence; set WEB_SDK_NODE_BIN" >&2
     exit 2
   fi
-  "${NODE_BIN}" \
-    "${ROOT_DIR}/scripts/run_chromium_evidence.js" \
-    --browser "${BROWSER_BIN}" \
-    --profile "${PROFILE_ARGUMENT}" \
+  python3 -B "${ROOT_DIR}/scripts/run_fixture_chromium.py" "${OUTPUT_DIR}" "${BROWSER_BIN}" \
     --url "http://127.0.0.1:${PORT}/" \
     --dom-output "${OUTPUT_DIR}/browser_dom.html" \
     --log-output "${OUTPUT_DIR}/browser.log" \

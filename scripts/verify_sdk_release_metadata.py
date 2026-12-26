@@ -7,6 +7,7 @@ import json
 import pathlib
 import re
 import tarfile
+from sdk_release_assets import LIGHTWEIGHT, filename as archive_name, lightweight_checksums, release_targets
 
 
 TAG_PATTERN = re.compile(
@@ -55,6 +56,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag", required=True)
     parser.add_argument("--release-dir", required=True, type=pathlib.Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--lightweight", action="store_true", default=True)
+    mode.add_argument("--reference", dest="lightweight", action="store_false")
     parser.add_argument(
         "--root",
         default=pathlib.Path(__file__).resolve().parents[1],
@@ -81,25 +85,40 @@ def main():
     ):
         raise SystemExit("Release manifest schema or version does not match the tag")
 
-    archives = (
-        ("web", manifest["web_archive"], manifest["web_sha256"]),
-        ("native", manifest["native_archive"], manifest["native_sha256"]),
-        (
-            "miniprogram",
-            manifest["miniprogram_archive"],
-            manifest["miniprogram_sha256"],
-        ),
-    )
+    targets = release_targets(manifest, args.lightweight)
+    archives = [(kind, manifest[kind + "_archive"], manifest[kind + "_sha256"]) for kind in targets]
+    found = {item.name for suffix in ("*.tar.gz", "*.tgz") for item in release_dir.glob(suffix)}
+    if found != {name for _, name, _ in archives}:
+        raise SystemExit("Directory contains missing or undeclared release archives")
+    if not re.fullmatch("[a-f0-9]{64}", manifest.get("web_release_id", "")):
+        raise SystemExit("Expected the SDK release identity")
+    contents = {}
     for kind, filename, expected in archives:
-        expected_name = f"terra-sdk-{version}-{kind}.tar.gz"
+        expected_name = archive_name(kind, version)
         if filename != expected_name:
             raise SystemExit(f"Unexpected {kind} archive name: {filename}")
         archive = release_dir / filename
         if checksum(archive) != expected:
             raise SystemExit(f"SHA256 mismatch for {filename}")
+        if kind in LIGHTWEIGHT:
+            contents[kind] = lightweight_checksums(archive, kind, root)
+        if kind == "source":
+            with tarfile.open(archive) as package:
+                sources = json.load(package.extractfile("sources.json"))
+                files = {key: value for key, value in contents[kind].items() if key != "sources.json"}
+                if sources.get("version") != version or sources.get("files") != files:
+                    raise SystemExit("Source archive differs from its input file list")
+                inputs = {name for group in sources["groups"].values() for name in group}
+                if inputs | {"CMakeLists.txt", "README.md", "LICENSE"} != set(files):
+                    raise SystemExit("Unexpected source archive inputs")
+                if any(checksum(root / name) != files[name] for name in inputs):
+                    raise SystemExit("Source archive inputs differ from this checkout")
         if kind == "web":
             with tarfile.open(archive) as package:
                 web = json.load(package.extractfile("manifest.json"))
+                npm = json.load(package.extractfile("package.json"))
+                if (npm["name"], npm["license"], npm["version"]) != ("@terra/sdk", "MIT", version):
+                    raise SystemExit("Unexpected npm package identity")
                 if (web["version"],web["abi"],web["protocol"]) != (version,manifest["web_abi"],manifest["web_worker_protocol"]):
                     raise SystemExit("Standalone Web manifest differs from release")
                 if sorted(package.getnames()) != sorted(["manifest.json", *web["files"]]):
@@ -107,16 +126,17 @@ def main():
                 for member, expected in web["files"].items():
                     if hashlib.sha256(package.extractfile(member).read()).hexdigest() != expected:
                         raise SystemExit(f"Standalone Web file checksum mismatch: {member}")
-        else:
+        elif kind not in LIGHTWEIGHT:
             validate_archive(archive, filename.removesuffix(".tar.gz"))
 
+    if contents["npm"] != contents["web"]:
+        raise SystemExit("Installed npm payload differs from standalone Web package")
+    if "mini" in targets and contents["mini"]["wasm/terra_sdk.wasm"] != contents["web"]["terra_sdk.wasm"]:
+        raise SystemExit("Lightweight Mini Program and Web Wasm hashes differ")
+
     sums_path = release_dir / "SHA256SUMS"
-    sums = {
-        parts[1]: parts[0]
-        for line in sums_path.read_text(encoding="utf-8").splitlines()
-        if len(parts := line.split()) == 2
-    }
-    if sums != {filename: expected for _, filename, expected in archives}:
+    sums = sums_path.read_text(encoding="utf-8").splitlines()
+    if sorted(sums) != sorted(f"{expected}  {filename}" for _, filename, expected in archives):
         raise SystemExit("SHA256SUMS does not match the release manifest")
 
     sbom_path = release_dir / f"terra-sdk-{version}.spdx.json"
@@ -124,9 +144,13 @@ def main():
     if sbom.get("spdxVersion") != "SPDX-2.3":
         raise SystemExit("Release inventory is not SPDX 2.3 JSON")
     spdx_checksums = {}
+    licenses = {name: "MIT" if kind in LIGHTWEIGHT else "NOASSERTION" for kind, name, _ in archives}
     for package in sbom.get("packages", []):
         location = package.get("downloadLocation", "")
         filename = location.rsplit("/", 1)[-1]
+        if filename not in licenses or any(package.get(field) != licenses[filename]
+                                            for field in ("licenseDeclared", "licenseConcluded")):
+            raise SystemExit(f"Unexpected SPDX license for {filename}")
         for item in package.get("checksums", []):
             if item.get("algorithm") == "SHA256":
                 spdx_checksums[filename] = item.get("checksumValue")

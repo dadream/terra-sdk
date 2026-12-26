@@ -3,7 +3,7 @@
 `Terra::frame`在既有[精确面生产](SDK_NATIVE_SURFACE_PROJECTION.md)上补齐完整
 UV布局、几何块摘要和视点选择。整段测量复用同一个计数、生成及压缩任务，
 不是分块压缩后再拼接。CBDAM、八根纹理模型、外部TMS/WMTS适配和像素误差不变。
-这是[同侧生产方案](SDK_FUSED_MEASUREMENT_PLAN.md)的核心实现；现已接通
+这是[同侧生产方案](archive/SDK_FUSED_MEASUREMENT_PLAN.md)的核心实现；现已接通
 [规范影像输入](SDK_CANONICAL_IMAGERY_INPUT.md)的直接生产接口。Web、Worker和
 Direct现已默认接入[原生生产器及紧凑宿主镜像](SDK_NATIVE_MEASUREMENT_API.md)。
 完整场景时延、受限容量和平台验收仍按P0–P4推进。

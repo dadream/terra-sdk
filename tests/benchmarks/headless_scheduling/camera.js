@@ -1,6 +1,6 @@
 'use strict'
 const assert=require('assert')
-const {TerraGlobeRuntime}=require('../../../adapters/wasm/terra_globe_runtime')
+const {TerraGlobeRuntime}=require('../../reference/adapters/wasm/terra_globe_runtime')
 const {cameraSnapshot}=require('../../../sdk/js/camera/terra_camera_snapshot')
 
 // Reuse the public runtime's pure assignment operation. Constructing a

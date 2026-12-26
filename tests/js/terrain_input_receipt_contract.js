@@ -1,11 +1,11 @@
 const assert=require('assert')
-const {TerraAbi}=require('../../adapters/wasm/terra_abi')
-const {TERRA_ABI_VERSION}=require('../../adapters/wasm/terra_wasm')
-const {drawMembership,copyReceipt}=require('../../sdk/js/terrain/terrain_input_diagnostics')
+const {TerraAbi}=require('../reference/adapters/wasm/terra_abi')
+const {TERRA_ABI_VERSION}=require('../reference/adapters/wasm/terra_wasm')
+const {drawMembership,copyReceipt}=require('../reference/sdk/js/terrain/terrain_input_diagnostics')
 const {attachPacketReceipt}=require('./reference/terrain_receipt_fixture')
 const {bindPacketReceipt,copyPacketReceipt,validatePacketReceipt,validateReselection,
-  validateTransfer,samePacketReceipt}=require('../../adapters/wasm/terrain_receipts')
-const {TerrainWorkerClient}=require('../../adapters/wasm/terra_worker_client')
+  validateTransfer,samePacketReceipt}=require('../reference/adapters/wasm/terrain_receipts')
+const {TerrainWorkerClient}=require('../reference/adapters/wasm/terra_worker_client')
 const {selectionReceipt}=require('./reference/terrain_receipt_fixture')
 
 // Exercise the actual reader with explicit Wasm32 offsets, independently of

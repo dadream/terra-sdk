@@ -1,5 +1,5 @@
 // Legacy concatenated-UV input used only by the frozen imagery oracles.
-const common = require('../../../sdk/js/core/terra_globe_common')
+const common = require('../../reference/sdk/js/core/terra_globe_common')
 
 function drawUvBounds(draw, textureUv) {
   let minimumU = Number.POSITIVE_INFINITY

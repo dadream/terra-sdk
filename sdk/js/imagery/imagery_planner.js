@@ -78,7 +78,7 @@ function _uc(gs, z, cc, u, pr) {
   return {assignments: as, tiles: ts, estimatedBytes: b}
 }
 
-function _ac(gs, mz, tg, cc, u, pr, retain) {
+function _ac(gs, mz, tg, cc, u, pr, retain, rowExperiment) {
   const rt = new Map(), q = new FQ(), as = new Map(), ts = new Map()
   const add = (m, c, g) => {
     const k = tileKey(c); let n = m.get(k)
@@ -96,7 +96,8 @@ function _ac(gs, mz, tg, cc, u, pr, retain) {
   for (const n of rt.values()) { b += pr.cost(n); q.add(n) }
   while (q.length) {
     const n = q.peek(); q.remove(n)
-    if (n.level === mz || n.error <= tg && !retain.has(n.key)) { fin(n); continue }
+    if (n.level === mz || n.error <= tg && !retain.has(n.key) &&
+        (!rowExperiment || n.members.every(g => n.level >= g.minimumLevel))) { fin(n); continue }
     if (n.whole) {
       const a = {level: n.level, row: n.row, column: n.column, atlas: true, limit: 'anchor'}
       if (!cc) n.limit = 'anchor'
@@ -131,6 +132,7 @@ function computeSettledTarget(demands, o = {}) {
     const k = tileKey(c); let g = gs.get(k)
     if (!g) gs.set(k, g = {key: k, level: c.level, maxLevel: ml, row: c.row, column: c.column, rootError: 0, centerWeight: 0, pixels: 0})
     else if (ml < g.maxLevel) g.maxLevel = ml
+    if (o.rowExperiment) g.minimumLevel = _mx(g.minimumLevel || 0, it.minimumLevel ?? c.level)
     if (it.rootError > g.rootError) g.rootError = it.rootError
     g.centerWeight = _mx(g.centerWeight, _if(it.centerWeight) && it.centerWeight > 0 ? it.centerWeight : 1)
     if (_if(it.pixels) && it.pixels > 0) g.pixels += it.pixels
@@ -143,7 +145,7 @@ function computeSettledTarget(demands, o = {}) {
   const pr = {base: rc * tb, max: _mn(mb, mt * tb), cost: t => !t.level && !t.atlas && (rs ? rs.has(tileKey(t)) : rc > 0) ? 0 : (t.atlas ? cb : tb)}
   const hi = _dl(worst,tp,mz), list = [...gs.values()], uniform = _uc(list, hi, cc, u, pr)
   let plan = uniform
-  if (!uniform || (m && o.residency)) {
+  if (!uniform || ((m || o.rowExperiment) && o.residency)) {
     // A later terrain cut can demote a band already visible at the
     // measured foreground level. A cold parent would take it down two
     // levels and then back up one. Preserve visible children at the
@@ -158,7 +160,7 @@ function computeSettledTarget(demands, o = {}) {
           retain.add(tileKey(p))
       }
     }
-    const regional = _ac(list, mz, tp, cc, u, pr, retain)
+    const regional = _ac(list, mz, tp, cc, u, pr, retain, uniform && o.rowExperiment)
     // Avoid changing a warm uniform view for marginal savings. A mixed
     // cut must save more than a quarter of the outstanding transfers
     // and satisfy the original error bound in every visible domain.
@@ -170,7 +172,7 @@ function computeSettledTarget(demands, o = {}) {
     }
     if (!uniform || (regional.tiles.size < uniform.tiles.size &&
         [...regional.tiles.values()].every(t => t.error <= tp && (!o.adjacentOnly || t.effectiveLevel >= hi - 1)) &&
-        missing(regional) < .75 * missing(uniform))) plan = regional
+        (o.rowExperiment ? missing(regional) <= missing(uniform) : missing(regional) < .75 * missing(uniform)))) plan = regional
   }
   let ie = 0, tl = false, al = false, sl = false, im = false
   for (const g of list) {
@@ -230,7 +232,7 @@ function warmRequests(tiles, pool, unavailable, seen, limit = Infinity) {
 // of old leaves sharing an ancestor in the new source's grid. Never carry
 // over the old source's handles, URLs, missing flags, or readiness.
 function planSourceCoverage(tiles, before, next) {
-  if (!before.global || !next.global || before.levelOffset !== next.levelOffset ||
+  if (!before.global || !next.global || !!before.mercator !== !!next.mercator || before.levelOffset !== next.levelOffset ||
       before.source.tile_size !== next.source.tile_size) return []
   return parentRequests(tiles,next.source.maximum_level).slice(0,4)
 }

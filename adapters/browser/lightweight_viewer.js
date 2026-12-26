@@ -13,6 +13,7 @@ const {createBrowserTransport, loadTerrainWasm} = require('./transport')
 const {createBrowserImageDecoder, browserDecodeConcurrency} = require('./image_decode')
 const {browserRequest} = require('./browser_request')
 const {bindInteraction} = require('./interaction')
+const {bindAttribution} = require('./attribution')
 const {measureImagery} = require('../webgl/visible_imagery_demand')
 
 const idleUploadGroup = Object.freeze({maximumEntries:2048, delayMs:250, textureDelayMs:48, interactive:false})
@@ -97,5 +98,13 @@ async function createRuntime(options) {
 }
 class TerraViewer extends api.TerraViewer {
   static create(options) { return super.create({...options, createRuntime}) }
+  constructor(runtime, options) {
+    super(runtime, options)
+    this.removeAttribution = bindAttribution(this, options)
+  }
+  destroy() {
+    if (!this.destroyed) this.removeAttribution?.()
+    return super.destroy()
+  }
 }
 module.exports = {...api, TerraViewer, bindInteraction}

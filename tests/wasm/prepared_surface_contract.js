@@ -1,7 +1,7 @@
 const assert = require('assert')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
-const {preparedSurfaceBytes} = require('../../adapters/wasm/prepared_surface')
-const {invertMatrix4} = require('../../sdk/js/math/matrix')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
+const {preparedSurfaceBytes} = require('../reference/adapters/wasm/prepared_surface')
+const {invertMatrix4} = require('../reference/sdk/js/math/matrix')
 
 function same(a, b, message) {
   assert(a.byteLength === b.byteLength && Buffer.from(a.buffer, a.byteOffset, a.byteLength)

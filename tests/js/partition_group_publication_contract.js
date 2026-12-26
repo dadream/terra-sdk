@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile, textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile, textureCellTransform} = require('../reference/sdk/js/imagery/terra_texture_tiles')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports = async function verifyGroups({Renderer, AsyncGl, FakeCanvas, frame, draw, sourceUv = false}) {
   const originalPerformance = global.performance

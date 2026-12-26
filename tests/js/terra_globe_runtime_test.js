@@ -2,8 +2,8 @@ const nativeFixture = require('./reference/native_mesh_fixture')
 const assert = require('assert')
 const verifyLocalImageryGrants=require('./local_imagery_grants_test')
 
-const common = require('../../sdk/js/core/terra_globe_common')
-const runtimeModule = require('../../adapters/wasm/terra_globe_runtime')
+const common = require('../reference/sdk/js/core/terra_globe_common')
+const runtimeModule = require('../reference/adapters/wasm/terra_globe_runtime')
 const imageryProfiles = require('../../sdk/js/imagery/terra_imagery_profiles')
 
 const recordRequest = {
@@ -1091,9 +1091,9 @@ async function testPartialTargetTopology() {
 }
 
 async function testHandoffPlanLifetime() {
-  const {MeshOutputPlan} = require('../../adapters/webgl/mesh_output_plan')
-  const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
-  const {GeometryCache} = require('../../adapters/webgl/geometry_cache')
+  const {MeshOutputPlan} = require('../reference/adapters/webgl/mesh_output_plan')
+  const {ResourceCache} = require('../reference/sdk/js/resources/resource_cache')
+  const {GeometryCache} = require('../reference/adapters/webgl/geometry_cache')
   const abi = new FakeAbi(), plans = []
   const tile = {level: 0, matrix: 0, row: 0, column: 0}
   const leaf = {level: 1, matrix: 1, row: 0, column: 0}
@@ -1331,7 +1331,7 @@ async function testMeshCapacityCoarsening() {
 }
 
 async function testTerrainCapacityFeedback() {
-  const {TerrainCapacity} = require('../../sdk/js/terrain/terrain_capacity')
+  const {TerrainCapacity} = require('../reference/sdk/js/terrain/terrain_capacity')
   const capacity = new TerrainCapacity(200, 40)
   assert(!capacity.refuse(undefined, 1))
   assert(capacity.refuse(90, 1, 190))
@@ -2193,7 +2193,7 @@ async function testSubmittedClearanceScheduling() {
 
 function testPanProjectionAndClearance() {
   const { cameraSnapshot } = require('../../sdk/js/camera/terra_camera_snapshot')
-  const ground = require('../../sdk/js/terrain/terra_ground')
+  const ground = require('../reference/sdk/js/terrain/terra_ground')
   for (const mode of ['cylindrical', 'planar']) {
     for (const heading of [0, 45, 90, 135, 180, 270]) {
       for (const tilt of [0, 45, 76.3]) {

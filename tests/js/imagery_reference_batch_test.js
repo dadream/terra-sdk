@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {ImageryPlanner} = require('../../adapters/wasm/imagery_planner')
+const {ImageryPlanner} = require('../reference/adapters/wasm/imagery_planner')
 
 // Native steps deliberately stop before using their full grant. Observe the
 // planner boundary, not a second implementation of the native selection rule.

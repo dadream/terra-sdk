@@ -1,8 +1,8 @@
 const assert=require('assert'),fs=require('fs'),path=require('path')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {regionError}=require('../../sdk/js/terrain/terra_surface_plan')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {regionError}=require('../reference/sdk/js/terrain/terra_surface_plan')
 const {REGION_BYTES,MeasurementRows,MeasurementLoans,MeasurementKernel,adoptMeasurementRows,
-  borrowMeasurementRows,writeMeasurementRow,ownMeasurements,releaseMeasurements,validateMeasurementRows}=require('../../sdk/js/terrain/measurement_rows')
+  borrowMeasurementRows,writeMeasurementRow,ownMeasurements,releaseMeasurements,validateMeasurementRows}=require('../reference/sdk/js/terrain/measurement_rows')
 
 function make(rows,ledger) {
   const lease=ledger.reserve('test-measurement',rows.length*REGION_BYTES)

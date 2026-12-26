@@ -1,9 +1,9 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
-const {surfaceBlocks} = require('../../sdk/js/terrain/surface_blocks')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {holdMeshes} = require('../reference/sdk/js/resources/mesh_ownership')
+const {surfaceBlocks} = require('../reference/sdk/js/terrain/surface_blocks')
 const {isDeepStrictEqual} = require('util')
 
 module.exports = async function verifySharedTransfer(abi, worker, ledger) {

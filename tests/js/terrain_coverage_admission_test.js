@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {textureKeyString:key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile:child} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {textureKeyString:key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile:child} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 const installGeometry = require('./reference/geometry_payload')
 const costBatch = require('./reference/mesh_cost_batch')
 

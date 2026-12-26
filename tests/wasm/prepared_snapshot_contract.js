@@ -1,7 +1,7 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
 const preparedUv = require('./prepared_uv_contract')
 const preparedSurface = require('./prepared_surface_contract')
 

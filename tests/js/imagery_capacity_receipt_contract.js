@@ -1,8 +1,8 @@
 const assert=require('assert')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {NativePayloadBudget}=require('../../sdk/js/resources/native_payload_budget')
-const {LocalTerrainExecution}=require('../../adapters/wasm/local_terrain_execution')
-const {TerrainWorkerClient}=require('../../adapters/wasm/terra_worker_client')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {NativePayloadBudget}=require('../reference/sdk/js/resources/native_payload_budget')
+const {LocalTerrainExecution}=require('../reference/adapters/wasm/local_terrain_execution')
+const {TerrainWorkerClient}=require('../reference/adapters/wasm/terra_worker_client')
 
 // A refused imagery transaction can retire a pre-existing input during final
 // cleanup. This differs from returning its own scratch or an optional memo.

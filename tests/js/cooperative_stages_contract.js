@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {CooperativeStages} = require('../../sdk/js/runtime/cooperative_stages')
-const {TASK_WAIT} = require('../../sdk/js/runtime/cooperative_task')
+const {CooperativeStages} = require('../reference/sdk/js/runtime/cooperative_stages')
+const {TASK_WAIT} = require('../reference/sdk/js/runtime/cooperative_task')
 
 module.exports = function() {
   let now = 0

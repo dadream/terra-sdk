@@ -1,8 +1,8 @@
 const assert = require('assert')
-const { ImageryGroupAdmission } = require('../../sdk/js/imagery/imagery_group_admission')
-const { ResourceCache } = require('../../sdk/js/resources/resource_cache')
-const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
-const { ResourceWorkspace } = require('../../sdk/js/resources/resource_workspace')
+const { ImageryGroupAdmission } = require('../reference/sdk/js/imagery/imagery_group_admission')
+const { ResourceCache } = require('../reference/sdk/js/resources/resource_cache')
+const { ResourceLedger } = require('../reference/sdk/js/resources/resource_ledger')
+const { ResourceWorkspace } = require('../reference/sdk/js/resources/resource_workspace')
 
 const ledger = new ResourceLedger(100), disposed = []
 const cache = new ResourceCache({ledger, maximumBytes: 80, maximumEntries: 8,

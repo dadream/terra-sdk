@@ -40,6 +40,11 @@ cp "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm" "${RUN_DIR}/reference.w
       timeout 90s node tests/js/terrain_core_memory_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       node tests/js/lightweight_host_boundary_test.js
       node tests/js/lightweight_surface_quality_test.js
+      node tests/js/lightweight_pick_ground_test.js
+      node tests/js/lightweight_scenarios_test.js
+      node tests/js/mercator_imagery_sources_test.js
+      node tests/js/mercator_imagery_test.js
+      node tests/js/frame_image_pipeline_test.js
       node tests/js/frame_pipeline_test.js
       node tests/js/frame_surface_pipeline_test.js
       node tests/js/render_hal_test.js
@@ -53,6 +58,7 @@ cp "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm" "${RUN_DIR}/reference.w
       node tests/js/coherent_overview_test.js
       node tests/js/progressive_imagery_test.js
       timeout 240s node tests/js/lightweight_release_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm "'"${RUN_REL}"'/sdk"
+      node tests/miniprogram/globe_page_test.js "'"${RUN_REL}"'/sdk/current/miniprogram-demo"
       timeout 90s node tests/js/terrain_core_fatal_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       timeout 90s node tests/js/terrain_core_worker_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       timeout 90s node tests/benchmarks/lightweight/capture_surface.js "'"${RUN_REL}"'/reference.wasm" "'"${RUN_REL}"'/reference"
@@ -68,6 +74,6 @@ if grep -n 'warning:' "${LOG_FILE}"; then
   exit 1
 fi
 release_link="${RUN_DIR}/verified-release"
-ln -s "${RUN_DIR}/sdk/current" "${release_link}"
+ln -s "../lightweight_core/${RUN_DIR##*/}/sdk/current" "${release_link}"
 mv -Tf "${release_link}" "${ROOT_DIR}/viewer_verify_output/lightweight_batch/verified-release"
 printf 'Lightweight numeric core gate passed: %s\n' "${RUN_DIR}"

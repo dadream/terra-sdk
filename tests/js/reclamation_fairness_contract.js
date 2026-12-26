@@ -1,5 +1,5 @@
 const assert=require('assert')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
 
 module.exports=async()=>{
   const ledger=new ResourceLedger(100)

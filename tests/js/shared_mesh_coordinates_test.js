@@ -1,9 +1,9 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {MeshCopyPlan, textureResourceKey, meshCutBytes} = require('../../sdk/js/resources/mesh_coordinates')
-const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
-const {GeometryCache, geometryRequests} = require('../../adapters/webgl/geometry_cache')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {MeshCopyPlan, textureResourceKey, meshCutBytes} = require('../reference/sdk/js/resources/mesh_coordinates')
+const {holdMeshes} = require('../reference/sdk/js/resources/mesh_ownership')
+const {GeometryCache, geometryRequests} = require('../reference/adapters/webgl/geometry_cache')
 
 const draw = (resourceId, textureResourceId = 512) => ({resourceId, textureResourceId, vertexCount: 3, firstIndex: 0, indexCount: 3})
 const key = d => 'mesh:' + d.resourceId

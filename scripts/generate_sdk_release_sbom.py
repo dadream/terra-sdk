@@ -7,6 +7,7 @@ import json
 import pathlib
 import subprocess
 from datetime import datetime, timezone
+from sdk_release_assets import ARCHIVES, LIGHTWEIGHT, filename, lightweight_checksums, release_targets
 
 
 def sha256(path):
@@ -28,16 +29,15 @@ def main():
     parser.add_argument("--release-dir", required=True, type=pathlib.Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--root", required=True, type=pathlib.Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--lightweight", action="store_true", default=True)
+    mode.add_argument("--reference", dest="lightweight", action="store_false")
     args = parser.parse_args()
 
     release_dir = args.release_dir.resolve()
     root = args.root.resolve()
-    native = release_dir / f"terra-sdk-{args.version}-native.tar.gz"
-    miniprogram = release_dir / f"terra-sdk-{args.version}-miniprogram.tar.gz"
-    web = release_dir / f"terra-sdk-{args.version}-web.tar.gz"
-    for archive in (native, miniprogram, web):
-        if not archive.is_file():
-            raise SystemExit(f"Missing release archive: {archive}")
+    manifest = json.loads((release_dir / "release_manifest.json").read_text())
+    targets = release_targets(manifest, args.lightweight)
 
     commit = git_value(root, "rev-parse", "HEAD")
     commit_epoch = int(
@@ -48,20 +48,25 @@ def main():
         "https://github.com/dadream/terra-sdk/releases/"
         f"spdx/v{args.version}/{commit}"
     )
+    if args.lightweight:
+        namespace += "/lightweight-" + "-".join(targets)
     packages = []
-    for identifier, archive, purpose in (
-        ("SPDXRef-Package-DesktopWeb", web, "Standalone desktop Web SDK"),
-        ("SPDXRef-Package-Native", native, "Linux C++14/C ABI SDK"),
-        (
-            "SPDXRef-Package-WebMiniProgram",
-            miniprogram,
-            "WebAssembly, WebGL, and WeChat Mini Program runtime",
-        ),
-    ):
+    for kind in targets:
+        suffix, purpose = ARCHIVES[kind]
+        identifier = "SPDXRef-Package-" + suffix
+        archive = release_dir / filename(kind, args.version)
+        if not archive.is_file() or archive.name != manifest[kind + "_archive"]:
+            raise SystemExit(f"Missing release archive: {archive}")
+        digest = sha256(archive)
+        if digest != manifest[kind + "_sha256"]:
+            raise SystemExit(f"Release hash mismatch: {archive}")
+        if kind in LIGHTWEIGHT:
+            lightweight_checksums(archive, kind, root)
+        license_id = "MIT" if kind in LIGHTWEIGHT else "NOASSERTION"
         packages.append(
             {
                 "SPDXID": identifier,
-                "name": archive.name.removesuffix(".tar.gz"),
+                "name": archive.name.removesuffix(".tar.gz").removesuffix(".tgz"),
                 "versionInfo": args.version,
                 "downloadLocation": (
                     "https://github.com/dadream/terra-sdk/releases/download/"
@@ -69,13 +74,13 @@ def main():
                 ),
                 "filesAnalyzed": False,
                 "checksums": [
-                    {"algorithm": "SHA256", "checksumValue": sha256(archive)}
+                    {"algorithm": "SHA256", "checksumValue": digest}
                 ],
-                "licenseConcluded": "NOASSERTION",
-                "licenseDeclared": "NOASSERTION",
+                "licenseConcluded": license_id,
+                "licenseDeclared": license_id,
                 "copyrightText": "NOASSERTION",
                 "summary": purpose,
-                "licenseComments": (
+                "licenseComments": "See the MIT license in LICENSE." if kind in LIGHTWEIGHT else (
                     "The archive contains components under their upstream terms. "
                     "See LICENSE, NOTICE, spacelib/COPYING, and ratman/LICENSE."
                 ),

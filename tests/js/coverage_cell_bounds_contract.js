@@ -1,5 +1,5 @@
 const assert=require('assert')
-const {coverageCellBounds,coverageScissor}=require('../../adapters/webgl/coverage_cell_bounds')
+const {coverageCellBounds,coverageScissor}=require('../reference/adapters/webgl/coverage_cell_bounds')
 function drain(work){let r;do{r=work.next()}while(!r.done);return r.value}
 module.exports=function() {
   const model={positions:[0,0,0,1,0,0,0,1,0,1,1,0],uv:[0,0,1,0,0,1,1,1],faces:[0,1,2,2,1,3]}

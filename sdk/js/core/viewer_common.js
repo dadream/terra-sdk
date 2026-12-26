@@ -37,19 +37,24 @@ function getHeader(headers, name) {
 
 function redactSensitiveText(value) {
   return String(value === undefined || value === null ? '' : value)
-    .replace(/([?&](?:tk|token|access_token)=)[^&#\s]+/gi, '$1[redacted]')
-    .replace(/\b(tk|token|access_token)\s*([:=])\s*[A-Za-z0-9._-]+/gi,
-      '$1$2[redacted]')
+    // Signed tile URLs can use provider-specific parameter names.
+    .replace(/([?&][^?&#=\s"'<>]+=)[^&#\s"'<>]*/g, (pair, name) =>
+      /^[?&][xyz]=\d+$/.test(pair) ? pair : name + '[redacted]')
+    .replace(/(\b(?:authorization|(?:x-)?api[-_]?key|key|tk|(?:access[-_]?)?token|sig(?:nature)?)["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic)\s+)?[^\s"'&,;}\]]+\]?/gi,
+      '$1[redacted]')
 }
 
-function sanitizeDiagnosticDetail(detail) {
-  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) {
-    return redactSensitiveText(detail)
-  }
-  const result = {}
+function sanitizeDiagnosticDetail(detail, depth = 0) {
+  if (typeof detail === 'string') return redactSensitiveText(detail)
+  if (!detail || typeof detail !== 'object') return detail
+  if (depth >= 8) return '[redacted]'
+  const result = Array.isArray(detail) ? [] : {}
   Object.keys(detail).forEach((key) => {
     const value = detail[key]
-    result[key] = typeof value === 'string' ? redactSensitiveText(value) : value
+    if (key === '__proto__') return
+    const secret = /^(?:(?:proxy-)?authorization|(?:x-)?api[-_]?key|tk|(?:access[-_]?)?token|sig(?:nature)?)$/i.test(key) ||
+      (key.toLowerCase() === 'key' && !/^\d+\/\d+\/\d+$/.test(value))
+    result[key] = secret ? '[redacted]' : sanitizeDiagnosticDetail(value, depth + 1)
   })
   return result
 }
@@ -159,6 +164,15 @@ function isAllowedResourceUrl(url) {
   return !loopback[2] || Number(loopback[2]) <= 65535
 }
 
+function isAllowedImageryUrl(url) {
+  if (typeof url !== 'string' || !url || url.length > 8192 || /[\s#\\\x00-\x1f]/.test(url)) return false
+  if (/^\/(?!\/)/.test(url)) return true
+  if (!isAllowedResourceUrl(url)) return false
+  const host = /^https?:\/\/([^/?]+)/.exec(url)?.[1]?.replace(/\{s\}|\{subdomain\}/g, 's')
+  const match = host && /^(?:[a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[a-f0-9:]+\])(?::([0-9]{1,5}))?$/i.exec(host)
+  return Boolean(match && (!match[1] || (+match[1] > 0 && +match[1] <= 65535)))
+}
+
 function joinServiceUrl(origin, endpoint) {
   invariant(typeof endpoint === 'string' && endpoint.length > 0,
     'Endpoint is required')
@@ -207,16 +221,38 @@ function validateTextureMatrix(texture, terrain, defaults) {
   })
 }
 
+function validateImageryTexture(texture, terrain) {
+  invariant(texture.url_template === undefined || isAllowedImageryUrl(texture.url_template),
+    'Invalid imagery URL')
+  invariant(Number.isInteger(texture.matrix_level_offset) &&
+    texture.matrix_level_offset >= 0 && Number.isInteger(texture.maximum_level) &&
+    texture.maximum_level >= 0 && texture.maximum_level <= 28,
+  'Texture level descriptor is invalid')
+  if (texture.kind === 'planar-single')
+    invariant(texture.matrix_level_offset === 0 && texture.maximum_level === 0,
+      'Planar single texture level descriptor is invalid')
+  const defaults = {columns: terrain.radius ? 2 : 1, rows: 1}
+  if (texture.kind === 'global-mercator') {
+    const m = texture.matrix_level_offset
+    invariant(terrain.radius > 0 && m <= 1 && texture.maximum_level + m <= 28 &&
+      [undefined, 256, 512].includes(texture.tile_size) &&
+      texture.crs === 'EPSG:3857' && !texture.matrix_ids && texture.bounds,
+      'Invalid Web Mercator grid')
+    defaults.columns = defaults.rows = 2 ** m
+  }
+  return validateTextureMatrix(texture, terrain, defaults)
+}
+
 function selectTextureDescriptor(manifest, textureId) {
   const textures = Array.isArray(manifest.textures) ? manifest.textures : []
   const candidates = textureId
     ? textures.filter((texture) => texture.id === textureId)
     : textures
-  const texture = candidates.find((candidate) =>
-    candidate && candidate.kind === 'global-geodetic')
-  invariant(texture, 'Manifest has no global-geodetic texture descriptor')
-  invariant(isAllowedResourceUrl(texture.url_template),
-  'Texture URL template must use HTTPS or loopback HTTP')
+  const texture = candidates.find((candidate) => candidate &&
+    (candidate.kind === 'global-geodetic' || candidate.kind === 'global-mercator'))
+  invariant(texture, 'Manifest has no global texture descriptor')
+  invariant(isAllowedImageryUrl(texture.url_template),
+  'Texture URL template must use HTTPS, loopback HTTP or a root-relative path')
   invariant(Number.isInteger(texture.matrix_level_offset) &&
     texture.matrix_level_offset >= 0 && Number.isInteger(texture.maximum_level) &&
     texture.maximum_level >= 0 && texture.maximum_level <= 28,
@@ -310,8 +346,7 @@ function validateManifest(manifest, textureId) {
   invariant(transform.radius > 0, 'Manifest terrain radius must be positive')
   result.transform = 'cylindrical'
   result.radius = transform.radius
-  result.texture = validateTextureMatrix(
-    selectTextureDescriptor(manifest, textureId), result, { columns: 2, rows: 1 })
+  result.texture = validateImageryTexture(selectTextureDescriptor(manifest, textureId), result)
   return result
 }
 
@@ -325,9 +360,7 @@ function validatePlanarManifest(manifest, textureId) {
     'Planar terrain radius must be zero')
   result.transform = 'planar'
   result.radius = 0
-  result.texture = validateTextureMatrix(
-    selectPlanarTextureDescriptor(manifest, textureId), result,
-    { columns: 1, rows: 1 })
+  result.texture = validateImageryTexture(selectPlanarTextureDescriptor(manifest, textureId), result)
   return result
 }
 
@@ -432,6 +465,7 @@ module.exports = {
   fnv1a64,
   getHeader,
   invariant,
+  isAllowedImageryUrl,
   isAllowedResourceUrl,
   isAllowedServiceOrigin,
   joinServiceUrl,
@@ -444,6 +478,7 @@ module.exports = {
   selectTextureDescriptor,
   sanitizeDiagnosticDetail,
   textureKeyString,
+  validateImageryTexture,
   validateManifest,
   validatePlanarManifest,
   validateRecordPayload

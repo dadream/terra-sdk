@@ -77,7 +77,7 @@ if ! grep -q '"kind": "cylindrical"' <<<"${manifest}" || \
   exit 1
 fi
 
-WASM_PATH="${ROOT_DIR}/workspace_old/package/miniprogram/wasm/terra_sdk.wasm"
+WASM_PATH="${ROOT_DIR}/workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm"
 if [ ! -f "${WASM_PATH}" ]; then
   echo "Missing verified Mini Program Wasm package: ${WASM_PATH}" >&2
   echo "Run scripts/verify_miniprogram_wasm.sh before acceptance." >&2
@@ -91,7 +91,7 @@ if ! docker run --rm \
     "${WASM_IMAGE}" \
     node tests/miniprogram/globe_load_service_integration.js \
       "http://127.0.0.1:${SERVICE_PORT}" \
-      workspace_old/package/miniprogram/wasm/terra_sdk.wasm; then
+      workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm; then
   docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
   exit 1
 fi

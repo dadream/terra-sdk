@@ -1,11 +1,11 @@
 const assert=require('assert')
 const {ImageryFootprintCache}=require('./reference/imagery_footprint_cache')
-const {ImageryPresentation}=require('../../sdk/js/imagery/terra_imagery_presentation')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {imageryDraws}=require('../../adapters/webgl/imagery_draws')
+const {ImageryPresentation}=require('../reference/sdk/js/imagery/terra_imagery_presentation')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {imageryDraws}=require('../reference/adapters/webgl/imagery_draws')
 const reference=require('./reference/projected_imagery_draws').imageryDraws
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile,parentTextureTile}=require('../../sdk/js/imagery/terra_texture_tiles')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile,parentTextureTile}=require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 module.exports=function verifyPersistentFootprints() {
   const root={level:0,matrix:1,row:0,column:0},hull=[[0,0],[1,0],[1,1],[0,1]]

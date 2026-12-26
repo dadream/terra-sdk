@@ -1,6 +1,6 @@
 const assert = require('assert')
 const {ImageryGrid, ImageryAdapter, createTmsImagerySource, createWmtsImagerySource} = require('../../sdk/js/imagery/terra_imagery_adapter')
-const {regionError} = require('../../sdk/js/terrain/terra_surface_plan')
+const {regionError} = require('../reference/sdk/js/terrain/terra_surface_plan')
 const descriptor = {id:'test', kind:'global-geodetic', tile_size:256,
   level_zero_columns:2, level_zero_rows:1, minimum_level:0, maximum_level:17,
   matrix_level_offset:1, origin:'top-left', bounds:[[-180,-90],[180,90]]}

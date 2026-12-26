@@ -1,9 +1,9 @@
 const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
-const {GlSubmission, UploadBudget} = require('../../adapters/webgl/gl_allocation')
+const {GlSubmission, UploadBudget} = require('../reference/adapters/webgl/gl_allocation')
 const costBatch = require('./reference/mesh_cost_batch')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile: child} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 module.exports = async function verifyPipeline({Renderer, FakeGl, FakeCanvas}) {
   for (const limit of [264, 528]) await verifyWindow(Renderer, FakeGl, FakeCanvas, limit)

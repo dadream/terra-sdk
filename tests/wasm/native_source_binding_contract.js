@@ -1,8 +1,8 @@
 const assert=require('assert')
-const surface=require('../../sdk/js/terrain/terra_surface_plan')
-const {NativeMeasurementProduction}=require('../../adapters/wasm/native_measurement_production')
-const {ImageryInputWorkspace}=require('../../sdk/js/resources/imagery_input_workspace')
-const {TASK_WAIT}=require('../../sdk/js/runtime/cooperative_task')
+const surface=require('../reference/sdk/js/terrain/terra_surface_plan')
+const {NativeMeasurementProduction}=require('../reference/adapters/wasm/native_measurement_production')
+const {ImageryInputWorkspace}=require('../reference/sdk/js/resources/imagery_input_workspace')
+const {TASK_WAIT}=require('../reference/sdk/js/runtime/cooperative_task')
 
 // Source identity stays fixed while its addressing changes from a private
 // plan to resident ownership. The pending metadata allocation must not freeze

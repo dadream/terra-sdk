@@ -5,6 +5,7 @@
 <title>Terra Web SDK</title>
 <style>
   html,body,canvas{width:100%;height:100%;margin:0;display:block}
+  body{position:relative}
   canvas{touch-action:none}
   output{position:absolute;top:1rem;left:1rem;right:1rem;color:white;background:#222}
 </style>
@@ -12,6 +13,28 @@
 <script src="./terra_browser_bundle.js"></script>
 <script>
 const message = document.getElementById('message')
+// Optional offline imagery. Each tile is a new test pattern, generated
+// directly in its native grid. No remote tile service or key is needed.
+async function gridTile(url, {signal}) {
+  const tile = /^\/grid\/(\d+)\/(\d+)\/(\d+)\.png$/.exec(new URL(url, location.href).pathname)
+  if (!tile) throw Error('未知的网格路径')
+  const [, z, x, y] = tile.map(Number)
+  const pattern = document.createElement('canvas')
+  pattern.width = pattern.height = 256
+  const ink = pattern.getContext('2d')
+  ink.fillStyle = (x + y) % 2 ? '#205673' : '#1d4767'
+  ink.fillRect(0, 0, 256, 256)
+  ink.strokeStyle = '#77b6c9'
+  ink.strokeRect(.5, .5, 255, 255)
+  ink.fillStyle = '#defaff'
+  ink.font = '20px monospace'
+  ink.textAlign = 'center'
+  ink.fillText([z, x, y].join(' / '), 128, 134)
+  const data = await new Promise(resolve => pattern.toBlob(resolve, 'image/png'))
+  if (signal.aborted) throw new DOMException('cancelled', 'AbortError')
+  if (!data) throw Error('网格图案不可用')
+  return new Response(data, {headers: {'Content-Type': 'image/png'}})
+}
 async function openMap() {
   if (!window.TerraWebSdk) throw Error('未能加载 terra_browser_bundle.js，请检查部署路径。')
   const parameters = new URLSearchParams(location.search)
@@ -21,12 +44,21 @@ async function openMap() {
   const canvas = document.getElementById('map')
   const viewport = () => ({width: Math.max(1, canvas.clientWidth), height: Math.max(1, canvas.clientHeight), devicePixelRatio})
   let size = viewport()
-  const creating = TerraWebSdk.viewer.TerraViewer.create({
-    canvas, mode: 'globe', serviceOrigin: origin, manifestPath: '/terra/v1/datasets/globe/manifest',
+  const layers = parameters.get('sample') === 'grid' ? {
+    terrain: false,
+    imagery: TerraWebSdk.viewer.createXyzImagerySource({
+      id: 'grid', url: '/grid/{z}/{x}/{y}.png', maximumLevel: 7, attribution: 'Terra · XYZ'
+    }),
+    fetchTextures: gridTile
+  } : {
+    serviceOrigin: origin, manifestPath: '/terra/v1/datasets/globe/manifest',
     terrainDataMaxLevel: level === null ? undefined : Number(level),
-    wasmUrl: './terra_sdk.wasm', workerUrl: parameters.get('execution') === 'direct' ? null : './terra_worker.js',
-    viewport: size, webgl1: parameters.get('webgl') === '1',
     imagery: TerraWebSdk.imagery.resolveImageryProfile('blue-marble', '', 'blue-marble', origin)
+  }
+  const creating = TerraWebSdk.viewer.TerraViewer.create({
+    canvas, mode: 'globe', ...layers,
+    wasmUrl: './terra_sdk.wasm', workerUrl: parameters.get('execution') === 'direct' ? null : './terra_worker.js',
+    viewport: size, webgl1: parameters.get('webgl') === '1'
   })
 
   const lifetime = new AbortController(), {signal} = lifetime

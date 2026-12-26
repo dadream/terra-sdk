@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {triangleDensity} = require('../../sdk/js/terrain/triangle_density')
-const {projectTriangle, clipTriangle} = require('../../sdk/js/terrain/triangle_projection')
-const {dot, spectral} = require('../../sdk/js/math/projection')
+const {triangleDensity} = require('../reference/sdk/js/terrain/triangle_density')
+const {projectTriangle, clipTriangle} = require('../reference/sdk/js/terrain/triangle_projection')
+const {dot, spectral} = require('../reference/sdk/js/math/projection')
 
 // Vector-form oracle retained independently of the scalar hot loop. Compare
 // the whole visible UV envelope as well as the error and ordering hint.

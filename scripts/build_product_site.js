@@ -112,8 +112,8 @@ fs.writeFileSync(path.join(output, 'demo', 'index.html'),
   '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" ' +
   'content="0;url=/demo/globe/"><title>Terra Demo</title>\n', 'utf8')
 
-const releasePath = path.join(root, 'workspace_old/package/release',
-  'release_manifest.json')
+const releaseDir = process.env.TERRA_SDK_RELEASE_DIR || path.join(root, 'workspace_old/package/release')
+const releasePath = path.join(releaseDir, 'release_manifest.json')
 const releaseManifest = fs.existsSync(releasePath)
   ? JSON.parse(fs.readFileSync(releasePath, 'utf8')) : {}
 if (releaseManifest.sdk_version && releaseManifest.sdk_version !== version) {
@@ -121,22 +121,38 @@ if (releaseManifest.sdk_version && releaseManifest.sdk_version !== version) {
 }
 const tag = `v${version}`
 const releaseUrl = `https://github.com/dadream/terra-sdk/releases/tag/${tag}`
-const downloadRoot = `https://github.com/dadream/terra-sdk/releases/download/${tag}`
 const release = {
   schema: 'terra.product-site-release.v1',
   version,
   tag,
-  releaseUrl,
-  native: releaseManifest.native_archive || `terra-sdk-${version}-native.tar.gz`,
-  nativeSha256: releaseManifest.native_sha256 || '',
-  miniprogram: releaseManifest.miniprogram_archive ||
-    `terra-sdk-${version}-miniprogram.tar.gz`,
-  miniprogramSha256: releaseManifest.miniprogram_sha256 || '',
-  downloadRoot
+  releaseUrl
 }
 const webArchive = require('./package_web_sdk').archiveWeb(candidate, path.join(output, 'downloads'), version)
 release.web = '/downloads/' + webArchive.name
 release.webSha256 = webArchive.sha256
+// A standalone site may be built before the other release packages. Never
+// pair it with an older SDK just because the project version is unchanged.
+const matchingSet = releaseManifest.web_release_id === candidateManifest.id &&
+  releaseManifest.targets?.includes('source')
+if (matchingSet) {
+  if (releaseManifest.web_sha256 !== release.webSha256) throw Error('Stale Web release archive')
+  for (const kind of ['npm', 'source', 'mini']) {
+    if (!releaseManifest.targets.includes(kind)) continue
+    const name = 'terra-sdk-' + version + '-' + kind + (kind === 'npm' ? '.tgz' : '.tar.gz')
+    if (releaseManifest[kind + '_archive'] !== name) throw Error('Invalid release archive: ' + kind)
+    const bytes = fs.readFileSync(path.join(releaseDir, name))
+    const hash = crypto.createHash('sha256').update(bytes).digest('hex')
+    if (hash !== releaseManifest[kind + '_sha256']) throw Error('Release archive checksum mismatch: ' + kind)
+    release[kind] = '/downloads/' + name
+    release[kind + 'Sha256'] = hash
+    fs.writeFileSync(path.join(output, release[kind]), bytes)
+  }
+}
+const downloads = path.join(output, 'downloads/index.html')
+const cards = fs.readFileSync(downloads, 'utf8').replace(
+  /<article class="package-card" data-package="(npm|source|mini)">[\s\S]*?<\/article>/g,
+  (card, kind) => release[kind] ? card.replace('__TERRA_ARCHIVE__', path.basename(release[kind])) : '')
+fs.writeFileSync(downloads, cards)
 release.runtime = {id: candidateManifest.id, abi: candidateManifest.abi,
   workerProtocol: candidateManifest.protocol, wasmSha256: candidateManifest.files['web/terra_sdk.wasm']}
 fs.writeFileSync(path.join(output, 'assets', 'release.json'),

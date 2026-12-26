@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {TerraGlobeRuntime} = require('../../adapters/wasm/terra_globe_runtime')
+const {TerraGlobeRuntime} = require('../reference/adapters/wasm/terra_globe_runtime')
 
 module.exports = async function verifyStateNotifications(entries, FakeRuntime) {
   const publish = TerraGlobeRuntime.prototype.publishState

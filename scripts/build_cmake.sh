@@ -63,13 +63,16 @@ docker run --rm \
       terra_sdk_cbdam_repository_smoke
       terra_sdk_ratman_core_smoke
     )
+    # Read CTest to completion before matching. With pipefail a successful
+    # early grep exit could otherwise make a registered test look missing.
+    registered=$(ctest -N -R "terra_sdk_.*_smoke")
     for expected_ctest in "${EXPECTED_CTESTS[@]}"; do
-      if ! ctest -N -R "^${expected_ctest}$" | grep -Eq "Test #[0-9]+: ${expected_ctest}$"; then
+      if ! grep -Eq "Test[[:space:]]+#[0-9]+: ${expected_ctest}$" <<< "${registered}"; then
         echo "Missing expected CTest: ${expected_ctest}" >&2
         exit 1
       fi
     done
-    CTEST_MATCH_COUNT=$(ctest -N -R "terra_sdk_.*_smoke" | awk "/Total Tests:/ {print \$3}")
+    CTEST_MATCH_COUNT=$(awk "/Total Tests:/ {print \$3}" <<< "${registered}")
     if [ "${CTEST_MATCH_COUNT}" != "${#EXPECTED_CTESTS[@]}" ]; then
       echo "Expected ${#EXPECTED_CTESTS[@]} matching CTests for terra_sdk_*_smoke, found ${CTEST_MATCH_COUNT:-0}" >&2
       exit 1

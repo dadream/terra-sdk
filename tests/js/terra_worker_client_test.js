@@ -1,7 +1,7 @@
 const assert = require('assert')
 const { MessageChannel } = require('worker_threads')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const { TerrainWorkerClient } = require('../reference/adapters/wasm/terra_worker_client')
 const {transportReply}=require('./reference/terrain_receipt_fixture')
 
 async function main() {
@@ -12,7 +12,7 @@ async function main() {
   require('./imagery_input_batch_test')()
   await require('./imagery_input_credit_test')()
   await require('./measurement_delivery_test')()
-  const ledger = new (require('../../sdk/js/resources/resource_ledger').ResourceLedger)(100)
+  const ledger = new (require('../reference/sdk/js/resources/resource_ledger').ResourceLedger)(100)
   const observer = new TerrainWorkerClient({postMessage() {}, terminate() {}})
   observer.nativeBytes = 100
   observer.setResourceLedger(ledger)

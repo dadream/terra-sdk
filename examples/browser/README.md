@@ -1,6 +1,38 @@
 # Terra Web SDK
 
-## 启动示例
+## 离线查看第一帧
+
+在解压后的 Web 包根目录执行 `python3 -m http.server 8000 --bind 127.0.0.1`，打开 [本地示例](http://127.0.0.1:8000/example.html?sample=grid)。页面从同目录加载 SDK，在本地生成带有 z/x/y 编号的彩色方格，支持拖动和缩放。此模式不需要图源账号或地形服务。关掉页面后按 Ctrl+C 停止临时服务器。
+
+## npm 与浏览器 ES 模块
+
+下载本版 npm 归档，在应用目录执行 `npm install ./terra-sdk-0.1.0-npm.tgz`。应用可直接导入 `@terra/sdk`。浏览器原生模块可把下面的模块名换成解压后的 `./terra.mjs`。在页面挂载并且画布有实际宽高后调用 `openMap(canvas)`，在卸载时调用并等待返回的清理函数。
+
+```js
+import { TerraViewer, bindInteraction, createXyzImagerySource } from '@terra/sdk'
+
+export async function openMap(canvas) {
+  const viewer = await TerraViewer.create({
+    canvas, mode: 'globe', terrain: false,
+    viewport: {width: canvas.clientWidth, height: canvas.clientHeight, devicePixelRatio},
+    imagery: createXyzImagerySource({
+      id: 'base', url: '/tiles/{z}/{x}/{y}.jpg', maximumLevel: 19,
+      attribution: '请替换为图源要求的署名'
+    })
+  })
+  const input = bindInteraction(viewer, canvas)
+  return async () => {
+    input.destroy()
+    await viewer.destroy()
+  }
+}
+```
+
+上例需要将 `/tiles/` 配成自己获准使用的 EPSG:3857 XYZ 服务。`terrain: false` 采用参考球面，不会请求地形。要加载真实地形，将该选项换为 `serviceOrigin: location.origin` 和 `manifestPath: '/terra/v1/datasets/globe/manifest'`。
+
+模块默认使用相对于 `terra.mjs` 的 `terra_worker.js` 和 `terra_sdk.wasm`，通过静态 `new URL(..., import.meta.url)` 定位。生产构建后请核对这两个文件的输出路径与哈希。若应用需要独立托管资源，可在 `TerraViewer.create` 中同时传入 `workerUrl: '/assets/terra_worker.js'` 与 `wasmUrl: 'https://cdn.example.org/sdk/terra_sdk.wasm'`。保持 Worker 与页面同源，Wasm 服务器需允许页面源的 CORS 请求。脚本及模块请使用 JavaScript MIME 类型，Wasm 使用 `application/wasm`。页面 CSP 需允许对应的 `worker-src`、`connect-src` 和 Wasm 执行。传入 `workerUrl: null` 启用 Direct 模式。
+
+## 全局脚本与 HTML 示例
 
 1. 解压归档，对照 `manifest.json` 的 `files` 校验每个文件的 SHA-256。本版使用 Wasm ABI 55 和 Worker 协议 9。部署时同时更新同包的 `terra_browser_bundle.js`、`terra_worker.js` 和 `terra_sdk.wasm`。
 2. 按原目录结构托管静态文件，通过 HTTPS 或本机回环 HTTP 打开 `example.html`。另需提供 Terra 数据服务，示例默认从同源读取 `/terra/v1/datasets/globe/manifest`、清单指定的地形及 `/terra/v1/imagery/blue-marble/` 下的影像。若页面只托管静态文件，用 `?service=https://data.example.org` 指定数据服务的源（协议、域名和可选端口）。跨源访问需要数据服务允许页面的源，页面的 CSP 也要允许连接这些地址。
@@ -12,7 +44,7 @@
 
 ## 接入 TMS 或 WMTS
 
-把下面的域名、图层和矩阵集换成自己的服务参数，将 `tms` 或 `wmts` 传给 `TerraWebSdk.viewer.TerraViewer.create` 的 `imagery` 选项。两例均使用全世界经纬度网格，零级为 2 列 1 行，每片 256 × 256。Web Mercator 数据需要先重投影。
+把下面的域名、图层和矩阵集换成自己的服务参数，将 `tms` 或 `wmts` 传给 `TerraWebSdk.viewer.TerraViewer.create` 的 `imagery` 选项。两例均使用全世界经纬度网格，零级为 2 列 1 行，每片 256 × 256。Web Mercator XYZ 服务请使用上面的 `createXyzImagerySource`。
 
 ```js
 const {createTmsImagerySource, createWmtsImagerySource} = TerraWebSdk.viewer
@@ -32,4 +64,4 @@ const wmts = createWmtsImagerySource({
 
 桌面 Web 默认最多并发 8 个影像请求，每片响应体上限 `maximumTileBytes` 为 512 KiB。服务支持时可在创建选项中设置 `maximumTextureRequests`，桌面上限为 48。输入缓冲额度和浏览器连接数还会限制实际并发。只有在所有使用和切换的图源都保证每片至多 128 KiB 时，才可设置 `maximumTileBytes: 128 * 1024`。超限响应会被拒绝，平均大小和抽样峰值都不能作为保证。
 
-以上图源使用标准 GET。工作站同源天地图代理的批量传输为可选加速，显式设置 `maximumTextureRequests` 时使用标准请求。应用卸载时断开观察器和事件监听，执行 `binding.destroy()` 解除输入绑定，再等待 `viewer.destroy()` 释放资源。示例可通过 `await mapReady.then(map => map.destroy())` 完成清理。
+以上图源使用标准 GET。应用卸载时断开观察器和事件监听，执行 `binding.destroy()` 解除输入绑定，再等待 `viewer.destroy()` 释放资源。示例可通过 `await mapReady.then(map => map.destroy())` 完成清理。

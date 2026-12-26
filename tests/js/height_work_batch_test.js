@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {runHeightWork, runHeightSlice} = require('../../sdk/js/terrain/height_work')
-const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {runHeightWork, runHeightSlice} = require('../reference/sdk/js/terrain/height_work')
+const {NativePayloadBudget} = require('../reference/sdk/js/resources/native_payload_budget')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
 
 async function verifyBatch(occupied, count, expectedCalls) {
   const ledger = new ResourceLedger(1000), pressure = ledger.reserve('display', occupied)

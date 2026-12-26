@@ -31,6 +31,7 @@
     centerLabel: document.getElementById('center-label'),
     center: document.getElementById('center-position'),
     groundHeight: document.getElementById('ground-height'),
+    groundPick: document.getElementById('ground-pick'),
     scaleReadout: document.getElementById('scale-readout'),
     scaleLabel: document.getElementById('scale-label'),
     scaleRule: document.getElementById('scale-rule'),
@@ -118,6 +119,7 @@
   }
 
   function updateStaticLabels() {
+    if (!elements.groundPick.hidden) renderPickedGround()
     if (state.scenarioPhase) liveReadouts.write(elements.scenarioStatus, text('demo.scenario.' + state.scenarioPhase))
     elements.workspaceTitle.textContent = text(isGlobe ? 'demo.workspace' : 'demo.workspace.planar')
     elements.mode.textContent = isGlobe
@@ -185,14 +187,47 @@
     return task
   }
 
+  const localNames = new Map([['bing-aerial', 'Bing Aerial'], ['esri-world-imagery', 'Esri World Imagery']])
+  const enabled = new Set(document.querySelector('meta[name="terra-local-imagery"]')?.content.split(','))
+  const localProfiles = new Map()
+  let imageryRevision = 0
+
   function imageryProfile(name) {
     if (!isGlobe) {
       return sdk.imagery.resolvePlanarImageryProfile(sdkOrigin)
+    }
+    if (localNames.has(name)) {
+      if (!localProfiles.has(name)) throw Error(localNames.get(name) + ' unavailable')
+      return localProfiles.get(name)
     }
     const supported = name === 'tianditu-img-c'
       ? 'tianditu-img-c' : 'blue-marble'
     return sdk.imagery.resolveImageryProfile(
       supported, '', supported, sdkOrigin)
+  }
+
+  async function loadImagery(name) {
+    state.imageryRequest?.abort()
+    if (!isGlobe || !localNames.has(name)) return imageryProfile(name)
+    if (!enabled.has(name)) throw Error(localNames.get(name) + ' unavailable')
+    const request = new AbortController()
+    state.imageryRequest = request
+    const timeout = setTimeout(() => request.abort(), 15000)
+    try {
+      const result = await fetch('/__local/imagery/' + name, {signal: request.signal, cache: 'no-store'})
+      if (!result.ok) throw Error(localNames.get(name) + ' HTTP ' + result.status)
+      const {kind, options} = await result.json()
+      if (options?.id !== name) throw Error('Invalid imagery descriptor')
+      const source = kind === 'metadata'
+        ? await sdk.viewer.createBingMapsImagerySource({...options, signal: request.signal})
+        : sdk.viewer.createXyzImagerySource(options)
+      if (request.signal.aborted || state.imageryRequest !== request) throw Error('Imagery loading cancelled')
+      localProfiles.set(name, source)
+      return source
+    } finally {
+      clearTimeout(timeout)
+      if (state.imageryRequest === request) state.imageryRequest = null
+    }
   }
 
   function viewport() {
@@ -531,25 +566,68 @@
     })
     elements.debugPause.addEventListener('click', () => setDebugPaused(!state.debugPaused))
     elements.debugCopy.addEventListener('click', copyDiagnostics)
-    elements.imagery.addEventListener('change', () => {
+    elements.imagery.addEventListener('change', async () => {
       if (!state.viewer || !isGlobe) return
+      const revision = ++imageryRevision
       try {
         const name = elements.imagery.value
-        const imagery = imageryProfile(name)
         elements.error.hidden = true
         liveReadouts.write(elements.runtime, text('demo.status.loading'))
+        const imagery = await loadImagery(name)
+        if (state.destroyed || revision !== imageryRevision) return
         state.viewer.imagery.setSource(imagery)
         // Attribution follows the source actually published by the SDK.
         const url = new URL(window.location.href)
         url.searchParams.set('imagery', name)
         window.history.replaceState(null, '', url)
       } catch (error) {
+        if (state.destroyed || revision !== imageryRevision) return
+        const status = state.viewer.getStatus()
+        elements.imagery.value = status.requestedImageryId || status.imageryId
         showError(error)
       }
     })
   }
 
+  function renderPickedGround() {
+    const hit = state.groundHit
+    const label = text('demo.pick.' + (hit?.status || 'none'))
+    const point = hit && (isGlobe
+      ? number(hit.longitudeDegrees, 6) + '°, ' + number(hit.latitudeDegrees, 6) + '°'
+      : 'X ' + number(hit.x, 2) + ', Y ' + number(hit.y, 2))
+    elements.groundPick.textContent = hit ? label + ' · ' + point + ' · ' + number(hit.heightMeters, 1) + ' m' : label
+    elements.groundPick.hidden = false
+  }
+
+  function wireGroundPick() {
+    if (embedded) return
+    const options = {signal: state.lifetime.signal, passive: true}
+    // Do not read GPU depth during drag, pinch, orbit or long press.
+    let start
+    const moved = e => Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5
+    canvas.addEventListener('pointerdown', e => {
+      elements.groundPick.hidden = true
+      start = e.isPrimary && e.button === 0 ? {id:e.pointerId, x:e.clientX, y:e.clientY, time:e.timeStamp} : null
+    }, options)
+    canvas.addEventListener('pointermove', e => {
+      if (start && (start.id !== e.pointerId || moved(e))) start = null
+    }, options)
+    canvas.addEventListener('pointercancel', () => { start = null }, options)
+    canvas.addEventListener('pointerup', e => {
+      const tap = start && start.id === e.pointerId && !moved(e) && e.timeStamp - start.time < 500
+      start = null
+      if (!tap) return
+      const rect = canvas.getBoundingClientRect()
+      state.groundHit = state.viewer.pickGround({x:e.clientX - rect.left, y:e.clientY - rect.top})
+      renderPickedGround()
+    }, options)
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape') elements.groundPick.hidden = true
+    }, options)
+  }
+
   function wirePointerInteraction() {
+    wireGroundPick()
     canvas.addEventListener('pointerdown', releaseReadoutSelection)
     state.inputBinding = sdk.viewer.bindInteraction(state.viewer, canvas, {
       earlyMouse: isGlobe,
@@ -568,10 +646,6 @@
   }
 
   function renderStatus(current) {
-    if (isGlobe && current.imageryId && state.attributedImagery !== current.imageryId) {
-      state.attributedImagery = current.imageryId
-      liveReadouts.write(elements.attribution, imageryProfile(current.imageryId).attribution)
-    }
     const view = current.view || {}, eyeMode = view.schema === 'terra.eye-view.v1'
     viewerStatus.updateWalkControls(elements.scenarioControls, state.viewer.camera, view)
     for (const id of ['zoom-in', 'zoom-out', 'top-down', 'tilt-45', 'observe-sun'])
@@ -784,6 +858,7 @@
     if (state.destroyed) return state.closing
     state.destroyed = true
     state.lifetime.abort()
+    state.imageryRequest?.abort()
     state.manifestRequest?.abort()
     if (state.scenarioController) state.scenarioController.abort()
     if (state.statusObserver) state.statusObserver.destroy()
@@ -837,10 +912,14 @@
     wireFlight()
     wireEnvironmentControls()
     wireScenarios()
-    const requestedImagery = parameters.get('imagery') === 'tianditu-img-c'
-      ? 'tianditu-img-c' : 'blue-marble'
+    if (isGlobe) for (const [name, label] of localNames)
+      if (enabled.has(name)) elements.imagery.add(new Option(label, name))
+    const requested = parameters.get('imagery')
+    const requestedImagery = requested === 'tianditu-img-c' || isGlobe && localNames.has(requested)
+      ? requested : 'blue-marble'
     elements.imagery.value = requestedImagery
-    const imagery = imageryProfile(requestedImagery)
+    const imagery = await loadImagery(requestedImagery)
+    if (state.destroyed) return
     state.fault = window.TerraLightweightScenarios.faultControl(browserRequest, setTimeout)
     const options = {
       mode,
@@ -858,6 +937,7 @@
           document.querySelector('script[src*="app.js"]').src, window.location.href).search,
       request: state.fault.request,
       imagery,
+      attributionContainer: elements.attribution,
       viewport: viewport(),
       interaction: { inertiaEnabled: true }
     }
@@ -889,7 +969,6 @@
     if (state.suspended) viewer.pause()
     wirePointerInteraction()
     elements.imagery.disabled = !isGlobe
-    liveReadouts.write(elements.attribution, imagery.attribution)
     state.resizeObserver = new ResizeObserver(resizeViewport)
     state.resizeObserver.observe(canvas)
     window.addEventListener('resize', resizeViewport, {signal: state.lifetime.signal})
@@ -901,6 +980,10 @@
       mode,
       viewer: state.viewer,
       publicHttpAdapter: publicHttp,
+      finishDeviceReport: () => window.TerraLightweightScenarios.finishCapture(viewer, {
+        execution: options.workerUrl && window.Worker ? 'worker' : 'direct',
+        webAssembly: 'WebAssembly', terrainOrigin: location.origin, imageryOrigin: location.origin, destroy
+      }),
       runScenario,
       destroy
     }

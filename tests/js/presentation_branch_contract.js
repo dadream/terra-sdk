@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
-const {textureKeyString:key} = require('../../sdk/js/core/terra_globe_common')
-const {parentTextureTile, descendantTextureTile} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {ImageryPresentation} = require('../reference/sdk/js/imagery/terra_imagery_presentation')
+const {textureKeyString:key} = require('../reference/sdk/js/core/terra_globe_common')
+const {parentTextureTile, descendantTextureTile} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 // Test-only reference: retain the former per-ancestor descendant lists. It is
 // deliberately independent of the new branch summaries used by production.

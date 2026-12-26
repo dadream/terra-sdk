@@ -1,10 +1,10 @@
 const assert=require('assert')
 const path=require('path')
 const {Worker}=require('worker_threads')
-const {TerraAbi}=require('../../adapters/wasm/terra_abi')
-const {TerrainWorkerClient}=require('../../adapters/wasm/terra_worker_client')
-const {WORKER_PROTOCOL}=require('../../adapters/wasm/worker_protocol')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
+const {TerraAbi}=require('../reference/adapters/wasm/terra_abi')
+const {TerrainWorkerClient}=require('../reference/adapters/wasm/terra_worker_client')
+const {WORKER_PROTOCOL}=require('../reference/adapters/wasm/worker_protocol')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
 
 const manifest={formatVersion:1,patchDimension:8,transform:'cylindrical',heightScale:1,
   minimumU:-180,minimumV:-90,maximumU:180,maximumV:90,radius:6378000,
@@ -85,9 +85,9 @@ module.exports=async function verifyAbiTeardown(module,wasmBytes) {
       parentPort.postMessage({readyForInitialize:true})
     })().catch(error=>{throw error})
   `,{eval:true,workerData:{bytes:wasmBytes,manifest,
-    loader:path.resolve(__dirname,'../../adapters/wasm/terra_wasm.js'),
-    abi:path.resolve(__dirname,'../../adapters/wasm/terra_abi.js'),
-    host:path.resolve(__dirname,'../../adapters/wasm/terra_worker_host.js')}})
+    loader:path.resolve(__dirname,'../reference/adapters/wasm/terra_wasm.js'),
+    abi:path.resolve(__dirname,'../reference/adapters/wasm/terra_abi.js'),
+    host:path.resolve(__dirname,'../reference/adapters/wasm/terra_worker_host.js')}})
   let releaseReceipt,actualExit,client
   const ready=new Promise((resolve,reject)=>{worker.once('message',resolve);worker.once('error',reject)})
   try {
@@ -122,7 +122,7 @@ module.exports=async function verifyAbiTeardown(module,wasmBytes) {
 }
 
 if(require.main===module) {
-  const fs=require('fs'),loader=require('../../adapters/wasm/terra_wasm'),bytes=fs.readFileSync(process.argv[2])
+  const fs=require('fs'),loader=require('../reference/adapters/wasm/terra_wasm'),bytes=fs.readFileSync(process.argv[2])
   loader.instantiateTerraWasmBytes(bytes).then(value=>module.exports(value,bytes))
     .catch(error=>{console.error(error);process.exitCode=1})
 }

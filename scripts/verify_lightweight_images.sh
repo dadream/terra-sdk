@@ -9,7 +9,7 @@ BROWSER_BIN=${WEB_SDK_BROWSER_BIN:?Set WEB_SDK_BROWSER_BIN to a Chromium-compati
 PORT=${LIGHTWEIGHT_IMAGE_TEST_PORT:-18768}
 case "${OUTPUT_DIR}" in "${ROOT_DIR}/viewer_verify_output/"*) ;; *) exit 2 ;; esac
 test ! -e "${OUTPUT_DIR}"
-mkdir -p "${OUTPUT_DIR}/site" "${OUTPUT_DIR}/profile"
+mkdir -p "${OUTPUT_DIR}/site"
 
 node - "${ROOT_DIR}" "${OUTPUT_DIR}/site" <<'JS'
 const fs = require('fs'), path = require('path')
@@ -54,9 +54,11 @@ for _ in $(seq 1 50); do
   if curl --silent --fail "http://127.0.0.1:${PORT}/" >/dev/null; then break; fi
   sleep .1
 done
+args=()
+if [ "${LIGHTWEIGHT_IMAGE_HEADED:-0}" = 1 ]; then args+=(--headed 1); fi
 set +e
-node "${ROOT_DIR}/scripts/run_chromium_evidence.js" --browser "${BROWSER_BIN}" \
-  --profile "${OUTPUT_DIR}/profile" --url "http://127.0.0.1:${PORT}/" --local-fixture 1 \
+python3 -B "${ROOT_DIR}/scripts/run_fixture_chromium.py" "${OUTPUT_DIR}" "${BROWSER_BIN}" \
+  --url "http://127.0.0.1:${PORT}/" --local-fixture 1 "${args[@]}" \
   --dom-output "${OUTPUT_DIR}/result.html" --log-output "${OUTPUT_DIR}/browser.log" --timeout 90
 RUNNER_STATUS=$?
 set -e
@@ -68,7 +70,7 @@ import html, json, re, sys
 output = Path(sys.argv[1])
 document = (output / 'result.html').read_text()
 report = json.loads(html.unescape(re.search(r'<pre id="report">(.*?)</pre>', document, re.S).group(1)))
-assert not (output / 'profile').exists()
+assert not Path((output / 'profile-path.txt').read_text()).exists()
 report['processCleanup'] = {'browserStopped': True, 'profileRemoved': True, 'fixtureServerStopped': True}
 report['runnerExitCode'] = int(sys.argv[2])
 (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')

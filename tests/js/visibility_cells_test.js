@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {visibilityCellBounds} = require('../../sdk/js/terrain/visibility_cells')
-const {prepareSurface, createPartitionTask} = require('../../sdk/js/terrain/terra_surface_plan')
-const {relativeProjectionView, rowMajorToWebGlMatrix} = require('../../sdk/js/core/terra_globe_common')
+const {visibilityCellBounds} = require('../reference/sdk/js/terrain/visibility_cells')
+const {prepareSurface, createPartitionTask} = require('../reference/sdk/js/terrain/terra_surface_plan')
+const {relativeProjectionView, rowMajorToWebGlMatrix} = require('../reference/sdk/js/core/terra_globe_common')
 const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
 const frame = {projectionView:identity,cameraPosition:[0,0,0]}, draw={origin:[0,0,0]}
 const viewport={width:128,height:128},cell={scale:4,x:1,y:1}

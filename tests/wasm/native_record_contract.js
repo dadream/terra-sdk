@@ -1,6 +1,6 @@
 const assert = require('assert')
 const fs = require('fs'), path = require('path')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
 
 module.exports = async function verifyNativeRecords(abi, manifest, worker) {
   const ledger = new ResourceLedger(1024 * 1024)

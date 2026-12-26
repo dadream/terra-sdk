@@ -1,6 +1,6 @@
 const assert=require('assert')
-const {WorldDisplayPlan}=require('../../adapters/webgl/world_display_plan')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
+const {WorldDisplayPlan}=require('../reference/adapters/webgl/world_display_plan')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
 
 // The prepared cut declares immutable source strings independently of the
 // display grouping. Transport offsets and visible image goals are not sources.

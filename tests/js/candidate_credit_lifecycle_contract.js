@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
-const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ResourceCache} = require('../reference/sdk/js/resources/resource_cache')
+const {TerraWebGlRenderer} = require('../reference/adapters/webgl/terra_webgl_renderer')
 
 module.exports = async function () {
   // The prepared-target provider isolates the admission boundary. Renderer,

@@ -1,9 +1,9 @@
 const assert = require('assert')
 const {TerrainWorkerHost} = require('./reference/measurement_host_fixture')
-const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {CooperativeTask} = require('../reference/sdk/js/runtime/cooperative_task')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ownPayload} = require('../reference/sdk/js/resources/mesh_ownership')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 // Exercise the actual request handler, not only planImagery: a frozen camera
 // snapshot must accept new planning policy while preserving projection work.

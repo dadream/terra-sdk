@@ -44,10 +44,31 @@ void main(){
   if (sub) {
     samps = 'uniform sampler2D u_texture0, u_old0;'
     rects = 'uniform vec4 u_tile_xform, u_old_xform;'
-    const smp = (n, x) => w2 ? `textureGrad(${n},v_uv*${x}.xy+${x}.zw,dx*${x}.xy,dy*${x}.xy)` : `texture2D(${n},v_uv*${x}.xy+${x}.zw)`
-    body = `${w2 ? 'vec2 dx=dFdx(v_footprint),dy=dFdy(v_footprint);' : ''}
+    // Local log(tan) differences avoid losing subtexel offsets to float
+    // cancellation at deep zoom. tan(a-b) = (tan(a)-t)/(1+t*tan(a)).
+    if (options.mercator) rects += `
+uniform vec4 u_mercator,u_clip;
+float logOnePlus(float v){
+  if(abs(v)>.4)return log(1.+v);
+  float s=v/(2.+v), q=s*s;
+  return 2.*s*(1.+q*(.3333333333+q*(.2+q*(.1428571429+q*(.1111111111+q*.0909090909)))));
+}
+vec2 projected(vec2 uv){
+  vec2 y=clamp(vec2(uv.y,.5),u_mercator.zz,u_mercator.ww);
+  float x=(y.x-y.y)*(.5*u_mercator.x),q=x*x;
+  float t=abs(x)<.1?x*(1.+q*(.3333333333+q*(.1333333333+q*.053968254))):tan(x);
+  return vec2(uv.x,(logOnePlus(u_mercator.y*t)-logOnePlus(-t/u_mercator.y))/u_mercator.x);
+}`
+    const uv = options.mercator ? 'projectedUV' : 'v_uv'
+    const smp = (n, x) => w2 ? `textureGrad(${n},${uv}*${x}.xy+${x}.zw,dx*${x}.xy,dy*${x}.xy)` : `texture2D(${n},${uv}*${x}.xy+${x}.zw)`
+    body = `${options.mercator ? `vec2 projectedUV=projected(v_uv);
+  ${w2 ? 'vec2 dx=dFdx(projectedUV),dy=dFdy(projectedUV);' : ''}
+  if(any(lessThan(v_uv,u_clip.xy))||any(greaterThanEqual(v_uv,u_clip.zw)))discard;` :
+      w2 ? 'vec2 dx=dFdx(v_footprint),dy=dFdy(v_footprint);' : ''}
   vec4 color=${smp('u_texture0', 'u_tile_xform')};
   if(u_mix<1.0)color=mix(${smp('u_old0', 'u_old_xform')},color,u_mix);`
+    if (options.mercator) body += `
+  if(v_uv.y<u_mercator.z||v_uv.y>u_mercator.w)color=vec4(.83,.88,.91,1.);`
   } else {
     samps = 'uniform sampler2D u_texture0,u_old0,u_texture1,u_old1,u_texture2,u_old2,u_texture3,u_old3;'
     rects = 'uniform vec4 u_rect[4],u_old_rect[4];'
@@ -71,6 +92,7 @@ void main(){
   ${options.logDepth ? `${w2 ? 'gl_FragDepth' : 'gl_FragDepthEXT'}=clamp(log2(1.0+v_eye_depth)*u_log_depth,0.0,1.0);` : ''}
 }`
   const names = ['projection', 'origin', 'mix', 'log_depth', 'sun', 'fog', 'light',
+    ...(options.mercator ? ['mercator', 'clip'] : []),
     ...(hc ? ['world', 'radius', 'mode'] : []),
     ...(sub ? ['tile_xform', 'old_xform', 'texture0', 'old0'] : ['rect[0]', 'old_rect[0]', 'texture0', 'texture1', 'texture2', 'texture3', 'old0', 'old1', 'old2', 'old3'])]
   return linkProgram(gl, vs, fs, names, {webgl2:w2, subtile:sub, locations:options.locations})

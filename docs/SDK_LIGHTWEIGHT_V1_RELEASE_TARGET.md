@@ -8,7 +8,7 @@
 
 第三节保留功能放行条件、`703dc82` 的历史缺口以及 [2026-11-28 首次本机交付的回执](SDK_LIGHTWEIGHT_IMPLEMENTATION.md#桌面-web-初版交付2026-11-28)（Web Wasm ABI 52 / Worker 协议 3）。第四节是当时的实施顺序。后续流式体验与 18766 人工签收采用[产品化计划](SDK_LIGHTWEIGHT_PRODUCTIZATION_PLAN.md)的里程碑编号。
 
-设计与工程基线见[轻量级架构设计](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN.md)、[架构复审](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN_GPT_REVIEW.md)和[SDK 发布与验证规范](SDK_RELEASE.md)。
+设计与工程基线见[轻量级架构设计](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN.md)、[架构复审](archive/SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN_GPT_REVIEW.md)和[SDK 发布与验证规范](SDK_RELEASE.md)。
 
 ## 一、版本定位与范围边界
 
@@ -17,7 +17,7 @@
 - 首版在本机 Linux 工作站的**桌面 Chromium** 上验收，使用真实 WebGL 2.0 并验证 WebGL 1.0 回退。当前着色器要求片元 `highp` 浮点精度至少 23 位、至少 8 个片元纹理单元。桌面 Firefox 与 macOS Safari 标为待验证，分别通过实际浏览器的核心功能冒烟后再列入官方支持范围。[着色器能力检查](../adapters/webgl/lightweight_surface.js#L27)
 - 产品 Demo 默认配置 `workerUrl` 使用 **Web Worker**，独立接入也可将其设为 `null` 选择 **Direct 主线程模式**。两条路径共用公共 `TerraViewer` 入口。[浏览器适配器](../adapters/browser/lightweight_viewer.js#L29)
 - **Globe 与 Planar** 分别呈现全球球面和局部平面地形，保持 CBDAM 4-8 菱形 DAG 原生无缝缩放。影像支持 `4×2`、`EPSG:4326`、多层级覆盖和运行时换源。`EPSG:3857` 影像经离线转投影后接入。[离线转换脚本](../scripts/reproject_mercator_tiles.py)
-- 用户可通过**鼠标和公共相机 API** 拖拽、缩放、调整倾角与方位，使用惯性、`flyTo` 和近地下降保护。高程接口包括 `queryTerrain`、`sampleTerrain`、`sampleRenderedSurface`。保留基于 `int8x4` 地表梯度法线的太阳光照、Rayleigh/Mie 大气、距离雾、太阳盘和程序化星空。[公共 API](../sdk/js/api/viewer_api.js) · [地表法线](../sdk/js/terrain/surface_normals.js) · [场景环境](../adapters/webgl/viewer_environment.js)
+- 用户可通过**鼠标和公共相机 API** 拖拽、缩放、调整倾角与方位，使用惯性、`flyTo` 和近地下降保护。高程接口包括 `queryTerrain`、`sampleTerrain`、`sampleRenderedSurface`。保留基于 `int8x4` 地表梯度法线的太阳光照、Rayleigh/Mie 大气、距离雾、太阳盘和程序化星空。[公共 API](../sdk/js/api/viewer_api.js) · [地表法线](../tests/reference/sdk/js/terrain/surface_normals.js) · [场景环境](../adapters/webgl/viewer_environment.js)
 - 从产品站下载的 **Web 发行包**包含同版本的 `terra_browser_bundle.js`、`terra_worker.js`、`terra_sdk.wasm`、`terra_viewer.d.ts` 和 `manifest.json`。清单标明版本、Web Wasm ABI、Worker 协议及逐文件 SHA-256。接入说明给出创建 Viewer 所需的画布、数据源和资产路径。[暂存脚本](../scripts/stage_lightweight_sdk.js) · [类型声明](../sdk/js/api/terra_viewer.d.ts)
 - **本机 `18766` 服务**的 `/demo/globe/` 和 `/demo/planar/` 经公共 API 使用该发行包，提供相机操作和默认折叠的诊断面板。C++14 Native 核心、地形服务、构建器和桌面参考客户端沿用既有零警告回归基线。[产品 Demo](../apps/site/demo/app.js) · [基础回归](../scripts/verify_baseline.sh)
 

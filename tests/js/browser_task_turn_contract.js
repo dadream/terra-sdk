@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {createTaskTurn, setTask, clearTask} = require('../../adapters/browser/task_turn')
+const {createTaskTurn, setTask, clearTask} = require('../reference/adapters/browser/task_turn')
 const {FrameCoordinator} = require('../../sdk/js/runtime/frame_coordinator')
 
 module.exports = async function () {

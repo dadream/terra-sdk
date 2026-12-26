@@ -1,10 +1,10 @@
 const assert=require('assert')
-const surface=require('../../sdk/js/terrain/terra_surface_plan')
+const surface=require('../reference/sdk/js/terrain/terra_surface_plan')
 const {refineMeasurements}=require('../js/reference/measurement_refinement')
 const {ImageryAdapter}=require('../../sdk/js/imagery/terra_imagery_adapter')
-const {adoptMeasurementRows,MeasurementKernel}=require('../../sdk/js/terrain/measurement_rows')
-const {invertMatrix4}=require('../../sdk/js/math/matrix')
-const {ImageryInputWorkspace}=require('../../sdk/js/resources/imagery_input_workspace')
+const {adoptMeasurementRows,MeasurementKernel}=require('../reference/sdk/js/terrain/measurement_rows')
+const {invertMatrix4}=require('../reference/sdk/js/math/matrix')
+const {ImageryInputWorkspace}=require('../reference/sdk/js/resources/imagery_input_workspace')
 
 function drain(iterator){let next;do{next=iterator.next()}while(!next.done);return next.value}
 function equal(a,b,label) {

@@ -37,7 +37,7 @@ const bundle = require('../tests/web_sdk/bundle')(root)
 
 fs.writeFileSync(path.join(generated, 'terra_browser_bundle.js'), bundle)
 // Exercise the exact standalone Worker delivered to SDK consumers.
-fs.copyFileSync(path.join(root, 'workspace_old/package/miniprogram/terra_worker.js'),
+fs.copyFileSync(path.join(root, 'workspace_old/package/reference-miniprogram/terra_worker.js'),
   path.join(generated, 'terra_worker.js'))
 
 const copies = [
@@ -73,7 +73,7 @@ const copies = [
   ['tests/benchmarks/navigation/scenarios.js', 'navigation_scenarios.js'],
   ['testdata/benchmarks/beijing-oblique-reverse-v1.json',
     'fixtures/oblique-reverse.json'],
-  ['workspace_old/package/miniprogram/wasm/terra_sdk.wasm',
+  ['workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm',
     'generated/terra_sdk.wasm'],
   ['testdata/miniprogram/golden/globe_root_0_record.bin',
     'fixtures/globe_root_0_record.bin'],

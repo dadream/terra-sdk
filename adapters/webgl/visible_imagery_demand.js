@@ -3,7 +3,15 @@ const {reuseDemand, rememberDemand} = require('./resident_imagery_demand')
 const {linkProgram} = require('./lightweight_surface')
 const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
 const vert = '#version 300 es\nlayout(location=0)in vec3 pos;layout(location=1)in vec2 uv;uniform mat4 projection;uniform vec3 origin;out vec2 coord;out float eye;void main(){gl_Position=projection*vec4(pos+origin,1.);eye=gl_Position.w;coord=uv;}'
-const frag = '#version 300 es\nprecision highp float;precision highp int;in vec2 coord;in float eye;uniform float texels,depthFactor;uniform uint first,grid;out uvec4 pixel;void main(){float r=gl_FragCoord.w;vec2 dx=(dFdx(coord*r)-coord*dFdx(r))/r,dy=(dFdy(coord*r)-coord*dFdy(r))/r;float a=dot(dx,dx),b=dot(dy,dy),c=dot(dx,dy),e=sqrt(.5*(a+b+length(vec2(a-b,2.*c))))/(abs(dx.x*dy.y-dx.y*dy.x)*texels);uint bx=min(grid-1u,uint(max(coord.x,0.)*float(grid))),by=min(grid-1u,uint(max(coord.y,0.)*float(grid))),t=first+by*grid+bx,h=packHalf2x16(vec2(e,0.))&65535u;if(unpackHalf2x16(h).x<e)++h;pixel=uvec4(t&255u,t>>8u,h&255u,h>>8u);gl_FragDepth=depthFactor>0.?clamp(log2(1.+eye)*depthFactor,0.,1.):gl_FragCoord.z;}'
+const fragment = mercator => `#version 300 es
+precision highp float;precision highp int;in vec2 coord;in float eye;${mercator ? 'uniform vec4 patchBounds;' : ''}
+uniform float texels,depthFactor;uniform uint first,grid;out uvec4 pixel;void main(){float r=gl_FragCoord.w;vec2 dx=(dFdx(coord*r)-coord*dFdx(r))/r,dy=(dFdy(coord*r)-coord*dFdy(r))/r;
+// Differentiate continuous source UV while keeping the geographic grid
+// for binning. The largest inverse singular value covers both axes.
+${mercator ? 'float scale=1./cos(clamp(patchBounds.x-coord.y*patchBounds.y,-1.48442223,1.48442223));dx.y*=scale;dy.y*=scale;' : ''}
+float a=dot(dx,dx),b=dot(dy,dy),c=dot(dx,dy),e=sqrt(.5*(a+b+length(vec2(a-b,2.*c))))/(abs(dx.x*dy.y-dx.y*dy.x)*texels);uint bx=min(grid-1u,uint(max(coord.x,0.)*float(grid))),by=min(grid-1u,uint(max(coord.y,0.)*float(grid))),t=first+by*grid+bx,h=packHalf2x16(vec2(e,0.))&65535u;if(unpackHalf2x16(h).x<e)++h;pixel=uvec4(t&255u,t>>8u,h&255u,h>>8u);
+${mercator ? 'if(coord.y<patchBounds.z||coord.y>patchBounds.w)pixel=uvec4(255u,255u,0u,0u);' : ''}
+gl_FragDepth=depthFactor>0.?clamp(log2(1.+eye)*depthFactor,0.,1.):gl_FragCoord.z;}`
 const halfVal = c => { const e = c >> 10, f = c & 1023; return e ? (1 + f / 1024) * 2 ** (e - 15) : f * 2 ** -24 }
 
 // Only the four cached quadrant bounds use capture slots. The fine grid
@@ -40,7 +48,8 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false, cacheQuadran
       throw Object.assign(Error('Stale'), {name: 'AbortError'})
   }
   const rows = plan.resolved, {width: w, height: h} = sc.view, pxB = w * h * 4
-  let slots = 0, count = 0, cacheable = true
+  const mercator = !!sc.adapter?.mercator
+  let slots = 0, count = 0, cacheable = !mercator
   for (const d of rows) {
     if (!Number.isInteger(d.slot) || d.slot < 0 || d.slot >= 131072) return null
     slots = Math.max(slots, d.slot + 1)
@@ -133,9 +142,11 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false, cacheQuadran
   }
   try {
     cur()
-    if (!hal.programs.has(measureImagery))
-      hal.programs.set(measureImagery, linkProgram(G, vert, frag, ['projection', 'origin', 'texels', 'depthFactor', 'first', 'grid']))
-    const {program:pg, uniforms:L} = hal.programs.get(measureImagery)
+    const key = mercator ? fragment : measureImagery
+    if (!hal.programs.has(key))
+      hal.programs.set(key, linkProgram(G, vert, fragment(mercator), ['projection', 'origin', 'texels', 'depthFactor', 'first', 'grid',
+        ...(mercator ? ['patchBounds'] : [])]))
+    const {program:pg, uniforms:L} = hal.programs.get(key)
     fb = G.createFramebuffer(); col = G.createRenderbuffer(); dep = G.createRenderbuffer(); pk = G.createBuffer(); vao = G.createVertexArray()
     if (!fb || !col || !dep || !pk || !vao) throw Error('a')
     G.bindFramebuffer(G.FRAMEBUFFER, fb)
@@ -161,6 +172,10 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false, cacheQuadran
           subIndex[d.slot] = next++
         }
         for (let a = 0; a < 3; ++a) org[a] = d.anchorOrigin[a] - eye[a]
+        if (mercator) {
+          const {north, span, uniforms} = d.mercator
+          G.uniform4f(L.patchBounds, north, span, uniforms[2], uniforms[3])
+        }
         G.uniform3fv(L.origin, org); G.uniform1ui(L.first, 1 + b * subIndex[d.slot])
         G.bindBuffer(G.ARRAY_BUFFER, hal.resource(d.positions, 'buffer').native); G.vertexAttribPointer(0, 3, G.FLOAT, false, d.shaded ? 16 : 0, 0)
         G.bindBuffer(G.ARRAY_BUFFER, hal.resource(d.uv, 'buffer').native); G.vertexAttribPointer(1, 2, G.FLOAT, false, 0, 0)
@@ -173,7 +188,7 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false, cacheQuadran
     cur(); G.bindFramebuffer(G.FRAMEBUFFER, fb); G.bindBuffer(G.PIXEL_PACK_BUFFER, pk)
     G.readPixels(0, 0, w, h, G.RGBA_INTEGER, G.UNSIGNED_BYTE, 0); G.bindBuffer(G.PIXEL_PACK_BUFFER, null); G.bindFramebuffer(G.FRAMEBUFFER, null)
     await drain(); cur()
-    const max = new Uint16Array(cells), pixels = new Uint32Array(cells), ck = new Uint8Array(ckB); let cov = 0
+    const max = new Uint16Array(cells), pixels = new Uint32Array(cells), ck = new Uint8Array(ckB); let cov = 0, polarPixels = 0
     // RGBA8UI encodes two little-endian 16-bit words. Read them from
     // the charged scratch buffer without copying or unpacking four bytes.
     const pairs = littleEndian ? new Uint16Array(ck.buffer) : null
@@ -185,16 +200,20 @@ async function measureImagery(sc, cap, wk, ver, {cacheOnly = false, cacheQuadran
         const end = Math.min(start + block, n)
         for (let j = start; j < end; j += 4) {
           const t = pairs ? pairs[j >> 1] : ck[j] + ck[j + 1] * 256; if (!t) continue
+          // The product of draw count and grid area is a multiple of four
+          // strictly below 65536, leaving this tag for opaque polar caps.
+          if (t === 65535 && mercator) { ++polarPixels; continue }
           const v = pairs ? pairs[(j >> 1) + 1] : ck[j + 2] + ck[j + 3] * 256; if (t > max.length || !v || v >= 0x7c00) throw Error('s')
           ++cov; ++pixels[t - 1]; if (v > max[t - 1]) max[t - 1] = v
         }
         if (performance.now() - slice >= 1 && o + end < pxB) { await turn(); cur(); slice = performance.now() }
       }
     }
-    cur(); if (!cov || G.getError() !== G.NO_ERROR) throw Error('m')
+    cur(); if (!(cov + polarPixels) || G.getError() !== G.NO_ERROR) throw Error('m')
     chk = true
     const {errors, subErrors} = unpackFeedback(max, g, subIndex)
     result = {errors, subErrors, pixels, subIndex, subGrid: g, release() { if (ret) { ret = false; pl.surfaceWorkBytes -= outB; pl.wake() } }}
+    if (mercator) result.polarPixels = polarPixels
   } catch (e) {
     failure = e
   } finally {

@@ -2,6 +2,8 @@ const assert = require('assert')
 
 const { TerraInteractionController } = require(
   '../../sdk/js/interaction/terra_interaction_controller')
+const {bindInteraction} = require('../../adapters/browser/interaction')
+const {TerraMiniProgramInteractionAdapter} = require('../../adapters/miniprogram/terra_miniprogram_interaction')
 
 class FrameClock {
   constructor() {
@@ -153,6 +155,88 @@ function testPinchAndPointerRestart() {
   value.clock.tick()
   assert.strictEqual(value.camera.changes.length, 2)
   assert.strictEqual(value.camera.changes[1].xPixels, 10)
+}
+
+function testTouchTransitions() {
+  const {controller, camera, clock, events} = create({inertiaEnabled: false})
+  const both = [pointer(1, 0, 0), pointer(2, 100, 0)]
+  controller.begin({pointers: both, timeMs: 0})
+  // Pure rotation changes neither the midpoint nor the span.
+  controller.update({pointers: [pointer(2, 50, 50), pointer(1, 50, -50)], timeMs: 10})
+  clock.tick()
+  assert.strictEqual(camera.changes[0].headingDegrees, 90)
+  assert.strictEqual(camera.changes[0].zoomScale, 1)
+  assert.strictEqual(camera.changes[0].tiltDegrees, 0)
+  controller.end({pointers:[pointer(2, 50, 50)], timeMs: 18})
+  controller.update({pointers:[pointer(2, 56, 50)], timeMs: 27})
+  controller.end({pointers: [], timeMs: 30})
+  assert.strictEqual(camera.changes[1].xPixels, 6)
+  assert.strictEqual(camera.changes[1].panAnchor.x, 50)
+  controller.begin({pointers: both, timeMs: 32})
+  controller.end({pointers: [both[0]], timeMs: 35})
+  controller.end({pointers: [], timeMs: 40})
+  assert(!events.some(event => event.type === 'tap'), 'Pinch release must not select the map')
+  controller.begin({pointers: both, timeMs: 50})
+  controller.update({pointers: [pointer(1, -15, 1), pointer(2, 115, -1)], timeMs: 60})
+  clock.tick()
+  assert.strictEqual(camera.changes[2].headingDegrees, 0)
+  assert.strictEqual(camera.changes[2].tiltDegrees, 0)
+  assert.deepStrictEqual(camera.changes[2].anchor, {x: 50, y: 0})
+  controller.destroy()
+}
+
+function testBrowserAndMiniTouch() {
+  const {controller, camera, clock} = create({inertiaEnabled: false})
+  const listeners = new Map(), captured = new Set()
+  const canvas = {style: {touchAction: 'pan-y'}, getBoundingClientRect: () => ({left: 15, top: 40}),
+    addEventListener(name, fn) { listeners.set(name, fn) }, removeEventListener(name) { listeners.delete(name) },
+    setPointerCapture(id) { captured.add(id) }, hasPointerCapture(id) { return captured.has(id) },
+    releasePointerCapture(id) { captured.delete(id) }}
+  const binding = bindInteraction({interaction: controller}, canvas, {now: () => clock.time})
+  const send = (name, pointerId, x, y) => listeners.get(name)({pointerId, pointerType: 'touch',
+    clientX: x + 15, clientY: y + 40, timeStamp: clock.time, preventDefault() {}})
+  assert.strictEqual(canvas.style.touchAction, 'none')
+  send('pointerdown', 1, 0, 40); send('pointerdown', 2, 100, 40)
+  send('pointermove', 1, 0, 30); send('pointermove', 2, 100, 30); clock.tick()
+  assert.strictEqual(camera.changes[0].tiltDegrees, 2)
+  assert.strictEqual(camera.changes[0].headingDegrees, 0)
+  assert.strictEqual(camera.changes[0].yPixels, 0)
+  send('pointerup', 1, 0, 30)
+  send('pointermove', 2, 110, 30); clock.tick()
+  assert.strictEqual(camera.changes[1].xPixels, 10)
+  send('pointercancel', 2, 110, 30)
+  send('pointerdown', 1, 0, 50); send('pointerdown', 2, 100, 50)
+  send('pointermove', 1, 0, 18); send('pointermove', 2, 100, 18); clock.tick()
+  assert.strictEqual(camera.changes[2].tiltDegrees, 6.4)
+  assert.strictEqual(camera.changes[2].headingDegrees, 0)
+  send('pointercancel', 1, 0, 18)
+  binding.destroy()
+  assert.strictEqual(canvas.style.touchAction, 'pan-y')
+  assert.strictEqual(captured.size + listeners.size + clock.callbacks.size, 0)
+  const adapter = new TerraMiniProgramInteractionAdapter(controller, {canvasRect: () => ({left: 15, top: 40})})
+  adapter.begin({touches: [{identifier: 2, clientX: 15, clientY: 50}], timeStamp: 80})
+  adapter.begin({touches: [{identifier: 2, x: 0, y: 10}, {identifier: 3, x: 100, y: 10}], timeStamp: 85})
+  adapter.update({touches: [{identifier: 2, clientX: 5, clientY: 50},
+    {identifier: 3, clientX: 125, clientY: 50}, {identifier: 4, x: 120, y: 11}], timeStamp: 98})
+  adapter.end({touches: [{identifier: 2, x: -10, y: 10}], timeStamp: 105})
+  assert.deepStrictEqual(camera.changes[3].anchor, {x: 50, y: 10})
+  assert.strictEqual(camera.changes[3].zoomScale, 100 / 120)
+  adapter.destroy(); controller.destroy()
+}
+
+function testRefreshIndependentInertia() {
+  function travel(hz) {
+    const {controller, camera, clock} = create()
+    controller.begin({pointers: [pointer(1, 0, 0)], timeMs: 0})
+    controller.update({pointers: [pointer(1, 25, 0)], timeMs: 16})
+    controller.end({pointers: [], timeMs: 16})
+    for (let i = 0; i < hz; ++i) clock.tick(1000 / hz)
+    assert.strictEqual(clock.callbacks.size, 0)
+    controller.destroy()
+    return camera.changes.reduce((total, change) => total + change.xPixels, 0)
+  }
+  assert(Math.abs(travel(60) - travel(120)) < 1e-8)
+  assert(Math.abs(travel(90) - travel(144)) < 1e-8)
 }
 
 function testLookAndCancel() {
@@ -341,6 +425,9 @@ function main() {
   testTapDoesNotActivateInteraction()
   testMergedInputPreservesDisplacement()
   testPinchAndPointerRestart()
+  testTouchTransitions()
+  testBrowserAndMiniTouch()
+  testRefreshIndependentInertia()
   testLookAndCancel()
   testFiniteInertiaAndNewTouchCancellation()
   testHeldDragDoesNotRestartInertia()

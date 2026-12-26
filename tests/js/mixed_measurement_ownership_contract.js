@@ -1,7 +1,7 @@
 const assert=require('assert')
 const {patch,surface}=require('./terrain_surface_fixture')
 const {REGION_BYTES,adoptMeasurementRows,ownMeasurements,releaseMeasurements,writeMeasurementRow,
-  measurementLease}=require('../../sdk/js/terrain/measurement_rows')
+  measurementLease}=require('../reference/sdk/js/terrain/measurement_rows')
 
 module.exports=async function({Renderer,FakeGl,FakeCanvas,frame,replacementPresentation,settle}) {
   const lower=[[0,0],[1,0],[0,1]],upper=[[1,1],[0,1],[1,0]]

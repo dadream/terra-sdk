@@ -1,11 +1,11 @@
 const assert = require('assert')
 const fs = require('fs'), path = require('path')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
 const {ImageryAdapter} = require('../../sdk/js/imagery/terra_imagery_adapter')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
-const {invertMatrix4} = require('../../sdk/js/math/matrix')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {NativePayloadBudget} = require('../reference/sdk/js/resources/native_payload_budget')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
+const {invertMatrix4} = require('../reference/sdk/js/math/matrix')
 const preparedSurface = require('./prepared_surface_contract')
 
 // Exercise the successor forecast on actual oblique-view terrain, including
@@ -48,7 +48,7 @@ module.exports = async function verifyPreparedNavigation(module) {
       invertMatrix4(packet.frame.projectionView))
     const draws = packet.draws.filter(draw => !(draw.flags & 1)).map(draw => adapter.prepareDraw(draw))
     const measured = new Map()
-    const {preparedSurfaceBytes} = require('../../adapters/wasm/prepared_surface')
+    const {preparedSurfaceBytes} = require('../reference/adapters/wasm/prepared_surface')
     const measure = (draw, mesh) => {
       const model = surface.prepareSurface(mesh.positions, mesh.textureUv, indices, draw.firstIndex, draw.indexCount)
       return {...surface.measureSurface(model, draw.origin, context, true), bounds:model.bounds, hull:model.hull}

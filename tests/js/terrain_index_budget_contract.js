@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {GlSubmission, UploadBudget} = require('../../adapters/webgl/gl_allocation')
-const {ownIndices} = require('../../sdk/js/resources/mesh_indices')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {GlSubmission, UploadBudget} = require('../reference/adapters/webgl/gl_allocation')
+const {ownIndices} = require('../reference/sdk/js/resources/mesh_indices')
 
 module.exports = function verifyTerrainIndices({Renderer, AsyncGl, FakeCanvas, draw}) {
   const ledger = new ResourceLedger(1000), gl = new AsyncGl()

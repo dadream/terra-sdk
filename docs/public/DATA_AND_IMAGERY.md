@@ -1,0 +1,66 @@
+# 数据与影像接入
+
+## 选择地形
+
+使用已部署的 Terra v1 服务时，传入 `serviceOrigin` 与 `manifestPath`，或直接提供清单 `manifest`。检查数据集标识、地形变换、根记录与细节记录地址。地形与影像可以来自不同服务。若清单在 `availability.data_max_level` 声明地形上限，且调用方也提供 `terrainDataMaxLevel`，取较小值。未知时省略。不要把影像最高层级填成地形上限。
+
+仅需影像时，Globe 可传 `terrain: false`，同时提供具有纹理描述的图源。不要再传地形清单、清单路径、数据集或地形上限。此模式在本地使用半径 6,378,137 米的零高程球面。真实服务失败时 SDK 不自动进入此模式。Planar 仍需对应的平面数据。
+
+## 选择图源
+
+| 数据网格 | 配置 |
+| --- | --- |
+| 经纬度 | 沿用清单中匹配的 `EPSG:4326`、`EPSG:4490` 或 `CRS:84` 描述，可使用 `createTmsImagerySource` 或 `createWmtsImagerySource`。检查原点、层级偏移、矩阵标识和范围 |
+| EPSG:3857 XYZ | 使用 `createXyzImagerySource`。列号 x 自西向东，行号 y 自北向南，服务 z 从 0 或 1 开始，方形瓦片为 256 或 512 像素 |
+| EPSG:3857 QuadKey | 在同一个工厂中使用 `{quadkey}`，不要再混用 z/x/y。默认从服务 z1 开始。若模板需要 `{s}` 或 `{subdomain}`，提供 `subdomains` 列表 |
+| Bing Imagery Metadata | 把已获授权的元数据对象或支持取消的加载器交给异步工厂。动态提供商署名随可见瓦片更新 |
+
+经纬度和墨卡托采用不同矩阵。不能靠交换 x、y 把一种投影当作另一种。Mercator 纬度有效范围约为南北 85.051129°。日界线按经度环绕，行号不环绕。使用 HTTPS、回环 HTTP 或站点根相对路径。
+
+### MapServer 行列次序
+
+先从服务描述中核实空间参考、层级、瓦片宽高和版权。示例假设宿主提供同源的 EPSG:3857 服务，并保留有效的缺图标志。
+
+```js
+import {createXyzImagerySource} from '@terra/sdk'
+
+function worldImagery(description) {
+  const {tileInfo, copyrightText} = description
+  const levels = tileInfo.lods
+  return createXyzImagerySource({
+    id: 'world-imagery', projection: 'EPSG:3857',
+    url: '/imagery/world/MapServer/tile/{z}/{y}/{x}?blankTile=false',
+    minimumLevel: levels[0].level, maximumLevel: levels[levels.length - 1].level,
+    tileSize: tileInfo.cols, attribution: copyrightText
+  })
+}
+```
+
+### 使用宿主的元数据服务
+
+```js
+import {createBingMapsImagerySource} from '@terra/sdk'
+
+async function switchToAerial(viewer, signal) {
+  const source = await createBingMapsImagerySource({
+    id: 'aerial', culture: 'zh-Hans', signal,
+    async metadata({signal}) {
+      const response = await fetch('/imagery/aerial/metadata', {signal})
+      if (!response.ok) throw Object.assign(Error('元数据不可用'), {status: response.status})
+      return response.json()
+    }
+  })
+  if (!signal.aborted) viewer.imagery.setSource(source)
+}
+```
+
+由宿主持有 `AbortController`，换源或销毁前取消仍在飞行中的发现请求。服务返回官方结构的 `resourceSets[].resources[]`，其中包含有效模板、子域、宽高和层级。保留 `copyright`、`imageryProviders`、覆盖范围与层级。每个图源使用稳定且不同的 ID。
+
+## 鉴权、署名和故障排查
+
+- 服务访问由宿主安排。把长期密钥放在服务端，向浏览器返回可公开的模板或同源瓦片路径。代理应限制目标、请求数量、尺寸和超时。跨域服务需允许读取相应响应头。
+- 默认 Web 角标使用画布父容器。可通过 `attributionContainer` 指定专用文本节点。自定义 UI 时依据 `viewer.getStatus().imageryAttributions` 展示屏幕上实际图源的署名，并按供应商要求补齐标识和其他信息。
+- `X-VE-Tile-Info: no-tile` 与 `blank-tile: true` 可标明无图。细节缺失时允许显示同源父级。若根覆盖缺失，先核查图层、最低层和寻址。不要把未知的占位图或认证错误缓存为有效影像。
+- 401/403 先核实访问权限。429 查看重试提示。超时和 5xx 暂停后再试，避免无限重建 Viewer。完整性排查要同时核对实际显示源、署名、覆盖和最终精度。
+
+[返回快速上手](QUICKSTART.md) · [架构](ARCHITECTURE.md)

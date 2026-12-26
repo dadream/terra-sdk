@@ -1,14 +1,14 @@
 const path = require('path')
 const {Worker} = require('worker_threads')
-const {TerraAbi} = require('../../../adapters/wasm/terra_abi')
-const {TerrainWorkerClient} = require('../../../adapters/wasm/terra_worker_client')
-const loader = require('../../../adapters/wasm/terra_wasm')
+const {TerraAbi} = require('../../reference/adapters/wasm/terra_abi')
+const {TerrainWorkerClient} = require('../../reference/adapters/wasm/terra_worker_client')
+const loader = require('../../reference/adapters/wasm/terra_wasm')
 
 // Each contract owns its actual Wasm instance or protocol Worker and awaits
 // termination in finally. No shared controller or synthetic native owner.
 module.exports = async function createOwner(bytes, worker) {
   if (!worker) return new TerraAbi(await loader.instantiateTerraWasmBytes(bytes))
-  const host=path.resolve(__dirname,'../../../adapters/wasm/terra_worker_host')
+  const host=path.resolve(__dirname,'../../reference/adapters/wasm/terra_worker_host')
   const thread=new Worker(`
     const {parentPort, MessageChannel}=require('worker_threads')
     const scope={MessageChannel,postMessage:(value,transfer)=>parentPort.postMessage(value,transfer)}

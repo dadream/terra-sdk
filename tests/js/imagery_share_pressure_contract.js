@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {textureByteSize} = require('../../adapters/webgl/texture_store')
+const {textureByteSize} = require('../reference/adapters/webgl/texture_store')
 
 // A plan can outlive the free capacity which originally funded its growth.
 // Reproduce the idle complete-group refusal without a browser or network.

@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {PartitionPublication} = require('../../adapters/webgl/partition_publication')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
+const {PartitionPublication} = require('../reference/adapters/webgl/partition_publication')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
 
 module.exports = function verifyDependencies() {
   const geometry = new Map(), images = new Set(['ready'])

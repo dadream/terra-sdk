@@ -5,6 +5,10 @@ interaction and camera motion. UI features are consumers of those capabilities.
 This document records implementation boundaries and evidence, not a claim of
 Google Earth equivalence or completed performance acceptance.
 
+For current implementation paths see the [lightweight architecture](public/ARCHITECTURE.md).
+The following implementation inventory dates to November. Historical modules
+are preserved under [tests/reference](../tests/reference/README.md).
+
 ## Ownership and execution
 
 | Owner | Current implementation | Contract |

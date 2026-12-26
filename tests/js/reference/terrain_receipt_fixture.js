@@ -1,4 +1,4 @@
-const {membershipDigest,drawMembership,copyReceipt}=require('../../../sdk/js/terrain/terrain_input_diagnostics')
+const {membershipDigest,drawMembership,copyReceipt}=require('../../reference/sdk/js/terrain/terrain_input_diagnostics')
 
 function selectionReceipt(draws=[],options={}) {
   const all=membershipDigest(draws)

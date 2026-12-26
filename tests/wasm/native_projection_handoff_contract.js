@@ -1,10 +1,10 @@
 const assert=require('assert'),fs=require('fs'),path=require('path')
-const {TerraAbi}=require('../../adapters/wasm/terra_abi')
-const {LocalTerrainExecution}=require('../../adapters/wasm/local_terrain_execution')
-const {MeshFrames}=require('../../sdk/js/terrain/terra_mesh_frames')
+const {TerraAbi}=require('../reference/adapters/wasm/terra_abi')
+const {LocalTerrainExecution}=require('../reference/adapters/wasm/local_terrain_execution')
+const {MeshFrames}=require('../reference/sdk/js/terrain/terra_mesh_frames')
 const {cameraSnapshot}=require('../../sdk/js/camera/terra_camera_snapshot')
-const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
-const {Cleanup}=require('../../sdk/js/runtime/cleanup')
+const {releaseMeasurements}=require('../reference/sdk/js/terrain/measurement_rows')
+const {Cleanup}=require('../reference/sdk/js/runtime/cleanup')
 
 // Force suspension before any Native fitting, then change the view. Observe
 // the actual matrix and revision entering real Wasm, not just reply labels.

@@ -1,8 +1,8 @@
 const assert = require('assert')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
 const {ImageryAdapter} = require('../../sdk/js/imagery/terra_imagery_adapter')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {NativePayloadBudget} = require('../reference/sdk/js/resources/native_payload_budget')
 
 module.exports = async function (module, manifest) {
   const abi = new TerraAbi(module), ledger = new ResourceLedger(16 * 1024 * 1024)

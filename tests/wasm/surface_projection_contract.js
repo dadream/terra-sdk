@@ -1,12 +1,12 @@
 const assert=require('assert'),fs=require('fs'),path=require('path')
-const loader=require('../../adapters/wasm/terra_wasm')
-const {TerraAbi}=require('../../adapters/wasm/terra_abi')
-const {preparedSurfaceBytes}=require('../../adapters/wasm/prepared_surface')
-const {triangles}=require('../../sdk/js/terrain/surface_preparation')
-const {projectTriangle,clipTriangle}=require('../../sdk/js/terrain/triangle_projection')
-const {triangleDensity}=require('../../sdk/js/terrain/triangle_density')
-const {backFacing}=require('../../sdk/js/terrain/surface_facing')
-const {compactRegions}=require('../js/reference/compact_regions_reference')
+const loader=require('../reference/adapters/wasm/terra_wasm')
+const {TerraAbi}=require('../reference/adapters/wasm/terra_abi')
+const {preparedSurfaceBytes}=require('../reference/adapters/wasm/prepared_surface')
+const {triangles}=require('../reference/sdk/js/terrain/surface_preparation')
+const {projectTriangle,clipTriangle}=require('../reference/sdk/js/terrain/triangle_projection')
+const {triangleDensity}=require('../reference/sdk/js/terrain/triangle_density')
+const {backFacing}=require('../reference/sdk/js/terrain/surface_facing')
+const {compactRegions}=require('../reference/tests/js/reference/compact_regions_reference')
 const limit=16*1024*1024
 function equal(a,b,label) {
   if(a===0&&b===0){assert(Object.is(a,b),label+' signed zero');return}

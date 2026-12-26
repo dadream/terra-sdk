@@ -872,16 +872,34 @@ def run_self_test():
 
 def main(argv):
     parser = argparse.ArgumentParser(
-        description="Validate local WeChat Mini Program M1/M6/M7 device evidence.")
+        description="Validate R4a lightweight Mini Program and H5 evidence or a legacy device milestone.")
     parser.add_argument("--evidence-dir", default="testdata/miniprogram/evidence/local",
                         help="ignored local evidence directory")
-    parser.add_argument("--milestones", default="M1,M6,M7",
-                        help="comma-separated milestones; later milestones include prerequisites")
+    parser.add_argument("--milestones", default="R4A",
+                        help="R4A, R4A-MINI, R4A-H5, or explicit legacy M1,M6,M7")
+    parser.add_argument("--release-dir", default=str(Path(__file__).resolve().parents[1] /
+                        "viewer_verify_output/lightweight_batch/verified-release"),
+                        help="staged lightweight release containing manifest.json")
     parser.add_argument("--summary", default=None,
-                        help="write JSON summary here (defaults inside evidence dir)")
+                        help="write JSON summary here (R4a defaults to stdout only)")
     parser.add_argument("--self-test", action="store_true",
                         help="run an isolated synthetic verifier test")
     args = parser.parse_args(argv)
+
+    if args.milestones.upper().startswith("R4A"):
+        import lightweight_device_evidence as mobile
+        mode = args.milestones.upper()
+        if mode not in mobile.TARGETS:
+            parser.error("expected R4A, R4A-MINI or R4A-H5")
+        if args.self_test:
+            mobile.self_test()
+            print("R4a verifier contract self-test passed. No device evidence was generated.")
+            return 0
+        summary = mobile.verify(args.evidence_dir, args.release_dir, mode)
+        if args.summary:
+            write_json_file(Path(args.summary), summary)
+        print(json.dumps(summary, indent=2))
+        return {"passed": 0, "failed": 1, "pending": 2}[summary["status"]]
 
     if args.self_test:
         run_self_test()

@@ -1,6 +1,6 @@
 const fs = require('fs'), path = require('path'), assert = require('assert')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
-const {surfaceIds} = require('../../sdk/js/terrain/surface_replacement')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
+const {surfaceIds} = require('../reference/sdk/js/terrain/surface_replacement')
 const root = fs.readFileSync(path.join(__dirname, '../../testdata/miniprogram/golden/globe_root_0_record.bin'))
 const detail = fs.readFileSync(path.join(__dirname, '../../testdata/miniprogram/golden/globe_patch_record.bin'))
 const budget = {maximumChangeCount:32,maximumPriorityUpdateCount:256,maximumElapsedMs:0,meshBudgetBytes:16*1024*1024}

@@ -1,8 +1,8 @@
 const assert = require('assert')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
-const {ImageryPreparation} = require('../../adapters/wasm/imagery_preparation')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
+const {ImageryPreparation} = require('../reference/adapters/wasm/imagery_preparation')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports = async function(module, manifest) {
   const abi = new TerraAbi(module), ledger = new ResourceLedger(32 * 1024 * 1024)

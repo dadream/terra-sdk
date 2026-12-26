@@ -1,4 +1,4 @@
-const host=require('../../../adapters/wasm/terra_worker_host')
+const host=require('../../reference/adapters/wasm/terra_worker_host')
 const {measurementFactory}=require('./measurement_production')
 const {installReceiptFixture}=require('./terrain_receipt_fixture')
 const prepare=options=>({...options,abi:options.abi&&installReceiptFixture(options.abi),measurementFactory})

@@ -1,8 +1,8 @@
 const assert=require('assert')
 const {FakeGl,FakeCanvas}=require('./support/webgl_fixture')
-const {descendantTextureTile}=require('../../sdk/js/imagery/terra_texture_tiles')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-const {GlSubmission}=require('../../adapters/webgl/gl_allocation')
+const {descendantTextureTile}=require('../reference/sdk/js/imagery/terra_texture_tiles')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+const {GlSubmission}=require('../reference/adapters/webgl/gl_allocation')
 
 module.exports=function(Renderer) {
   const gl=new FakeGl(),r=new Renderer(new FakeCanvas(gl),{urlForTile:()=>null})
@@ -51,4 +51,4 @@ module.exports=function(Renderer) {
   } finally {r.destroy()}
   assert.strictEqual(r.resourceLedger.bytes,0,'Coverage metadata or submitted imagery leaked')
 }
-if(require.main===module)module.exports(require('../../adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
+if(require.main===module)module.exports(require('../reference/adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)

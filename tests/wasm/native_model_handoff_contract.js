@@ -1,7 +1,7 @@
 const assert=require('assert')
-const {NativeMeasurementProduction}=require('../../adapters/wasm/native_measurement_production')
-const {ownMesh}=require('../../sdk/js/resources/mesh_ownership')
-const {projectionContext}=require('../../sdk/js/terrain/terra_surface_plan')
+const {NativeMeasurementProduction}=require('../reference/adapters/wasm/native_measurement_production')
+const {ownMesh}=require('../reference/sdk/js/resources/mesh_ownership')
+const {projectionContext}=require('../reference/sdk/js/terrain/terra_surface_plan')
 
 // Real models, measurements and credits; only the CPU consumer wrappers are
 // duplicated. Refused successors and pressure must not retain a Native model.

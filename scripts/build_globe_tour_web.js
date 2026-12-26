@@ -29,7 +29,7 @@ removeTree(output)
 fs.mkdirSync(generated, { recursive: true })
 fs.mkdirSync(data, { recursive: true })
 
-const { browserBundle, workerBundle } = require('./sdk_modules')
+const { browserBundle, workerBundle } = require('./reference_sdk_modules')
 const bundle = browserBundle(root)
 
 fs.writeFileSync(path.join(generated, 'terra_browser_bundle.js'), bundle)
@@ -38,7 +38,7 @@ const copies = [
   ['tests/globe_tour_web/index.html', 'index.html'],
   ['tests/globe_tour_web/styles.css', 'styles.css'],
   ['tests/globe_tour_web/app.js', 'app.js'],
-  ['workspace_old/package/miniprogram/wasm/terra_sdk.wasm',
+  ['workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm',
     'generated/terra_sdk.wasm'],
   ['testdata/tours/suzhou-gardens-bicycle.v1.json',
     'data/suzhou-gardens-bicycle.v1.json']

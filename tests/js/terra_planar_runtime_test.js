@@ -1,8 +1,8 @@
 const nativeFixture = require('./reference/native_mesh_fixture')
 const assert = require('assert')
 
-const common = require('../../sdk/js/core/terra_globe_common')
-const runtimeModule = require('../../adapters/wasm/terra_globe_runtime')
+const common = require('../reference/sdk/js/core/terra_globe_common')
+const runtimeModule = require('../reference/adapters/wasm/terra_globe_runtime')
 
 function manifest() {
   return {

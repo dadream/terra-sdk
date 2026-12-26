@@ -223,6 +223,7 @@ class CandidateChecks(unittest.TestCase):
 
     def test_same_web_download(self):
         files = {k: 'a' * 64 for k in WEB_FILES}
+        files['LICENSE'] = hashlib.sha256((ROOT / 'sdk/LICENSE').read_bytes()).hexdigest()
         package = dict(schema='terra.web-release.v1', abi=55, protocol=9,
                        files={k: v for k, v in files.items() if k != 'manifest.json'})
         manifest = dict(schema='terra.lightweight-release.v1', abi=55, protocol=9,
@@ -234,6 +235,11 @@ class CandidateChecks(unittest.TestCase):
             self.assertFalse(download_evidence(manifest, files, package, product, product, {**product, **change}))
         self.assertFalse(download_evidence(dict(manifest, id='c' * 64), files, package, product, product, product))
         package['files']['README.md'] = 'c' * 64
+        self.assertFalse(download_evidence(manifest, files, package, product, product, product))
+        files['LICENSE'] = 'a' * 64
+        package['files'] = {k: v for k, v in files.items() if k != 'manifest.json'}
+        manifest['files'] = {'web/' + k: v for k, v in files.items()}
+        manifest['id'] = hashlib.sha256(json.dumps(manifest['files'], separators=(',', ':')).encode()).hexdigest()
         self.assertFalse(download_evidence(manifest, files, package, product, product, product))
 
     def test_versioned_fixture_requires_both_hashes(self):
@@ -528,6 +534,11 @@ class CandidateChecks(unittest.TestCase):
                 for start in (100, 120, 150)]
         paths = [Path(f'repeat{i}/report.json') for i in (1, 2, 3)]
         self.assertTrue(ordered_b2(paths, runs))
+        runs[0]['rendererFrameBudget']['worker']['accepted'] = False
+        self.assertFalse(ordered_b2(paths, runs))
+        self.assertTrue(ordered_b2(paths, runs, require_timing=False))
+        self.assertFalse(ordered_b2(paths, runs[::-1], require_timing=False))
+        runs[0]['rendererFrameBudget']['worker']['accepted'] = True
         self.assertFalse(ordered_b2(paths[:2], runs[:2]))
         self.assertFalse(ordered_b2(paths, [runs[0], runs[0], runs[2]]))
         self.assertFalse(ordered_b2(paths, runs[::-1]))

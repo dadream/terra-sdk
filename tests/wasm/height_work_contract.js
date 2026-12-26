@@ -1,6 +1,6 @@
 const assert = require('assert')
 const fs = require('fs'), path = require('path')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
 
 function stateAcrossOwners(state, abi) {
   const selection = value => {

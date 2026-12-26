@@ -346,8 +346,14 @@ const surfaceMethods={
         }
       }
     }
+    if(t.surfacePendingUploads&&t.decodeQueue.length&&!t.imageDecoder.canDecode()&&t.renderHAL.needsBlockingCompletion())return{kind:'surface-pressure'}
     if((t.renderHAL.validating||q0||q1||t.surfaceUploads.length||t.surfaceRetirements.length||(pl&&pl.state==='waiting'))&&t.renderHAL.needsBlockingCompletion())
       return{kind:'surface-pressure'}
+    // A cancelled plan can still own a terrain capture via its uploaded
+    // payloads. With no pollable fence the next camera may wait for that
+    // capture before it can enqueue any work that would apply pressure.
+    if(t.surfacePendingUploads)for(const plan of t.surfacePlans)
+      if(plan._rc&&plan._al&&!plan._ap&&t.renderHAL.needsBlockingCompletion())return{kind:'surface-pressure'}
     return null
   },
   _rig(e){return!!this.idleGpuAssets?.delete(e)},

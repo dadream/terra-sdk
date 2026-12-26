@@ -1,8 +1,8 @@
 const assert = require('assert')
 const fs = require('fs')
 const path = require('path')
-const loader = require('../../adapters/wasm/terra_wasm')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
+const loader = require('../reference/adapters/wasm/terra_wasm')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
 
 const manifest = {formatVersion: 1, patchDimension: 64, transform: 'cylindrical',
   heightScale: 1 / 512, minimumU: -180, minimumV: -90, maximumU: 180, maximumV: 90,

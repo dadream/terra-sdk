@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
 
 module.exports = function textureKeyIdentityContract() {
   const reference = tile => `${tile.level}/${tile.matrix}/${tile.row}/${tile.column}`

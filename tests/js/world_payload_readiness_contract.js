@@ -1,8 +1,8 @@
 const assert=require('assert')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {WorldDisplayPlan}=require('../../adapters/webgl/world_display_plan')
-const {ImageryPresentation}=require('../../sdk/js/imagery/terra_imagery_presentation')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {WorldDisplayPlan}=require('../reference/adapters/webgl/world_display_plan')
+const {ImageryPresentation}=require('../reference/sdk/js/imagery/terra_imagery_presentation')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
 
 // A numeric payload can outlive the publication that owned its readiness
 // machine. Never lend a pending boolean to a new, independently ready cut.

@@ -1,6 +1,6 @@
 const assert = require('assert')
 
-const common = require('../../sdk/js/core/terra_globe_common')
+const common = require('../reference/sdk/js/core/terra_globe_common')
 
 function bytes(value) {
   return new Uint8Array(Buffer.from(value, 'utf8'))

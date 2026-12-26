@@ -1,9 +1,9 @@
 const assert=require('assert')
 const fs=require('fs')
 const path=require('path')
-const {TerraPlanarRuntime}=require('../../adapters/wasm/terra_globe_runtime')
-const {TerraWebGlRenderer}=require('../../adapters/webgl/terra_webgl_renderer')
-const {fnv1a64}=require('../../sdk/js/core/terra_globe_common')
+const {TerraPlanarRuntime}=require('../reference/adapters/wasm/terra_globe_runtime')
+const {TerraWebGlRenderer}=require('../reference/adapters/webgl/terra_webgl_renderer')
+const {fnv1a64}=require('../reference/sdk/js/core/terra_globe_common')
 const {FakeCanvas,FakeGl}=require('../js/support/webgl_fixture')
 const createOwner=require('./support/terrain_owner')
 

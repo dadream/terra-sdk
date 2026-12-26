@@ -15,7 +15,7 @@ function replacementPresentation(renderer, after) {
 const assert = require('assert')
 const {FakeGl,FakeCanvas,AsyncGl,frame} = require('./support/webgl_fixture')
 
-const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
+const {OutputTransaction} = require('../reference/sdk/js/resources/output_transaction')
 function stagePartitionJob(renderer, geometry, cells, parts) {
   const bytes = parts.reduce((n, p) => n+p.positions.byteLength+p.uv.byteLength+p.indices.byteLength, 0)
   const output = OutputTransaction.reserve(renderer.resourceLedger, bytes, bytes, 'partition-output', 'partition-gpu')
@@ -28,10 +28,10 @@ function stagePartitionJob(renderer, geometry, cells, parts) {
   renderer.requestResources()
 }
 
-const rendererModule = require('../../adapters/webgl/terra_webgl_renderer')
-const textureTiles = require('../../sdk/js/imagery/terra_texture_tiles')
-const {invertMatrix4} = require('../../sdk/js/math/matrix')
-const {isPowerOfTwo} = require('../../adapters/webgl/texture_store')
+const rendererModule = require('../reference/adapters/webgl/terra_webgl_renderer')
+const textureTiles = require('../reference/sdk/js/imagery/terra_texture_tiles')
+const {invertMatrix4} = require('../reference/sdk/js/math/matrix')
+const {isPowerOfTwo} = require('../reference/adapters/webgl/texture_store')
 const textureUploadRenderers = new Set()
 const imageryReference = require('./reference/imagery_selection')
 const {planImageryFrontier} = require('./reference/imagery_frontier')
@@ -82,8 +82,8 @@ function testPresentationBridgeDemandClock() {
 }
 testPresentationBridgeDemandClock()
 function testPresentationBridgeInsideCoarseFootprint() {
-  const {ImageryPresentation} = require('../../sdk/js/imagery/terra_imagery_presentation')
-  const {imageryCoverWork} = require('../../adapters/webgl/imagery_draws')
+  const {ImageryPresentation} = require('../reference/sdk/js/imagery/terra_imagery_presentation')
+  const {imageryCoverWork} = require('../reference/adapters/webgl/imagery_draws')
   const root = {level: 0, matrix: 0, row: 0, column: 0}
   const bridge = {level: 1, matrix: 1, row: 0, column: 0}
   const fine = {level: 2, matrix: 2, row: 0, column: 0}
@@ -348,7 +348,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
       renderer.processUploads(Infinity)
       const coarseTarget = renderer.rootImageryDraw(renderer.current.draws[0])
       const planned = nestedGoals ? [Object.assign({}, coarseTarget, {
-        texture: require('../../sdk/js/imagery/terra_texture_tiles').parentTextureTile(coarseTarget.sourceTexture)}),
+        texture: require('../reference/sdk/js/imagery/terra_texture_tiles').parentTextureTile(coarseTarget.sourceTexture)}),
         renderer.rootImageryDraw(renderer.current.draws[1])] : [coarseTarget]
       renderer.setImageryPlan(2, {draws: planned, levels: new Set(), quality: {
         planningComplete: true, cameraCurrent: true, coarsening: false, targetPixelError: 1.25}},
@@ -394,7 +394,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
           clock += 201
           renderer.render()
         }
-        const key = require('../../sdk/js/core/terra_globe_common').textureKeyString
+        const key = require('../reference/sdk/js/core/terra_globe_common').textureKeyString
         const shared = renderer.presentation.cells.get(key(planned[0].texture))
         assert(shared && key(shared.a) === key(planned[0].texture) && key(shared.b) === key(planned[0].texture),
           'Shared cell presentation followed the coarser fragment or oscillated with draw order: ' +
@@ -434,7 +434,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
       measurementPending:true,planningComplete:false,cameraCurrent:true,targetPixelError:1.25}},
     [{resourceId:51,pixelsPerUv:1,visible:true,centerDistance:0}])
     assert.deepStrictEqual(Array.from(renderer.textures.targetDesired.keys()),
-      [require('../../sdk/js/core/terra_globe_common').textureKeyString(provenCoarse.texture)],
+      [require('../reference/sdk/js/core/terra_globe_common').textureKeyString(provenCoarse.texture)],
       'A current coarse SSE proof left obsolete fine images in the request target')
     assert.strictEqual(renderer.current.workerMeasurements.get(51).pixelsPerUv,1)
     assert(!renderer.current.imageryPlan.quality.planningComplete,
@@ -469,7 +469,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     const replacement = Object.assign({}, target, {resourceId: 52})
     const partitionTasks = []
     renderer.options.createPartitionTask = (id, cells, geometry, maximumBytes) => {
-      const task = require('../../sdk/js/terrain/terra_surface_plan').createPartitionTask(
+      const task = require('../reference/sdk/js/terrain/terra_surface_plan').createPartitionTask(
         geometry.model, cells, maximumBytes)
       if (id !== 52) return task
       let release
@@ -582,7 +582,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
     assert.strictEqual(renderer.stats().quality.ready, false)
     assert(fine.every(key=>!renderer.textures.desired.has(key) && !renderer.textures.isWanted(key)),
       'Retained presentation continued obsolete texture requests after coarse takeover')
-    const {parentTextureTile,textureCellTransform} = require('../../sdk/js/imagery/terra_texture_tiles')
+    const {parentTextureTile,textureCellTransform} = require('../reference/sdk/js/imagery/terra_texture_tiles')
     const parents = new Map()
     fineTiles.forEach(tile => {
       const parent=parentTextureTile(tile), key=`${parent.level}/${parent.matrix}/${parent.row}/${parent.column}`
@@ -657,7 +657,7 @@ async function testWorkerFinePresentationContinuity(handoverOnly = false, nested
 }
 
 async function testCoarseGeometryAdmission(workLimited = false) {
-  const ground = require('../../sdk/js/terrain/terra_ground')
+  const ground = require('../reference/sdk/js/terrain/terra_ground')
   const snapshots = []
   const canvas = new FakeCanvas(new FakeGl())
   canvas.width = canvas.height = 1024
@@ -694,7 +694,7 @@ async function testCoarseGeometryAdmission(workLimited = false) {
       [replacement, coverage], new Map([[52, raised], [53, resource]]), indices, {modelRevision: 2})
     const allocated = renderer.gl.calls.filter(call => call.name === 'bufferData').length
     if (workLimited) {
-      const {GlSubmission, UploadBudget} = require('../../adapters/webgl/gl_allocation')
+      const {GlSubmission, UploadBudget} = require('../reference/adapters/webgl/gl_allocation')
       const budget = new UploadBudget(1, 1)
       budget.take(1, 1)
       renderer.uploadBatch = new GlSubmission(renderer.gl, null, budget)
@@ -780,8 +780,8 @@ async function testCoarseGeometryAdmission(workLimited = false) {
 }
 
 function testSubmittedSurfaceClipping() {
-  const {renderedSurface} = require('../../sdk/js/terrain/rendered_surface')
-  const ground = require('../../sdk/js/terrain/terra_ground')
+  const {renderedSurface} = require('../reference/sdk/js/terrain/rendered_surface')
+  const ground = require('../reference/sdk/js/terrain/terra_ground')
   const mesh = z => ({positions: new Float32Array([0,0,z, 10,0,z, 0,10,z, 10,10,z]),
     textureUv: new Float32Array([0,0, 1,0, 0,1, 1,1])})
   const owner = {indices: new Uint16Array([0,2,1,3]),
@@ -892,7 +892,7 @@ async function testLocalGeometryReplacement(coupled = false, changeGeneration = 
       assert(submissions.some(ids => ids.includes(53) && ids.includes(52) && !ids.includes(51) && !ids.includes(54)),
         'An unrelated blocked upload prevented a ready region from replacing its old surface')
       assert.deepStrictEqual(local, [[53, 52]], 'Local receipt did not describe the actually retained cut')
-      const ground = require('../../sdk/js/terrain/terra_ground')
+      const ground = require('../reference/sdk/js/terrain/terra_ground')
       const mesh = renderer.renderedSurface
       assert(Math.abs(ground.surfaceHeight(mesh, [0.25, 0.25], 0) - 0.1) < 1e-6)
       assert.strictEqual(ground.surfaceHeight(mesh, [0.75, 0.75], 0), 0,
@@ -1263,8 +1263,8 @@ async function testPartitionPriorityAndCancellation() {
 }
 
 function testGeometryUnpinAvailability() {
-  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-  const {ownPayload, holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+  const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+  const {ownPayload, holdMeshes} = require('../reference/sdk/js/resources/mesh_ownership')
   const ledger = new ResourceLedger(120)
   const renderer = new RawRenderer(new FakeCanvas(new FakeGl()), {resourceLedger: ledger,
     mode: 'height', geometryCacheBytes: 256, urlForTile: () => ''})
@@ -1295,7 +1295,7 @@ function testGeometryUnpinAvailability() {
 }
 
 function testResourceLimitOwnership() {
-  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
   const ledger = new ResourceLedger(128)
   const displayed = ledger.reserve('external-display', 92), input = ledger.reserve('external-input', 32)
   let renderer
@@ -1341,7 +1341,7 @@ function testResourceLimitOwnership() {
 }
 
 async function testPartitionOutputAdmission() {
-  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+  const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
   const ledger = new ResourceLedger(132), plans = [], outputs = [], diagnostics = []
   const renderer = new Renderer(new FakeCanvas(new FakeGl()), {resourceLedger: ledger, partitionCacheBytes: 180,
     urlForTile: () => '', onDiagnostic: (kind, detail) => diagnostics.push({kind, detail}),
@@ -1411,8 +1411,8 @@ async function testPartitionOutputAdmission() {
 }
 
 function testGeometryOutputAdmission() {
-  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-  const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
+  const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+  const {ownPayload} = require('../reference/sdk/js/resources/mesh_ownership')
   const ledger = new ResourceLedger(180), renderer = new RawRenderer(new FakeCanvas(new FakeGl()), {
     resourceLedger: ledger, geometryCacheBytes: 120, mode: 'height', urlForTile: () => ''})
   let output, resource
@@ -1482,7 +1482,7 @@ function testGlAllocationAndSubmission() {
     finally { outputs.release(); outputs.credit.release() }
   }
   try {
-    const {GlSubmission} = require('../../adapters/webgl/gl_allocation')
+    const {GlSubmission} = require('../reference/adapters/webgl/gl_allocation')
     const batch = new GlSubmission(gl), published = [], cancelled = []
     batch.stage('first', resources => resources.buffer(gl.ARRAY_BUFFER, positions),
       value => published.push(value), () => cancelled.push('first'))
@@ -1626,9 +1626,9 @@ function testStandaloneGeometryAdmission() {
   const busy = renderer.geometry.reserve('busy', 60)
   try {
     renderer.uploadQueue.push({kind: 'uv', key: 'uv:0:1', uv,
-      releaseMesh: require('../../sdk/js/resources/mesh_ownership').holdMeshes([])},
+      releaseMesh: require('../reference/sdk/js/resources/mesh_ownership').holdMeshes([])},
       {kind: 'mesh', key: 'next', uvKey: 'uv:0:1', positions, uv, model: {},
-      releaseMesh: require('../../sdk/js/resources/mesh_ownership').holdMeshes([])})
+      releaseMesh: require('../reference/sdk/js/resources/mesh_ownership').holdMeshes([])})
     const before = gl.calls.filter(call => call.name === 'bufferData').length
     renderer.processUploads(Infinity)
     assert.strictEqual(gl.calls.filter(call => call.name === 'bufferData').length, before,
@@ -1691,7 +1691,7 @@ function testProjectionEnvelope() {
 
 async function testUploadBudget() {
   testCompleteImageUploadGroup()
-  const {UploadBudget, GlSubmission} = require('../../adapters/webgl/gl_allocation')
+  const {UploadBudget, GlSubmission} = require('../reference/adapters/webgl/gl_allocation')
   for (const limits of [[0, 8], [128, 0], [Infinity, 8], [128, 1.5]]) {
     assert.throws(() => new UploadBudget(...limits), /positive integers/)
   }
@@ -1790,7 +1790,7 @@ async function testUploadBudget() {
 }
 
 function testCompleteImageUploadGroup() {
-  const {UploadBudget,GlSubmission}=require('../../adapters/webgl/gl_allocation')
+  const {UploadBudget,GlSubmission}=require('../reference/adapters/webgl/gl_allocation')
   const gl=new AsyncGl(),renderer=new RawRenderer(new FakeCanvas(gl),{
     mode:'height',urlForTile:()=> 'unused',textureCacheBytes:8*1024*1024,
     requestRender(){},requestResources(){}})
@@ -2127,7 +2127,7 @@ async function testPartitionPreparationDuringGpuWait() {
 
 async function testUnchangedCandidateYield() {
   const {patch, surface} = require('./terrain_surface_fixture')
-  const {SubmittedTerrain} = require('../../sdk/js/terrain/submitted_terrain')
+  const {SubmittedTerrain} = require('../reference/sdk/js/terrain/submitted_terrain')
   const old = surface([patch(51, [[0,0], [1,0], [0,1]], undefined, 4),
     patch(52, [[1,1], [0,1], [1,0]], undefined, 4)])
   for (const generation of [1, 2]) {
@@ -2171,7 +2171,7 @@ async function testUnchangedCandidateYield() {
 
 async function testReplacementPreparation() {
   const {patch, surface} = require('./terrain_surface_fixture')
-  const {SubmittedTerrain} = require('../../sdk/js/terrain/submitted_terrain')
+  const {SubmittedTerrain} = require('../reference/sdk/js/terrain/submitted_terrain')
   const lower = [[0,0], [1,0], [0,1]], upper = [[1,1], [0,1], [1,0]]
   for (const cancel of [null, 'supersede', 'refused', 'refused-loss', 'pause', 'reset', 'loss', 'destroy']) {
     const old = surface([patch(51, lower, undefined, 4), patch(52, upper, undefined, 4)])
@@ -2431,7 +2431,7 @@ function testAsynchronousUploads() {
 
     // A source removal must not let a delayed texture attach to an evicted asset.
     const store = renderer.textures, tile = {level: 1, matrix: 1, row: 0, column: 1}
-    const key = require('../../sdk/js/core/terra_globe_common').textureKeyString(tile)
+    const key = require('../reference/sdk/js/core/terra_globe_common').textureKeyString(tile)
     let closed = 0
     const asset = {image: {close() { ++closed }}, width: 256, height: 256, texture: null}
     store.currentRoots.set(key, tile); store.cache.set(key, asset, 400000)
@@ -2469,7 +2469,7 @@ function testAsynchronousUploads() {
   assert.strictEqual(renderer.pendingSubmission, null)
 
   // Missing/failed fences must cancel ownership, never publish unchecked data.
-  const {GlSubmission} = require('../../adapters/webgl/gl_allocation')
+  const {GlSubmission} = require('../reference/adapters/webgl/gl_allocation')
   const observationGl = new AsyncGl(), observationBatch = new GlSubmission(observationGl), holds = []
   observationBatch.hold(completed => holds.push(completed))
   assert(observationBatch.defer(), 'An observation-only submission omitted its GPU receipt')
@@ -2503,8 +2503,8 @@ function testAsynchronousUploads() {
 }
 
 async function testMeshOwnership() {
-  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-  const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+  const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+  const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
   const ledger = new ResourceLedger(64 * 1024 * 1024), frames = new MeshFrames(ledger), gl = new FakeGl()
   const retained = new rendererModule.TerraWebGlRenderer(new FakeCanvas(gl), {
     mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
@@ -2531,8 +2531,8 @@ async function testMeshOwnership() {
 }
 
 async function testQueuedMeshOwnership() {
-  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-  const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+  const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+  const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
   for (const upload of [true, false]) {
     const ledger = new ResourceLedger(64 * 1024 * 1024), frames = new MeshFrames(ledger)
     const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(new FakeGl()), {
@@ -2564,9 +2564,9 @@ async function testQueuedMeshOwnership() {
 }
 
 async function testDependentMeshReclamation() {
-  const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-  const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-  const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+  const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+  const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+  const {holdMeshes} = require('../reference/sdk/js/resources/mesh_ownership')
   const ledger = new ResourceLedger(64 * 1024 * 1024), frames = new MeshFrames(ledger)
   const renderer = new rendererModule.TerraWebGlRenderer(new FakeCanvas(new FakeGl()), {
     mode: 'height', urlForTile: () => 'unused', resourceLedger: ledger})
@@ -3292,10 +3292,10 @@ async function main() {
     return presentationRenderer.stats().quality.ready
   })
   const detailed = presentationRenderer.renderDraws.slice()
-  const tileModule = require('../../sdk/js/imagery/terra_texture_tiles')
+  const tileModule = require('../reference/sdk/js/imagery/terra_texture_tiles')
   const coarse = new Map()
   detailed.forEach(item => {
-    const tile = tileModule.parentTextureTile(item.texture), key = require('../../sdk/js/core/terra_globe_common').textureKeyString(tile)
+    const tile = tileModule.parentTextureTile(item.texture), key = require('../reference/sdk/js/core/terra_globe_common').textureKeyString(tile)
     const t = tileModule.textureCellTransform(item.sourceTexture, tile)
     assert(presentationRenderer.textures.cache.has(key), 'Cached-parent regression requires resident parent imagery')
     coarse.set(key, Object.assign({}, item, { texture: tile, imageryCellScale: t.scale,

@@ -1,5 +1,5 @@
 const assert = require('assert')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports = async function () {
   const model = surface.prepareSurface(new Float32Array([0,0,0,1,0,1,0,1,2,1,1,3]),

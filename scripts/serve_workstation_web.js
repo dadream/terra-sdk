@@ -5,6 +5,7 @@ const fs = require('fs')
 const http = require('http')
 const path = require('path')
 const {imageryGateway, endpoint} = require('./workstation_imagery')
+const {workstationAerial} = require('./workstation_aerial')
 
 const fixture = process.env.TERRA_LOCAL_FIXTURE_PORT
 if (fixture && (!/^\d+$/.test(fixture) || +fixture < 1 || +fixture > 65535)) throw Error('Invalid fixture port')
@@ -15,6 +16,8 @@ const upstreamOrigin = fixture ? 'http://127.0.0.1:' + fixture : 'http://49.233.
 const upstreamRequests = new Set()
 const concurrency = Number(process.env.TERRA_IMAGERY_CONCURRENCY || 32)
 const gateway = imageryGateway(upstreamOrigin, upstreamRequests, concurrency)
+let dataRequests = 0
+const aerial = workstationAerial(fixture ? {} : process.env, upstreamRequests, {dataRequests: () => dataRequests})
 // Reuse TCP connections only while there is overlapping GET/HEAD work.
 // Batches have separate lifetimes, so they cannot keep this pool alive.
 const proxyAgent = new http.Agent({keepAlive: true, maxFreeSockets: 6})
@@ -31,6 +34,7 @@ const types = {
 }
 
 function proxy(req, res) {
+  ++dataRequests
   // Keep the upstream fixed and preserve the SDK's same-origin data routes.
   const upstream = http.request(upstreamOrigin + req.url, {
     method: req.method,
@@ -80,6 +84,16 @@ async function staticFile(req, res, pathname) {
     if (stat.isDirectory()) file = path.join(file, 'index.html')
     const actual = await fs.promises.stat(file)
     if (!actual.isFile()) throw new Error('not a file')
+    if (file === path.join(siteRoot, 'demo/globe/index.html')) {
+      const sources = aerial.options(req)
+      if (sources.length) {
+        const page = await fs.promises.readFile(file, 'utf8')
+        res.writeHead(200, {'Content-Type': types['.html'], 'Cache-Control': 'no-store'})
+        res.end(req.method === 'HEAD' ? '' : page.replace('</head>',
+          '<meta name="terra-local-imagery" content="' + sources.join(',') + '"></head>'))
+        return
+      }
+    }
     res.writeHead(200, {
       'Content-Type': types[path.extname(file)] || 'application/octet-stream',
       'Content-Length': actual.size,
@@ -111,7 +125,10 @@ const server = http.createServer((req, res) => {
   try { url = new URL(req.url, 'http://localhost') } catch (_) {
     res.writeHead(400); res.end(); return
   }
-  if (url.pathname === '/healthz') {
+  if (req.url.startsWith(aerial.root) || url.pathname.startsWith(aerial.root)) {
+    if (req.url !== url.pathname) { res.writeHead(400); res.end(); return }
+    return aerial.handle(req, res)
+  } else if (url.pathname === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     res.end(JSON.stringify({ service: 'terra-sdk-web-local', status: 'ok',
       upstream: upstreamOrigin, activeUpstreamRequests: upstreamRequests.size }) + '\n')
@@ -127,6 +144,7 @@ const server = http.createServer((req, res) => {
 
 function stop() {
   gateway.close()
+  aerial.close()
   upstreamRequests.forEach(request => request.destroy())
   proxyAgent.destroy()
   server.close(() => process.exit(0))

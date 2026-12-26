@@ -1,9 +1,9 @@
 const assert=require('assert')
 const {FakeGl,FakeCanvas,frame}=require('./support/webgl_fixture')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-const {MeshOutputPlan}=require('../../adapters/webgl/mesh_output_plan')
-const {WorldDisplayPlan}=require('../../adapters/webgl/world_display_plan')
-const {TextureStore}=require('../../adapters/webgl/texture_store')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+const {MeshOutputPlan}=require('../reference/adapters/webgl/mesh_output_plan')
+const {WorldDisplayPlan}=require('../reference/adapters/webgl/world_display_plan')
+const {TextureStore}=require('../reference/adapters/webgl/texture_store')
 
 function verifyPressureDependencies() {
   const root={level:0,matrix:0,row:0,column:0},child={level:1,matrix:1,row:0,column:0}

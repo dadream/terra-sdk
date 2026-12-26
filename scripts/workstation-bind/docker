@@ -1,0 +1,34 @@
+#!/bin/bash
+# Private mount namespaces do not propagate to dockerd. Translate the two
+# workstation volumes used by the repository without changing the command,
+# image, container paths, read-only policy, or test results.
+set -euo pipefail
+if [ "${1:-}" != run ]; then exec /usr/bin/docker "$@"; fi
+root=${TERRA_PRIVATE_TREE:?}
+out=${TERRA_PRIVATE_OUTPUT:?}
+mountpoint -q "$root/viewer_verify_output"
+test "$root/viewer_verify_output" -ef "$out"
+args=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -v|--volume)
+      flag=$1
+      shift
+      case "$1" in
+        "$root:/workspace"|"$root:/workspace:ro")
+          args+=("$flag" "$1" "$flag" "$out:/workspace/viewer_verify_output${1#"$root:/workspace"}") ;;
+        "$root/workspace_old:"*)
+          args+=("$flag" "$out/build_workspace:${1#*:}") ;;
+        "$root/workspace_old/"*)
+          args+=("$flag" "$out/build_workspace/${1#"$root/workspace_old/"}") ;;
+        "$root/viewer_verify_output:"*)
+          args+=("$flag" "$out:${1#*:}") ;;
+        "$root/viewer_verify_output/"*)
+          args+=("$flag" "$out/${1#"$root/viewer_verify_output/"}") ;;
+        *) args+=("$flag" "$1") ;;
+      esac ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+exec /usr/bin/docker "${args[@]}"

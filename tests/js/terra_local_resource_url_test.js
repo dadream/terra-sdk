@@ -1,6 +1,6 @@
 const assert = require('assert')
 
-const common = require('../../sdk/js/core/terra_globe_common')
+const common = require('../reference/sdk/js/core/terra_globe_common')
 const imagery = require('../../sdk/js/imagery/terra_imagery_profiles')
 
 function main() {

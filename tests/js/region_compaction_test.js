@@ -1,9 +1,9 @@
 const assert=require('assert')
-const {compactRegionSteps,regionCompactionBytes}=require('../../sdk/js/terrain/region_compaction')
-const {compactRegions:reference}=require('./reference/compact_regions_reference')
-const {grid}=require('./reference/compaction_fixture')
-const {regionError}=require('../../sdk/js/terrain/terra_surface_plan')
-const {TASK_WAIT}=require('../../sdk/js/runtime/cooperative_task')
+const {compactRegionSteps,regionCompactionBytes}=require('../reference/sdk/js/terrain/region_compaction')
+const {compactRegions:reference}=require('../reference/tests/js/reference/compact_regions_reference')
+const {grid}=require('../reference/tests/js/reference/compaction_fixture')
+const {regionError}=require('../reference/sdk/js/terrain/terra_surface_plan')
+const {TASK_WAIT}=require('../reference/sdk/js/runtime/cooperative_task')
 
 function drain(work) {let next;do{next=work.next()}while(!next.done);return next.value}
 function triangleArea(p) {return Math.abs((p[1][0]-p[0][0])*(p[2][1]-p[0][1])-(p[1][1]-p[0][1])*(p[2][0]-p[0][0]))/2}

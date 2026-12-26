@@ -438,13 +438,13 @@ Web范围基础门禁、原有24项及新4项产品回归通过；完整SDK门�
 当前地理域的高精度物理纹理；暖回访的实际可见像素不允许退回较低层，
 不能以最终Ready或“存在一个细节 draw”代替连续性。新暴露区域按闭合
 地域补入局部祖先与细影像组。实现及实测验收见
-[SDK_LIGHTWEIGHT_ORBIT_RESIDENT_IMAGERY_CONTINUITY.md](SDK_LIGHTWEIGHT_ORBIT_RESIDENT_IMAGERY_CONTINUITY.md)。
+[SDK_LIGHTWEIGHT_ORBIT_RESIDENT_IMAGERY_CONTINUITY.md](archive/SDK_LIGHTWEIGHT_ORBIT_RESIDENT_IMAGERY_CONTINUITY.md)。
 
 ## 10. 局部轨道组合姿态与容量交接
 
 纯倾角拉平/拉回、航向旋转及其组合属于同一产品级局部相机交互。
 `interaction-orbit-tilt-{direct,worker}` 冻结现场泰安8828.7 m路径；
-参见 [局部轨道连续交接](SDK_LIGHTWEIGHT_LOCAL_ORBIT_HANDOFF.md)。
+参见 [局部轨道连续交接](archive/SDK_LIGHTWEIGHT_LOCAL_ORBIT_HANDOFF.md)。
 在最终目标可容纳而整体切面交接超限时，必须以闭合、受预算约束的区域替换
 完成更新，不能退回全球根切面等待所有目标资源。不降低原定精度、就绪与
 输入响应门禁；使用实际GPU像素和物理资源验证中间过程，而非仅终态Ready。

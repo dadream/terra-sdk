@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
-const {bindMeshModel} = require('../../adapters/wasm/borrowed_mesh')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {holdMeshes} = require('../reference/sdk/js/resources/mesh_ownership')
+const {bindMeshModel} = require('../reference/adapters/wasm/borrowed_mesh')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports = function verifyMeshBorrow(abi) {
   const draw = abi.getMeshResources().find(draw => !draw.flags)

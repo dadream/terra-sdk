@@ -1,11 +1,11 @@
 const assert = require('assert')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ownMesh} = require('../../sdk/js/resources/mesh_ownership')
-const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ownMesh} = require('../reference/sdk/js/resources/mesh_ownership')
+const {CooperativeTask} = require('../reference/sdk/js/runtime/cooperative_task')
+const {TerrainWorkerClient} = require('../reference/adapters/wasm/terra_worker_client')
 const {install} = require('./reference/measurement_host_fixture')
-const {WORKER_PROTOCOL} = require('../../adapters/wasm/worker_protocol')
+const {WORKER_PROTOCOL} = require('../reference/adapters/wasm/worker_protocol')
 const fixture = require('./reference/native_mesh_fixture')
 
 module.exports = async function verifyCandidateGroups() {

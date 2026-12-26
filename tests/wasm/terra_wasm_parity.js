@@ -1,7 +1,7 @@
 const crypto = require('crypto')
 const fs = require('fs')
 const path = require('path')
-const loader = require('../../adapters/wasm/terra_wasm')
+const loader = require('../reference/adapters/wasm/terra_wasm')
 
 const STATUS_OK = 0
 const STATUS_INVALID_ARGUMENT = 1

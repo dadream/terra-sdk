@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {compactRegions} = require('../../sdk/js/terrain/surface_regions')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
-const {invertMatrix4} = require('../../sdk/js/math/matrix')
+const {compactRegions} = require('../reference/sdk/js/terrain/surface_regions')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
+const {invertMatrix4} = require('../reference/sdk/js/math/matrix')
 
 module.exports = function () {
   const input=[],size=12

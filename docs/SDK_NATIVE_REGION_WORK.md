@@ -1,7 +1,7 @@
 # 原生区域压缩任务
 
 2026-10-19：`Terra::frame`新增`region_compaction_work`，作为
-[同侧测量生产方案](SDK_FUSED_MEASUREMENT_PLAN.md)的第一个正式C++工作单元。
+[同侧测量生产方案](archive/SDK_FUSED_MEASUREMENT_PLAN.md)的第一个正式C++工作单元。
 它处理调用方已提供的区域，不读取CBDAM、不执行投影，也尚未接入Web运行时。
 目前Web继续使用已验收的JS压缩器；不能将本组件的合同通过解释为交互提速。
 

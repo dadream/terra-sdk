@@ -1,8 +1,8 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {MeshCopyPlan} = require('../../sdk/js/resources/mesh_coordinates')
-const {GlSubmission, UploadBudget} = require('../../adapters/webgl/gl_allocation')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {MeshCopyPlan} = require('../reference/sdk/js/resources/mesh_coordinates')
+const {GlSubmission, UploadBudget} = require('../reference/adapters/webgl/gl_allocation')
 const previewCharge=ledger=>{
   const total=ledger.ownerTotals['surface-preview-bounds']
   return total?total.resident:0

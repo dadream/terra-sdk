@@ -1,9 +1,12 @@
-const { ImageryGrid, createTmsImagerySource, createWmtsImagerySource } = require('../imagery/terra_imagery_adapter')
+const { ImageryGrid, createTmsImagerySource, createWmtsImagerySource,
+  createXyzImagerySource, createBingMapsImagerySource } = require('../imagery/terra_imagery_adapter')
+const {manifestForImagerySource, globeImageryKinds, planarImageryKinds} = require('../imagery/manifest_source')
 const {
   clamp,
   finiteNumber,
   invariant,
-  redactSensitiveText
+  redactSensitiveText,
+  validateImageryTexture
 } = require('../core/viewer_common')
 const { TerraInteractionController } = require(
   '../interaction/terra_interaction_controller')
@@ -518,36 +521,11 @@ class TerraViewer {
   }
 
   applyImagerySource(source) {
-    invariant(source && typeof source.id === 'string' &&
-      source.id.length > 0 && typeof source.resolveTile === 'function',
-    'Imagery source ID and resolver are required')
-    const expectedSchemes = this.mode === 'globe'
-      ? ['global-geodetic'] : ['planar-tms', 'planar-single']
-    invariant(!source.tileScheme ||
-      expectedSchemes.indexOf(source.tileScheme) >= 0,
-    'Imagery tile scheme is incompatible with viewer mode')
-    const maximumLevel = source.maximumLevel === undefined
-      ? this.runtime.manifest.texture.maximum_level : source.maximumLevel
-    const minimumLevel = source.minimumLevel === undefined
-      ? 0 : source.minimumLevel
-    const matrixLevelOffset = source.matrixLevelOffset === undefined
-      ? 0 : source.matrixLevelOffset
-    invariant(Number.isInteger(minimumLevel) && minimumLevel >= 0 &&
-      Number.isInteger(maximumLevel) && maximumLevel >= minimumLevel &&
-      maximumLevel <= 28, 'Imagery level range is invalid')
-    invariant(minimumLevel === 0,
-      'Imagery minimum level must be zero')
-    invariant(Number.isInteger(matrixLevelOffset) &&
-      matrixLevelOffset >= 0 && matrixLevelOffset <= 28,
-    'Imagery matrix level offset is invalid')
-    if (this.mode === 'planar' && source.tileScheme === 'planar-single') {
-      invariant(minimumLevel === 0 && maximumLevel === 0,
-        'Planar single imagery only supports level zero')
-    }
-    const nextTexture = Object.assign({}, this.runtime.manifest.texture, source.texture || {}, {
-      id: source.id, matrix_level_offset: matrixLevelOffset, maximum_level: maximumLevel})
-    invariant(expectedSchemes.includes(nextTexture.kind), 'Imagery coordinate model does not match terrain')
+    invariant(!this.destroyed, 'Viewer is destroyed')
     const terrain = this.runtime.manifest
+    const {textures} = manifestForImagerySource({textures: [terrain.texture]}, source,
+      this.mode === 'globe' ? globeImageryKinds : planarImageryKinds)
+    const nextTexture = validateImageryTexture(textures[0], terrain)
     invariant(this.mode === 'globe' || JSON.stringify(nextTexture.bounds) ===
       JSON.stringify([[terrain.minimumU, terrain.minimumV], [terrain.maximumU, terrain.maximumV]]),
     'Planar imagery must align with the terrain extent')
@@ -560,12 +538,6 @@ class TerraViewer {
     this.imagerySource = {id: source.id, attribution: source.attribution || ''}
     this.runtime.manifest.texture = nextTexture
     this.runtime.textureUrlResolver = source.resolveTile
-    this.runtime.manifest.texture.id = source.id
-    this.runtime.manifest.texture.matrix_level_offset = matrixLevelOffset
-    if (source.tileScheme) {
-      this.runtime.manifest.texture.kind = source.tileScheme
-    }
-    this.runtime.manifest.texture.maximum_level = maximumLevel
     this.runtime.imageryRevision = (this.runtime.imageryRevision || 0) + 1
     if (this.runtime.synchronizeCameraRevision) this.runtime.synchronizeCameraRevision()
     if (this.runtime.renderer &&
@@ -748,6 +720,14 @@ class TerraViewer {
     }
   }
 
+  pickGround(point) {
+    if (this.destroyed) return null
+    return viewerCall('invalid_screen_point', () => {
+      invariant(point && Number.isFinite(point.x) && Number.isFinite(point.y), 'Pick point is invalid')
+      return this.runtime.pickGround(point)
+    })
+  }
+
   pickPoi(point) {
     return viewerCall('invalid_screen_point', () =>
       this.pickPoiUnchecked(point))
@@ -844,13 +824,13 @@ class TerraViewer {
   }
 
   getState() {
-    const state = Object.assign({}, this.runtime.state(), {
+    const current = this.runtime.state()
+    const state = Object.assign({}, current, {
       schema: 'terra.viewer-state.v1',
       mode: this.mode,
       featureCount: this.pois.length,
       routeId: this.route && this.route.id,
-      imageryAttribution: this.imagerySource
-        ? this.imagerySource.attribution : '',
+      imageryAttribution: current.imageryAttribution ?? this.imagerySource?.attribution ?? '',
       cameraMotion: this.motionController
         ? this.motionController.state() : null,
       paused: this.paused
@@ -919,6 +899,8 @@ class TerraViewer {
 }
 
 module.exports = {
+  createXyzImagerySource,
+  createBingMapsImagerySource,
   createTmsImagerySource,
   createWmtsImagerySource,
   MAXIMUM_POIS,

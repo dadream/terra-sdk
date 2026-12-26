@@ -1,7 +1,7 @@
 const assert = require('assert')
 const {TerrainWorkerHost} = require('./reference/measurement_host_fixture')
-const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {CooperativeTask} = require('../reference/sdk/js/runtime/cooperative_task')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports = async function () {
   const clock = Date.now, measure = surface.surfaceMeasurements
@@ -59,7 +59,7 @@ module.exports = async function () {
     host.clearPlanning()
     assert.strictEqual(released, 3, 'Cancellation retained an input task between Worker replies')
     assert.strictEqual(host.imageryTask, null)
-    const workspace = new (require('../../sdk/js/resources/imagery_input_workspace').ImageryInputWorkspace)(99)
+    const workspace = new (require('../reference/sdk/js/resources/imagery_input_workspace').ImageryInputWorkspace)(99)
     workspace.reserve(100); workspace.grant({id:99,bytes:100})
     const credit = workspace.reserve(100), measured = new Map()
     const retainedJob = {releaseMeshes() {throw new Error('Input cancellation retired the measured snapshot')}}

@@ -5,15 +5,24 @@ ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 DOCKER_IMAGE=${TERRA_SDK_DOCKER_IMAGE:-qt-dev-env}
 BUILD_JOBS=${TERRA_SDK_BUILD_JOBS:-4}
 BUILD_DIR="${ROOT_DIR}/workspace_old/build/cmake"
-WASM_PACKAGE_DIR="${ROOT_DIR}/workspace_old/package/miniprogram"
+WASM_PACKAGE_DIR="${ROOT_DIR}/workspace_old/package/reference-miniprogram"
+MODE=${1:---lightweight}
+case "${MODE}" in
+  --lightweight|--with-mini) OUTPUT_NAME=release ;;
+  --reference) OUTPUT_NAME=reference-release ;;
+  *) echo "Usage: $0 [--lightweight | --with-mini | --reference]" >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then
+  echo "Expected one release mode" >&2
+  exit 2
+fi
 RELEASE_DIR=$(realpath -m \
-  "${TERRA_SDK_RELEASE_DIR:-${ROOT_DIR}/workspace_old/package/release}")
+  "${TERRA_SDK_RELEASE_DIR:-${ROOT_DIR}/workspace_old/package/${OUTPUT_NAME}}")
 PACKAGE_ROOT=$(realpath -m "${ROOT_DIR}/workspace_old/package")
+LIGHTWEIGHT_RELEASE=${TERRA_LIGHTWEIGHT_RELEASE:-${ROOT_DIR}/viewer_verify_output/lightweight_batch/verified-release}
 SDK_VERSION=$(sed -n \
   's/^project(TerraSdk VERSION \([^ ]*\).*/\1/p' \
   "${ROOT_DIR}/CMakeLists.txt")
-SDK_C_ABI_VERSION=$(sed -n 's/^#define TERRA_C_API_VERSION \([0-9][0-9]*\)U$/\1/p' \
-  "${ROOT_DIR}/sdk/include/terra/c_api/terra.h")
 
 case "${RELEASE_DIR}" in
   "${PACKAGE_ROOT}"/*) ;;
@@ -23,6 +32,43 @@ case "${RELEASE_DIR}" in
     ;;
 esac
 
+FINAL_RELEASE_DIR=$RELEASE_DIR
+mkdir -p "$(dirname "${FINAL_RELEASE_DIR}")"
+stage=$(mktemp -d "${FINAL_RELEASE_DIR}.stage.XXXXXXXX")
+RELEASE_DIR="${stage}/release"
+
+publish_verified_archives() {
+  test -f "${RELEASE_DIR}/release_manifest.json"
+  if [ -e "${FINAL_RELEASE_DIR}" ]; then
+    test -f "${FINAL_RELEASE_DIR}/release_manifest.json"
+    mv "${FINAL_RELEASE_DIR}" "${stage}/previous"
+    echo "Previous release retained at ${stage}/previous"
+  fi
+  if ! mv "${RELEASE_DIR}" "${FINAL_RELEASE_DIR}"; then
+    if [ -e "${stage}/previous" ]; then mv "${stage}/previous" "${FINAL_RELEASE_DIR}"; fi
+    return 1
+  fi
+  if [ ! -e "${stage}/previous" ]; then rmdir "${stage}"; fi
+  RELEASE_DIR=$FINAL_RELEASE_DIR
+}
+
+if [ "${MODE}" != --reference ]; then
+  flags=(--lightweight)
+  if [ "${MODE}" = --with-mini ]; then flags+=(--with-mini); fi
+  node "${ROOT_DIR}/scripts/package_web_sdk.js" \
+    "${LIGHTWEIGHT_RELEASE}" "${RELEASE_DIR}" "${flags[@]}"
+  node "${ROOT_DIR}/tests/js/web_sdk_install_test.js" "${RELEASE_DIR}"
+  python3 -B "${ROOT_DIR}/scripts/generate_sdk_release_sbom.py" \
+    --root "${ROOT_DIR}" --release-dir "${RELEASE_DIR}" --version "${SDK_VERSION}" --lightweight
+  python3 -B "${ROOT_DIR}/scripts/verify_sdk_release_metadata.py" \
+    --tag "v${SDK_VERSION}" --release-dir "${RELEASE_DIR}" --lightweight
+  publish_verified_archives
+  echo "Lightweight release verified at ${RELEASE_DIR}"
+  exit 0
+fi
+
+SDK_C_ABI_VERSION=$(sed -n 's/^#define TERRA_C_API_VERSION \([0-9][0-9]*\)U$/\1/p' \
+  "${ROOT_DIR}/sdk/include/terra/c_api/terra.h")
 if [ -z "${SDK_VERSION}" ] || [ -z "${SDK_C_ABI_VERSION}" ]; then
   echo "Unable to read Terra SDK or C ABI version from source." >&2
   exit 2
@@ -46,12 +92,11 @@ MINIPROGRAM_NAME="terra-sdk-${SDK_VERSION}-miniprogram"
 NATIVE_ARCHIVE="${NATIVE_NAME}.tar.gz"
 MINIPROGRAM_ARCHIVE="${MINIPROGRAM_NAME}.tar.gz"
 
-rm -rf "${RELEASE_DIR}"
-mkdir -p "${RELEASE_DIR}"
+mkdir "${RELEASE_DIR}"
 
 docker run --rm \
   -v "${ROOT_DIR}:/workspace" \
-  -v "${ROOT_DIR}/workspace_old:/wksp" \
+  -v "$(realpath "${ROOT_DIR}/workspace_old"):/wksp" \
   -e BUILD_JOBS="${BUILD_JOBS}" \
   -e SDK_VERSION="${SDK_VERSION}" \
   -e SDK_C_ABI_VERSION="${SDK_C_ABI_VERSION}" \
@@ -72,7 +117,7 @@ docker run --rm \
     cmake --install /wksp/build/cmake \
       --prefix "${native}" \
       --component TerraSdk
-    cp -a /wksp/package/miniprogram "${miniprogram}"
+    cp -a /wksp/package/reference-miniprogram "${miniprogram}"
 
     test -s "${native}/lib64/libterra_core.a"
     test -s "${native}/lib64/libterra_codec.a"
@@ -203,13 +248,16 @@ for example_build_log in \
 done
 
 node "${ROOT_DIR}/scripts/package_web_sdk.js" \
-  "${TERRA_LIGHTWEIGHT_RELEASE:-${ROOT_DIR}/viewer_verify_output/lightweight_batch/verified-release}" "${RELEASE_DIR}"
+  "${LIGHTWEIGHT_RELEASE}" "${RELEASE_DIR}" --reference
 
-python3 "${ROOT_DIR}/scripts/generate_sdk_release_sbom.py" \
+python3 -B "${ROOT_DIR}/scripts/generate_sdk_release_sbom.py" \
   --root "${ROOT_DIR}" \
   --release-dir "${RELEASE_DIR}" \
-  --version "${SDK_VERSION}"
+  --version "${SDK_VERSION}" --reference
+python3 -B "${ROOT_DIR}/scripts/verify_sdk_release_metadata.py" \
+  --tag "v${SDK_VERSION}" --release-dir "${RELEASE_DIR}" --reference
 
+publish_verified_archives
 echo "Terra SDK ${SDK_VERSION} release packages verified."
 echo "Release manifest: ${RELEASE_DIR}/release_manifest.json"
 echo "SPDX inventory: ${RELEASE_DIR}/terra-sdk-${SDK_VERSION}.spdx.json"

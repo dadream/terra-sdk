@@ -1,7 +1,7 @@
 'use strict'
 
 const assert = require('assert')
-const {shadedVertices} = require('../../sdk/js/terrain/surface_normals')
+const {shadedVertices} = require('../reference/sdk/js/terrain/surface_normals')
 const {geometryMetric, projectedTexelBound} = require('../../sdk/js/terrain/imagery_error')
 const {rgbaBytes} = require('../../sdk/js/imagery/texture_bytes')
 const {lightweightProfile} = require('../../sdk/js/runtime/lightweight_profile')

@@ -1,4 +1,4 @@
-const {browserBundle, browserExports} = require('../../scripts/sdk_modules')
+const {browserBundle, browserExports} = require('../../scripts/reference_sdk_modules')
 
 module.exports = root => browserBundle(root, {...browserExports,
   testEncoded: 'adapters/browser/encoded_texture_store.js',

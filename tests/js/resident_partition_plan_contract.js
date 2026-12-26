@@ -1,10 +1,10 @@
 const assert = require('assert')
 const {TerrainWorkerHost} = require('./reference/measurement_host_fixture')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
-const {partitionGroupPlan} = require('../../adapters/wasm/resident_partition_plan')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ownPayload} = require('../../sdk/js/resources/mesh_ownership')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
+const {TerrainWorkerClient} = require('../reference/adapters/wasm/terra_worker_client')
+const {partitionGroupPlan} = require('../reference/adapters/wasm/resident_partition_plan')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ownPayload} = require('../reference/sdk/js/resources/mesh_ownership')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports = async function () {
   const model = surface.prepareSurface(new Float32Array([0,0,0,1,0,0,0,1,0]),

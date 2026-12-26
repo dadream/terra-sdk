@@ -44,6 +44,7 @@ jobs:
           if-no-files-found: warn
           path: |
             workspace_old/package/release/*.tar.gz
+            workspace_old/package/release/*.tgz
             workspace_old/package/release/SHA256SUMS
             workspace_old/package/release/release_manifest.json
             workspace_old/package/release/*.spdx.json
@@ -61,6 +62,7 @@ jobs:
           retention-days: 7
           path: |
             workspace_old/package/release/*.tar.gz
+            workspace_old/package/release/*.tgz
             workspace_old/package/release/SHA256SUMS
             workspace_old/package/release/release_manifest.json
             workspace_old/package/release/*.spdx.json
@@ -91,8 +93,10 @@ jobs:
             echo "Release ${GITHUB_REF_NAME} already exists; refusing replacement." >&2
             exit 1
           fi
+          python3 -B scripts/verify_sdk_release_metadata.py --tag "${GITHUB_REF_NAME}" --release-dir release-assets
           mapfile -t assets < <(find release-assets -maxdepth 1 -type f -print | sort)
-          test "${#assets[@]}" -eq 5
+          declared=$(python3 -c 'import json; print(len(json.load(open("release-assets/release_manifest.json"))["targets"]))')
+          test "${#assets[@]}" -eq "$((declared + 3))"
           gh release create "${GITHUB_REF_NAME}" "${assets[@]}" \
             --verify-tag \
             --prerelease \

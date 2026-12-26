@@ -4,9 +4,9 @@
 // consumer of the existing ABI, never an alternative product runtime.
 const assert = require('assert'), fs = require('fs'), path = require('path')
 const crypto = require('crypto')
-const {TerraAbi} = require('../../../adapters/wasm/terra_abi')
-const loader = require('../../../adapters/wasm/terra_wasm')
-const {surfaceIds, bindReplacementPlan} = require('../../../sdk/js/terrain/surface_replacement')
+const {TerraAbi} = require('../../reference/adapters/wasm/terra_abi')
+const loader = require('../../reference/adapters/wasm/terra_wasm')
+const {surfaceIds, bindReplacementPlan} = require('../../reference/sdk/js/terrain/surface_replacement')
 
 async function main() {
   const [wasmPath, destination] = process.argv.slice(2)

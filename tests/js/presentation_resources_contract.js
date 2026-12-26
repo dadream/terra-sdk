@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {parentTextureTile} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {parentTextureTile} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 // Deliver display and resource turns independently. Resident cache inputs are
 // fixed, so request-tree work cannot hide behind image completion callbacks.
@@ -204,7 +204,7 @@ module.exports = async function ({Renderer, FakeGl, FakeCanvas, frame}) {
 }
 
 if (require.main === module) module.exports(Object.assign({
-  Renderer: require('../../adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer
+  Renderer: require('../reference/adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer
 }, require('./support/webgl_fixture'))).then(() => {
   console.log('Presentation resources: independent clocks, protection, coalescing and lifecycle passed')
 }).catch(error => { console.error(error.stack); process.exitCode = 1 })

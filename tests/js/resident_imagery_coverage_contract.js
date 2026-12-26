@@ -1,8 +1,8 @@
 const assert=require('assert')
 const {FakeGl,FakeCanvas}=require('./support/webgl_fixture')
-const {descendantTextureTile,parentTextureTile,textureCellTransform}=require('../../sdk/js/imagery/terra_texture_tiles')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-const {ImageryPresentation}=require('../../sdk/js/imagery/terra_imagery_presentation')
+const {descendantTextureTile,parentTextureTile,textureCellTransform}=require('../reference/sdk/js/imagery/terra_texture_tiles')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+const {ImageryPresentation}=require('../reference/sdk/js/imagery/terra_imagery_presentation')
 
 function verifyWorldFallback(r,root,source,ancestor,seed) {
   const draw={geometryKey:'mesh:coverage',resourceId:1,texture:source,origin:[0,0,0],
@@ -130,4 +130,4 @@ module.exports=function(Renderer) {
     assert.strictEqual(r.resourceLedger.bytes,0)
   }
 }
-if(require.main===module)module.exports(require('../../adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
+if(require.main===module)module.exports(require('../reference/adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)

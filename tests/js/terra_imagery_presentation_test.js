@@ -1,9 +1,9 @@
 const assert = require('assert')
-const { ImageryPresentation } = require('../../sdk/js/imagery/terra_imagery_presentation')
-const { descendantTextureTile, ancestorUvTransform, textureTileContains } = require('../../sdk/js/imagery/terra_texture_tiles')
-const { textureKeyString: key } = require('../../sdk/js/core/terra_globe_common')
-const { imageryDraws } = require('../../adapters/webgl/imagery_draws')
-const { imageryCandidate } = require('../../adapters/webgl/imagery_candidate')
+const { ImageryPresentation } = require('../reference/sdk/js/imagery/terra_imagery_presentation')
+const { descendantTextureTile, ancestorUvTransform, textureTileContains } = require('../reference/sdk/js/imagery/terra_texture_tiles')
+const { textureKeyString: key } = require('../reference/sdk/js/core/terra_globe_common')
+const { imageryDraws } = require('../reference/adapters/webgl/imagery_draws')
+const { imageryCandidate } = require('../reference/adapters/webgl/imagery_candidate')
 
 function main() {
   require('./presentation_branch_contract')()

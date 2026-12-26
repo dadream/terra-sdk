@@ -57,6 +57,19 @@ if (release.web !== webPath || hash(fs.readFileSync(archive)) !== release.webSha
   throw Error('Web archive checksum mismatch')
 const unpack = (name, maxBuffer) => execFileSync('tar', ['-xOzf', archive, name], {maxBuffer})
 const web = JSON.parse(unpack('manifest.json', 2 * 1024 * 1024))
+const webFiles = require('./lightweight_web_files.json')
+if (JSON.stringify(Object.keys(web.files).sort()) !== JSON.stringify([...webFiles].sort()) ||
+    web.files.LICENSE !== hash(fs.readFileSync(path.join(__dirname, '../sdk/LICENSE'))) ||
+    hash(unpack('LICENSE', 8192)) !== web.files.LICENSE)
+  throw Error('Incorrect Web inventory or license')
+const downloads = fs.readFileSync(path.join(output, 'downloads/index.html'), 'utf8')
+for (const kind of ['npm', 'source', 'mini', 'native', 'miniprogram']) {
+  const visible = downloads.includes('data-release-asset="' + kind + '"')
+  if (visible !== !!release[kind]) throw Error('Incorrect release links for ' + kind)
+  if (visible && (!downloads.includes('href="' + path.basename(release[kind]) + '"') ||
+      hash(fs.readFileSync(path.join(output, release[kind]))) !== release[kind + 'Sha256']))
+    throw Error('Download archive mismatch for ' + kind)
+}
 if (web.schema !== 'terra.web-release.v1' || web.version !== release.version ||
     web.abi !== release.runtime.abi || web.protocol !== release.runtime.workerProtocol ||
     web.files['terra_sdk.wasm'] !== release.runtime.wasmSha256)

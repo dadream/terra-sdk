@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {NativePayloadBudget} = require('../../sdk/js/resources/native_payload_budget')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {NativePayloadBudget} = require('../reference/sdk/js/resources/native_payload_budget')
+const {TerrainWorkerClient} = require('../reference/adapters/wasm/terra_worker_client')
 
 async function verifyReset() {
   const ledger = new ResourceLedger(100), budget = new NativePayloadBudget(ledger, 'terrain-record-native', 40)

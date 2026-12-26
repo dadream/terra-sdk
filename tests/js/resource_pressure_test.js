@@ -1,14 +1,14 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {NativeMeshBudget} = require('../../sdk/js/resources/native_mesh_budget')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
-const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
-const {TextureStore} = require('../../adapters/webgl/texture_store')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {NativeMeshBudget} = require('../reference/sdk/js/resources/native_mesh_budget')
+const {TerrainWorkerClient} = require('../reference/adapters/wasm/terra_worker_client')
+const {ResourceCache} = require('../reference/sdk/js/resources/resource_cache')
+const {TextureStore} = require('../reference/adapters/webgl/texture_store')
 const tick = async () => {for(let i=0;i<12;++i)await Promise.resolve()}
 
 async function verifyUnfundedScheduledPressure() {
-  const {ProducedTextureStore} = require('../../adapters/webgl/produced_texture_store')
-  const {RequestScheduler} = require('../../sdk/js/core/terra_globe_common')
+  const {ProducedTextureStore} = require('../reference/adapters/webgl/produced_texture_store')
+  const {RequestScheduler} = require('../reference/sdk/js/core/terra_globe_common')
   const ledger = new ResourceLedger(100), held = ledger.reserve('display',100)
   const store = Object.create(ProducedTextureStore.prototype), observed = []
   Object.assign(store,{generation:1,inputJobs:0,admissionBlocked:new Set(),preparations:new Map(),
@@ -38,7 +38,7 @@ async function verifyUnfundedScheduledPressure() {
 }
 
 async function verifyImageryPressureFeedback() {
-  const {ProducedTextureStore} = require('../../adapters/webgl/produced_texture_store')
+  const {ProducedTextureStore} = require('../reference/adapters/webgl/produced_texture_store')
   const ledger = new ResourceLedger(100), held = ledger.reserve('display', 100)
   const notified = [], repriced = [], store = Object.create(ProducedTextureStore.prototype)
   Object.assign(store, {generation: 1, inputJobs: 0, admissionBlocked: new Set(), preparations: new Map(),
@@ -85,8 +85,8 @@ async function verifyImageryPressureFeedback() {
   // A display-only fence does not own image production. Repeated redraws
   // cannot suppress a current capacity refusal indefinitely. Actual uploads,
   // including a batch queued behind that display, still own their continuation.
-  const {SubmissionQueue} = require('../../adapters/webgl/submission_queue')
-  const {GlSubmission} = require('../../adapters/webgl/gl_allocation')
+  const {SubmissionQueue} = require('../reference/adapters/webgl/submission_queue')
+  const {GlSubmission} = require('../reference/adapters/webgl/gl_allocation')
   const gl = {SYNC_GPU_COMMANDS_COMPLETE:1,TIMEOUT_EXPIRED:2,ALREADY_SIGNALED:3,
     fenceSync:()=>({}),flush(){},clientWaitSync:()=>2,deleteSync(){}}
   const submissions = store.renderer.submissions = new SubmissionQueue()
@@ -118,7 +118,7 @@ async function verifyImageryPressureFeedback() {
   assert.strictEqual(ledger.bytes,90)
   // The same distinction applies to retracting an optional image share. A
   // spent grant stays owned even after its future planning allowance shrinks.
-  const {ResourceShare} = require('../../sdk/js/resources/resource_share')
+  const {ResourceShare} = require('../reference/sdk/js/resources/resource_share')
   held.resize(70)
   const share=store.resourceShare=new ResourceShare(ledger,'image-share',30,60)
   assert(share.grow(20))
@@ -156,8 +156,8 @@ async function main() {
   // A fully admitted spatial cut can continue terrain before its final imagery
   // refinement. Mere previews and receipts from another view/source/frame cannot.
   {
-    const {TerrainDemand} = require('../../sdk/js/terrain/terrain_demand')
-    const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+    const {TerrainDemand} = require('../reference/sdk/js/terrain/terrain_demand')
+    const {TerraWebGlRenderer} = require('../reference/adapters/webgl/terra_webgl_renderer')
     for (const invalidation of ['camera', 'source', 'frame']) {
       const ledger = new ResourceLedger(2000), gate = new TerrainDemand()
       const plan = {quality: {planningComplete:false, cameraCurrent:true}}
@@ -190,8 +190,8 @@ async function main() {
     }
   }
   {
-    const {ResourceShare} = require('../../sdk/js/resources/resource_share')
-    const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+    const {ResourceShare} = require('../reference/sdk/js/resources/resource_share')
+    const {TerraWebGlRenderer} = require('../reference/adapters/webgl/terra_webgl_renderer')
     const ledger = new ResourceLedger(2000), renderer = {resourceLedger: ledger, canvas: {}, options: {},
       requestResources() {}, mode: 'texture', cameraVersion: 2, plannedCameraVersion: 2,
       current: {frame: {sequence: 1}, imageryPlan: {quality: {planningComplete: true}}}}
@@ -256,8 +256,8 @@ async function main() {
   // Ownership can change between UV pricing and destination admission. The
   // final group must report its remaining deficit without spending its offer.
   {
-    const {MeshOutputPlan} = require('../../adapters/webgl/mesh_output_plan')
-    const {ResourceWorkspace} = require('../../sdk/js/resources/resource_workspace')
+    const {MeshOutputPlan} = require('../reference/adapters/webgl/mesh_output_plan')
+    const {ResourceWorkspace} = require('../reference/sdk/js/resources/resource_workspace')
     const ledger = new ResourceLedger(100), held = ledger.reserve('display', 90)
     const workspace = new ResourceWorkspace('mesh-preparation')
     workspace.accept(ledger.reserve('mesh-preparation', 10))

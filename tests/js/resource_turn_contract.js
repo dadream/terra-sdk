@@ -112,4 +112,4 @@ module.exports = function(Renderer) {
 }
 
 if (require.main === module)
-  module.exports(require('../../adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)
+  module.exports(require('../reference/adapters/webgl/terra_webgl_renderer').TerraWebGlRenderer)

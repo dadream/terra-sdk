@@ -1,7 +1,7 @@
 const assert=require('assert')
 const {TerrainWorkerHost}=require('./reference/measurement_host_fixture')
-const {CooperativeTask}=require('../../sdk/js/runtime/cooperative_task')
-const surface=require('../../sdk/js/terrain/terra_surface_plan')
+const {CooperativeTask}=require('../reference/sdk/js/runtime/cooperative_task')
+const surface=require('../reference/sdk/js/terrain/terra_surface_plan')
 
 module.exports=async function() {
   const original=surface.surfaceMeasurements,clock=Date.now,started=[],finished=[]

@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {EncodedTextureStore} = require('../../../adapters/browser/encoded_texture_store')
-const {ResourceLedger} = require('../../../sdk/js/resources/resource_ledger')
+const {EncodedTextureStore} = require('../../reference/adapters/browser/encoded_texture_store')
+const {ResourceLedger} = require('../../reference/sdk/js/resources/resource_ledger')
 
 // Virtual service/decode/GPU latency, real SDK scheduling and byte ownership.
 // This isolates throughput policy; it is not a browser or network speed test.

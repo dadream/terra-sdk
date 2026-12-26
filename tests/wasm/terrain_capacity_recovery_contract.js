@@ -1,5 +1,5 @@
 const fs=require('fs'),assert=require('assert')
-const {TerraAbi}=require('../../adapters/wasm/terra_abi')
+const {TerraAbi}=require('../reference/adapters/wasm/terra_abi')
 module.exports = async function verifyTerrainCapacityRecovery(module) {
  const abi=new TerraAbi(module)
  const root=fs.readFileSync(require('path').join(__dirname,'../../testdata/miniprogram/golden/globe_root_0_record.bin')),detail=fs.readFileSync(require('path').join(__dirname,'../../testdata/miniprogram/golden/globe_patch_record.bin'))

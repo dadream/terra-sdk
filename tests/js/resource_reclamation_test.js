@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
-const {ownPayload, ownMesh, holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ResourceCache} = require('../reference/sdk/js/resources/resource_cache')
+const {ownPayload, ownMesh, holdMeshes} = require('../reference/sdk/js/resources/mesh_ownership')
 
 // Every reachable owner is required. A pinned leaf must reject immediately,
 // without expanding an unrelated large sibling graph on each loan return.

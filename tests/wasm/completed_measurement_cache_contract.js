@@ -1,6 +1,6 @@
 const assert=require('assert')
 const {verify}=require('./native_imagery_recovery_contract')
-const {MeasurementRows}=require('../../sdk/js/terrain/measurement_rows')
+const {MeasurementRows}=require('../reference/sdk/js/terrain/measurement_rows')
 
 async function cancelIdleProducer(runtime,abi,worker) {
   if(!worker) {runtime.localExecution.cancelImagery();return}

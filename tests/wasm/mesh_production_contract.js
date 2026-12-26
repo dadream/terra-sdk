@@ -1,10 +1,10 @@
 const assert = require('assert')
 const fs = require('fs'), path = require('path')
-const {TerraAbi} = require('../../adapters/wasm/terra_abi')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {createMeshTransferTask} = require('../../adapters/wasm/mesh_transfer_preparation')
-const {indexPayloadBytes} = require('../../sdk/js/resources/mesh_indices')
+const {TerraAbi} = require('../reference/adapters/wasm/terra_abi')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {createMeshTransferTask} = require('../reference/adapters/wasm/mesh_transfer_preparation')
+const {indexPayloadBytes} = require('../reference/sdk/js/resources/mesh_indices')
 
 module.exports = async function verifyMeshProduction(module) {
   assert.strictEqual(module.exports.terra_materialize_mesh_frame, undefined, 'Obsolete monolithic export remains')

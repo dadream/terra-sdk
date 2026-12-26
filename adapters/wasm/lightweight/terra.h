@@ -1,8 +1,8 @@
 #ifndef TERRA_LIGHTWEIGHT_BATCH_TERRA_H
 #define TERRA_LIGHTWEIGHT_BATCH_TERRA_H
 
-// Private migration target until the production pipeline cuts over. It is not
-// installed beside the old public C API and is never staged in product bundles.
+// Lightweight numeric core, shared by Native and Wasm. The full SDK C ABI
+// has overlapping symbol names and must be linked in a separate executable.
 #include <stddef.h>
 #include <stdint.h>
 

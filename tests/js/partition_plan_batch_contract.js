@@ -1,7 +1,7 @@
 const assert = require('assert')
-const {PartitionPlanBatch} = require('../../sdk/js/terrain/partition_plan_batch')
-const {CooperativeTask} = require('../../sdk/js/runtime/cooperative_task')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
+const {PartitionPlanBatch} = require('../reference/sdk/js/terrain/partition_plan_batch')
+const {CooperativeTask} = require('../reference/sdk/js/runtime/cooperative_task')
+const {TerrainWorkerClient} = require('../reference/adapters/wasm/terra_worker_client')
 
 module.exports = async function verifyPartitionBatch() {
   await require('./resident_partition_plan_contract')()

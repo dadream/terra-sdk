@@ -1,5 +1,5 @@
 const assert=require('assert')
-const {mergeImageryDemand}=require('../../sdk/js/imagery/imagery_demand')
+const {mergeImageryDemand}=require('../reference/sdk/js/imagery/imagery_demand')
 
 module.exports=function(merge=mergeImageryDemand) {
   const tile=level=>({level,matrix:level+1,row:0,column:0}),root=tile(0)

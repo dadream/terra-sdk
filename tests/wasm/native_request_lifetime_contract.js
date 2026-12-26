@@ -1,9 +1,9 @@
 const assert=require('assert'),fs=require('fs'),path=require('path')
-const {TerraAbi}=require('../../adapters/wasm/terra_abi')
-const {LocalTerrainExecution}=require('../../adapters/wasm/local_terrain_execution')
-const {MeshFrames}=require('../../sdk/js/terrain/terra_mesh_frames')
+const {TerraAbi}=require('../reference/adapters/wasm/terra_abi')
+const {LocalTerrainExecution}=require('../reference/adapters/wasm/local_terrain_execution')
+const {MeshFrames}=require('../reference/sdk/js/terrain/terra_mesh_frames')
 const {cameraSnapshot}=require('../../sdk/js/camera/terra_camera_snapshot')
-const {releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
+const {releaseMeasurements}=require('../reference/sdk/js/terrain/measurement_rows')
 
 // Publish a different real cut during a request's first cooperative host wait.
 // The former wait preceded epoch ownership; the owned checkpoint must keep the
@@ -103,7 +103,7 @@ module.exports=async function(module) {
 }
 
 if(require.main===module) {
-  const loader=require('../../adapters/wasm/terra_wasm')
+  const loader=require('../reference/adapters/wasm/terra_wasm')
   loader.instantiateTerraWasmBytes(fs.readFileSync(process.argv[2])).then(module.exports).catch(error=>{
     console.error(error.stack||error);process.exitCode=1
   })

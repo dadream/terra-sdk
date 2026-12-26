@@ -1,10 +1,10 @@
 # 轻量级多端三维数字地球 SDK 公开发布计划
 
-2026-12-26 · 工作树 `terra-sdk-public` · 分支 `feature/public-sdk` · 第二次评审稿，待实施
+2026-12-26 · 工作树 `terra-sdk-public` · 分支 `feature/public-sdk` · 首轮实现与验收中
 
 **交付目标**　外部开发者只安装一个自包含的 MIT 轻量 SDK 包，就能用自己的影像显示地球、操作相机、飞行和拾取地表。接入已有 Terra 地形服务后，同一个 Viewer 入口支持真实起伏、高程查询和近地保护。工作站以 **现有地形服务 + Bing Maps 航空影像** 为主测组合，在 R2 同期接入 **Esri World Imagery**，独立验证两种 EPSG:3857 寻址方式。
 
-本文安排 Web v1 后的工作。下文的新增接口、文件布局、验收项和版本节点均为计划。复验结果按候选包单独留档，完成一项再勾选一项。
+本文安排 Web v1 后的工作。首轮代码、同包证据与待签收项见[执行记录](SDK_LIGHTWEIGHT_PUBLIC_EXECUTION_20261226.md)。勾选只表示对应工程项已验证，公开发布需要第 7、8 节的独立结论。
 
 ## 1. 已定范围
 
@@ -48,15 +48,15 @@
 ### 3.1 R0.1 · 复用 light 数据目录，隔离可写输出
 
 - [x] 从双标签提交创建 `/home/holo/wksp/terra-sdk-anti/terra-sdk-public`，保留原轻量工作树作对照。
-- [x] 只读核实 light 输出挂载和路径。数据根 `L` 为 `/mnt/1t/terra-sdk-anti/terra-sdk-miniprogram/viewer_verify_output/lightweight_sdk`，与 light 的 `viewer_verify_output/` 同设备、同 inode。public 尚无输出挂载。
+- [x] 只读核实 light 输出挂载和路径。数据根 `L` 为 `/mnt/1t/terra-sdk-anti/terra-sdk-miniprogram/viewer_verify_output/lightweight_sdk`，与 light 的 `viewer_verify_output/` 同设备、同 inode。public 通过进程私有挂载访问其下的独立写目录。
 
 **空间判断**　评审时 `/mnt/1t` 已用 98%，可用约 19.6 GiB。对 light 现有目录用 `du -x` 抽查，`build_workspace/` 约 89 MiB，`lightweight_batch/` 约 8 MiB，单个 `web-v1-pullback-T8UA92w5/` 已约 1.5 GiB。这是落盘样本，未测构建临时峰值。再次 bind 不复制目录，也不释放空间。优先控制截图、跟踪和多轮回放增量，无需先清理固定 60–80 GB。
 
 **默认方案**　把 `L/public_sdk/` 作为 public 的 bind 源，挂到 `terra-sdk-public/viewer_verify_output/`。复用原数据根与只读输入，不复制 light 输出树。public 的 `workspace_old` 仍相对指向 `viewer_verify_output/build_workspace`。独立维护可写构建与发行目录，便于原版和候选对照。
 
-**直接复用整个 L 的条件**　同目录双挂载技术上可行，但当前即使无人开发 light，`18766` 的用户服务仍有失败自启和重建行为。[站点构建](../scripts/build_product_site.js)会读 `lightweight_batch/verified-release` 与 `workspace_old/package/release`。[核心核验](../scripts/verify_lightweight_core.sh)会替换前者的绝对链接，[打包](../scripts/package_sdk_release.sh)和 [Web 核验](../scripts/verify_web_sdk.sh)会重建同名目录。只有先固定旧服务的重启输入和回滚包、隔离这些路径及 `workstation_web/`、验证主机和容器的路径解析、保证两树只有一个写入方，才能直接共用 L。若要复用可重建缓存，必须先核实源码和工具链并干净重编，两树容器内路径同为 `/workspace` 不能证明输入相同。
+**直接复用整个 L 的风险**　同目录双挂载技术上可行，但切换服务前即使无人开发 light，`18766` 的用户服务仍有失败自启和重建行为。[站点构建](../scripts/build_product_site.js)会读 `lightweight_batch/verified-release` 与 `workspace_old/package/release`。[核心核验](../scripts/verify_lightweight_core.sh)会替换前者的绝对链接，[打包](../scripts/package_sdk_release.sh)和 [Web 核验](../scripts/verify_web_sdk.sh)会重建同名目录。只有先固定旧服务的重启输入和回滚包、隔离这些路径及 `workstation_web/`、验证主机和容器的路径解析、保证两树只有一个写入方，才能直接共用 L。若要复用可重建缓存，必须先核实源码和工具链并干净重编，两树容器内路径同为 `/workspace` 不能证明输入相同。
 
-- [ ] 按[存储约定](WORKSTATION_TEST_STORAGE.md)配置上述子目录挂载。保护 `public_sdk/` 免受 light 清理操作影响。验证主机与 Docker 读写、设备及 inode、浏览器启动器和冻结输入哈希。只读引用既有浏览器与数据，禁止回落系统盘。
+- [x] 按[存储约定](WORKSTATION_TEST_STORAGE.md)配置上述子目录挂载。保护 `public_sdk/` 免受 light 清理操作影响。验证主机与 Docker 读写、设备及 inode、浏览器启动器和冻结输入哈希。只读引用既有浏览器与数据，禁止回落系统盘。
 - [ ] 为每轮列出预计新增构建峰值、浏览器临时文件、追踪与保留证据、回滚余量。只在可用空间大于预计增量峰值加保留余量时启动。首次缺数据时先跑单一有界场景量测，逐轮串行，低于余量停止新任务并清理测试进程。空间不足时先列出可归档候选、引用关系、预计收益和盘外目的地。未经授权不删除历史输出和签发证据。
 - [ ] 首次产出前固定参考包、数据集版本、GPU、浏览器、默认预算、用例和已知失败。每次产出前执行第 8 节检查。开发期间保留当前 `terra-sdk-web-local.service`，交付和回滚见第 8.2 节。
 
@@ -73,11 +73,11 @@
 
 在起点用 [moduleGraph](../scripts/sdk_modules.js) 比较轻量暂存的 `browser / worker / mini` 与旧默认 `browserExports / workerExports / miniprogramEntries`。轻量三入口分别可达 78、19、72 个 JS 模块，合并去重 88 个。旧入口合并去重 172 个，其中 27 个与轻量入口共享。这些数字仅描述静态依赖，不能直接作为删除清单。
 
-- [ ] 以 `adapters/browser/lightweight_viewer.js`、`lightweight_worker.js` 和 `adapters/miniprogram/lightweight_viewer.js` 为正式入口。统一使用 FramePipeline、TerrainScene、ImageryResidencyPool、TileBindingResolver 和轻量 Wasm。平台对象经 HAL 注入。
-- [ ] 先迁移 [小程序 Wasm 验证](../scripts/verify_miniprogram_wasm.sh) 的 `stage_sdk_js.js` 调用和正式归档的 `/wksp/package/miniprogram` 来源。让正式包、Demo、Worker 和独立示例均消费同一轻量暂存清单，核对 Web 与小程序 Wasm 哈希。
+- [x] 以 `adapters/browser/lightweight_viewer.js`、`lightweight_worker.js` 和 `adapters/miniprogram/lightweight_viewer.js` 为正式入口。统一使用 FramePipeline、TerrainScene、ImageryResidencyPool、TileBindingResolver 和轻量 Wasm。平台对象经 HAL 注入。
+- [x] 先迁移 [小程序 Wasm 验证](../scripts/verify_miniprogram_wasm.sh) 的旧暂存入口和小程序正式归档来源。旧版 ABI 对照独立放在 `reference-miniprogram`。让正式包、Demo、Worker 和独立示例均消费同一轻量暂存清单，核对 Web 与小程序 Wasm 哈希。
 - [ ] 为旧测试逐项登记替代用例。保留几何金样、取消/销毁、资源交接、平面、故障及上下文恢复覆盖。将 [轻量核心核验](../scripts/verify_lightweight_core.sh) 等仍依赖旧参考 Wasm 的断言迁移到 Native 对照和固定可复现输入。分别跟踪既往 2 MiB 影像交接超时与固定 L0 GPU 准入失败。
-- [ ] 逐批移除无调用方的 `terra_globe_runtime`、`world_display_plan`、`resource_ledger`、`partition_groups` 和旧 Web `native_measurement_*`。检查测试、脚本、示例、动态加载与共享模块。保留 Native 公共契约、已有服务、构建器、viewer、nav3d 和序列化格式。每批可独立回退。
-- [ ] 在 `docs/README.md` 区分当前方案、工程规则和历史证据。将已失效设计与排障记录按主题归入 `docs/archive/`，修复相对链接和脚本引用。五份对外文档见第 7 节。
+- [x] 逐批移除无调用方的 `terra_globe_runtime`、`world_display_plan`、`resource_ledger`、`partition_groups` 和旧 Web `native_measurement_*`。检查测试、脚本、示例、动态加载与共享模块。保留 Native 公共契约、已有服务、构建器、viewer、nav3d 和序列化格式。每批可独立回退。
+- [x] 在 `docs/README.md` 区分当前方案、工程规则和历史证据。将已失效设计与排障记录按主题归入 `docs/archive/`，修复相对链接和脚本引用。五份对外文档见第 7 节。
 - [ ] 向 `main` 合流前重查分叉。建树时 `main...feature/lightweight-sdk` 为 1 / 383，单独检查 `aeb9d0f` 与轻量分支已有地形可用性实现，避免重复或丢失。先在集成候选上复验，再合流。逐树核实未提交文件、独有提交、挂载和服务依赖。保留有修改的 `terra-sdk-miniprogram`，不批量删除工作树、分支或构建数据。
 
 ## 4. R1 · 让外部项目独立运行
@@ -88,13 +88,13 @@
 | --- | --- | --- |
 | 工作站实景 | 页面经同源 `/terra/v1/datasets/globe/manifest` 获取现有数据，继续使用返回的记录路径。SDK 由 `serviceOrigin`、`manifestPath` 或传入的清单配置 | 高程与地形使用现网资料。切换 Bing、天地图或自定义影像，地形数据集身份和高程基准保持不变 |
 | 外部服务 | 保留 v1，按清单消费可选 `availability.data_max_level`。若宿主提供 `terrainDataMaxLevel`，取已知上限较小值 | 未声明上限可运行。只将经校验的 DETAIL `patch_not_found` 当作合法缺失。普通 404、根缺失、超时和 5xx 分别报告，保留重试与近地保护 |
-| 纯影像 Globe | 拟新增 `terrain: false`，按当前单半径模型生成零高程参考球面，复用相机、切面、影像和销毁流程 | 无 manifest、地形记录或高程网络请求。拾取明确标记参考面。真实高程查询返回不可用。服务故障不得静默切为平球 |
+| 纯影像 Globe | `terrain: false`，按当前单半径模型生成零高程参考球面，复用相机、切面、影像和销毁流程 | 无 manifest、地形记录或高程网络请求。拾取明确标记参考面。真实高程查询返回不可用。服务故障不得静默切为平球 |
 
 参考球面保持 [coordinate_transform](../sdk/src/core/coordinate_transform.cpp) 的几何定义，文档不称其为 WGS84 椭球体。Planar 继续使用现有平面数据契约。SDK 不要求改造 49 服务器、重切数据或生成新索引。
 
 ### 4.2 公共 API 与发行格式
 
-以下是目标调用形态。包名暂用既有小程序清单中的 `@terra/sdk`，正式发布前核实命名空间。示例使用宿主提供的同源瓦片服务。
+以下是当前调用形态。包名暂用既有小程序清单中的 `@terra/sdk`，正式发布前核实命名空间。示例使用宿主提供的同源瓦片服务。
 
 ```ts
 import { TerraViewer, createXyzImagerySource } from '@terra/sdk'
@@ -115,11 +115,11 @@ const viewer = await TerraViewer.create({
 })
 ```
 
-R1 用现有经纬度图源完成两种地形模式，R2 再用上述 3857 示例复验。纯影像示例将两项服务配置一起换为 `terrain: false`。另提供无需外部账号的本地合成影像示例。
+纯影像示例将两项服务配置一起换为 `terrain: false`。下载包提供无需外部账号的本地合成影像示例 `example.html?sample=grid`。
 
-- [ ] ESM 命名导出绑定浏览器平台的 `TerraViewer` 及图源工厂，保留 IIFE `TerraWebSdk` 入口。两者共用同一模块图与类型。小程序保持平台入口。包内提供 `exports`、`types`、Worker、Wasm、版本清单、MIT 和最小示例。
-- [ ] ESM 用相对 `import.meta.url` 的静态资源引用，默认使用同源 Worker。保留 `wasmUrl`、`workerUrl` 覆盖和 `workerUrl: null` 的 Direct 路径。提供同源 Worker 引导与 CDN Wasm 示例，覆盖子路径、CSP、MIME、CORS、资源缺失和 ABI/协议不匹配。错误可定位且不泄露请求参数。
-- [ ] 用 `npm pack` 的实际压缩包在仓库外新建项目，验证原生 HTML、Vite、Webpack 5、React、Vue 及 TypeScript strict。生产构建后检查页面出图、操作、卸载、重复创建、资源路径及哈希。测试不得从工作树回退加载资产。
+- [x] ESM 命名导出绑定浏览器平台的 `TerraViewer` 及图源工厂，保留 IIFE `TerraWebSdk` 入口。两者共用同一模块图与类型。小程序保持平台入口。包内提供 `exports`、`types`、Worker、Wasm、版本清单、MIT 和最小示例。
+- [x] ESM 用相对 `import.meta.url` 的静态资源引用，默认使用同源 Worker。保留 `wasmUrl`、`workerUrl` 覆盖和 `workerUrl: null` 的 Direct 路径。提供同源 Worker 引导与 CDN Wasm 示例，覆盖子路径、CSP、MIME、CORS、资源缺失和 ABI/协议不匹配。错误可定位且不泄露请求参数。
+- [x] 用 `npm pack` 的实际压缩包在仓库外新建项目，验证原生 HTML、Vite、Webpack 5、React、Vue 及 TypeScript strict。生产构建后检查页面出图、操作、卸载、重复创建、资源路径及哈希。测试不得从工作树回退加载资产。
 
 ### 4.3 屏幕拾取
 
@@ -169,6 +169,8 @@ R1 用现有经纬度图源完成两种地形模式，R2 再用上述 3857 示�
 4. **先过滤再合批。** 对所有覆盖区域都满足目标的候选，比较去重后新增请求、显存、纹理切换和实际绘制批次。合并共享父级的相邻区域，细节仍需原级的部分保留细级。只在有余量且代价下降时降级，恢复细级应先于超限，避免阈值附近反复切换。若简化无收益则保留原方案。
 5. **限制每批工作。** 保留原四象限 8 采样器路径。对无法合并的跨行区域，优先复用现有细分路径的一对新旧采样器，沿源边界分段提交，保证深度、公共边及覆盖连续。无需为最坏行数增加固定采样器。资源紧张可暂时用父级保覆盖，明确区分 `capacity-limited` 与 `source-limited`，未满足误差时不得记为已收敛。WebGL2 纹理数组仅在实测有收益时考虑。
 
+**首轮实现**　`mercatorParentOptimization` 默认关闭。显式启用后仅在 WebGL2 反馈有效、跨行数超过 4 且最坏误差仍合格时尝试共享父级。3 行触发只用于比较。WebGL1 保留细级分段路径。首轮实测见[执行记录](SDK_LIGHTWEIGHT_PUBLIC_EXECUTION_20261226.md)。
+
 **启用依据**　比较无额外退级、超过 4 行触发、超过 3 行触发三组。保持地形、合成影像、视口、相机轨迹、缓存与预算相同。覆盖南北 75°、80°、85°，近景与 78° 斜视、旋转、反向缩放及日界线。逐组记录终态最坏误差、可见行列、唯一瓦片数、父级命中、绘制调用 P95、CPU 提交与 GPU 帧时、纹理峰值和层级抖动。误差、无缝覆盖和第 8.1 节相对回归均通过，且实际绘制或帧时稳定改善后再启用。与 R3 放宽远景阈值的实验分开计分。
 
 ### 5.3 公开接口与两种实景源
@@ -176,11 +178,11 @@ R1 用现有经纬度图源完成两种地形模式，R2 再用上述 3857 示�
 | 入口 | 输入与返回 | 明确边界 |
 | --- | --- | --- |
 | `createXyzImagerySource(options)` | 同步返回 `ImagerySource`。支持 `{z}/{x}/{y}`、行列顺序可变的模板，以及 `{quadkey}`、子域、层级和署名 | 用服务 z 编码，区分 XYZ 与 TMS 行原点。校验缺失或混用的占位符。保留已有 TMS / WMTS 工厂 |
-| `createBingMapsImagerySource({ id, metadata, culture })` | 拟接收宿主提供的官方 [Imagery Metadata JSON](https://learn.microsoft.com/en-us/bingmaps/rest-services/imagery/imagery-metadata) 或支持取消的异步加载器，返回 `Promise<ImagerySource>` | 这是 Terra 的适配接口。按 `resourceSets[].resources[]` 解析有效瓦片模板、子域、尺寸、`zoomMin/zoomMax`、版权和提供商覆盖区。拒绝无模板、无效层级和未解析占位符。宿主负责获授权的元数据请求 |
+| `createBingMapsImagerySource({ id, metadata, culture })` | 接收宿主提供的官方 [Imagery Metadata JSON](https://learn.microsoft.com/en-us/bingmaps/rest-services/imagery/imagery-metadata) 或支持取消的异步加载器，返回 `Promise<ImagerySource>` | 这是 Terra 的适配接口。按 `resourceSets[].resources[]` 解析有效瓦片模板、子域、尺寸、`zoomMin/zoomMax`、版权和提供商覆盖区。拒绝无模板、无效层级和未解析占位符。宿主负责获授权的元数据请求 |
 | Esri World Imagery | 复用 XYZ 工厂和 `MapServer/tile/{z}/{y}/{x}`。从服务描述确定投影、瓦片尺寸、有效层级和署名 | 认证按实际端点和宿主配置。[Esri 开发者示例](https://developers.arcgis.com/openlayers/maps/raster-tile-basemaps/display-multiple-basemap-layers/)使用访问令牌，不能预设任何环境下均可匿名使用。无需新增专属核心类 |
 | 本机 PowerMap 联调 | 本地代理输出同源模板和可公开的署名信息，走通用工厂。只有符合官方格式的元数据才走 Bing 工厂 | PowerMap 的历史主机、地区配置、分片规则、`it`、`shading` 等改写仅在本机测试代理处理。不得进入 `sdk/js`、通用平台适配器、公开示例或发行包 |
 
-**分别验证两条 Bing 路径。** 离线用合成的官方结构 JSON 验证工厂、错误分类和动态署名。本机用已配置的 PowerMap Aerial 路由验证真实图像。固定模板实测不能证明已通过官方元数据在线发现，报告单列 `metadata` 或 `local-template`。对外提供的示例只使用宿主授权配置。以下拟议接口让两个源共用同一套切换流程，宿主负责元数据和瓦片服务访问。
+**分别验证两条 Bing 路径。** 离线用合成的官方结构 JSON 验证工厂、错误分类和动态署名。本机用已配置的 PowerMap Aerial 路由验证真实图像。固定模板实测不能证明已通过官方元数据在线发现，报告单列 `metadata` 或 `local-template`。对外提供的示例只使用宿主授权配置。以下接口让两个源共用同一套切换流程，宿主负责元数据和瓦片服务访问。
 
 ```ts
 async function loadImagery(id: 'bing-aerial' | 'esri-world-imagery') {
@@ -214,7 +216,7 @@ viewer.imagery.setSource(await loadImagery('esri-world-imagery'))
 | `powermap-webmap/README.md` 的航空影像记录和 `地图服务与样式参考规范.md` 第 4 节 | 区分历史固定模板与按地区发现的模板，核对实际图层、语言、地区和已有测试向量 |
 | `powermap-webmap/probe_bing_endpoints.py` 的 `BING_MAPS_KEY` 接口、PowerMap 既有测试凭据引用 | 本机测试进程在运行时复用获授权的 URL 与 token。沿用原发现流程需要的认证方式，仅用符号引用 `credentialRef` 标识来源 |
 
-本次只核对了模板、凭据读取入口与历史测试记录。当前 shell 未设置 `BING_MAPS_KEY`。没有向 Bing 发起请求，历史测试结果不代表当前可用性。首次联调在本机核实授权凭据绑定、图层与实际响应，报告只记录配置是否就绪。若未取得可用配置，标记实网用例阻塞并报告原因，离线开发与测试继续。禁止用其他影像源填补 Bing 的验收结果。
+已用本机 PowerMap 的 `aerialPlain` 固定模板完成真实瓦片请求。该模板未要求额外令牌，当前进程未设置 `BING_MAPS_KEY`。官方 Metadata 路径完成合成输入验证，在线发现待独立验证。若未取得可用配置，标记实网用例阻塞并报告原因，离线开发与测试继续。禁止用其他影像源填补 Bing 的验收结果。
 
 1. **本地隔离。** 在 [工作站服务](../scripts/serve_workstation_web.js) 增加独立、显式启用、仅回环可达的 Bing 测试路由，位于转发至 49 的规则之外。主服务可能监听所有网卡，必须校验客户端和来源。浏览器仅见图源 ID 与同源瓦片坐标。服务端从本机私有配置解析模板和凭据，固定允许的目标、协议、图层、层级、响应尺寸、并发和超时，拒绝任意 URL 转发。测试结束关闭测试会话与连接池。
 2. **启动与切换。** PowerMap 配置优先 `AerialWithoutLabels`，带标注用 `AerialWithLabels`。官方元数据与本机配置分别解析。先完成异步初始化，再把就绪的同步 `resolveTile` 交给 Viewer 或 `viewer.imagery.setSource`。元数据、请求、正负缓存和署名按来源与代次隔离。取消或过期结果不得覆盖当前源。新源根覆盖就绪前保持旧画面和对应署名，失败时明确报告。TLS 证书异常按连接失败记录，禁止关闭证书检查或降级明文。
@@ -258,11 +260,11 @@ viewer.imagery.setSource(await loadImagery('esri-world-imagery'))
 | iOS Safari、Android Chrome | 双指缩放锚点、旋转/俯仰区分、双指转单指、高刷新率惯性、横竖屏、DPR、后台返回、热量和内存峰值。真机结论与桌面模拟分列 |
 | 微信开发者工具及 iOS / Android 微信 | 用正式轻量包跑 [S1–S6](../apps/miniprogram/utils/lightweight_scenarios.js)。检查 WXWebAssembly、Direct、合法请求域名、真机可达的既有地形入口、手势与恢复。S6 使用 mini 档 96 MiB 受管上限、DPR ≤1.75、SSE 1.8。另记录 PSS / 内存压力和系统终止情况 |
 
-[真机证据脚本](../scripts/verify_miniprogram_device_evidence.sh) 仍默认检查旧 M1/M6/M7。补充轻量场景、发行 ID、Wasm 哈希、设备与版本、帧时、内存、清理和人工结论。真机不使用开发机回环地址。若缺设备或当前域名不可用，对应组合标为待验证，不阻止其他平台继续开发。
+[真机证据脚本](../scripts/verify_miniprogram_device_evidence.sh) 默认检查 R4A，旧 M1/M6/M7 需显式选择。检查轻量场景、发行 ID、Wasm 哈希、设备与版本、帧时、内存、清理和人工结论。真机不使用开发机回环地址。若缺设备或当前域名不可用，对应组合标为待验证，不阻止其他平台继续开发。
 
 ### 6.3 R4b · 独立轻量 Native 包
 
-- [ ] 在 [SDK CMake](../sdk/CMakeLists.txt) 中单列轻量安装组件和头文件、符号清单，区分旧 `TerraSdk` 的全量测量接口。冻结轻量 ABI，验证 C++14、C 接口、安装后外部 C/C++ 工程、链接边界和 MIT 清单。原 Native C ABI 49 继续独立回归。
+- [x] 在[独立 CMake 入口](../sdk/lightweight/CMakeLists.txt) 单列轻量安装组件、头文件和符号清单。用[独立安装验证](../scripts/verify_lightweight_native.sh)检查 Linux x86_64 上的 ABI 55、C++14、C 接口、安装后重定位、外部工程、链接边界和 MIT 清单。原 Native C ABI 49 继续独立回归。
 - [ ] R4b 可并行或后发。Native 与 Wasm 的几何、高程、错误和释放对照仍属共同门禁。只有独立 Native 发行物及其安装签收可以另排期。
 
 ## 7. R5 · 公开交付
@@ -276,11 +278,14 @@ viewer.imagery.setSource(await loadImagery('esri-world-imagery'))
 
 ### 8.1 基础回归与同包复验
 
-以下为实现阶段命令，按第 3.1 节默认子目录方案检查实际挂载，防止把 light 整个输出根误作新树写入目标。当前 public 尚无输出挂载。先完成容量核算和第 3.1 节读写验证。开发期跑定向用例，里程碑串行执行完整门禁。
+以下为实现阶段命令，按第 3.1 节默认子目录方案检查实际挂载，防止把 light 整个输出根误作新树写入目标。使用[工作站启动器](../scripts/with_public_output.sh)进入私有挂载。容量核算和读写验证见第 3.1 节。开发期跑定向用例，里程碑串行执行完整门禁。
 
 ```bash
 cd /home/holo/wksp/terra-sdk-anti/terra-sdk-public
-set -euo pipefail
+scripts/with_public_output.sh bash -euo pipefail <<'GATES'
+export WEB_SDK_BROWSER_BIN="$PWD/viewer_verify_output/host_vulkan_chrome.sh"
+export TERRA_SDK_WASM_IMAGE=terra-sdk-wasm:emscripten-3.1.5-node24-terser5-clean
+export LIGHTWEIGHT_IMAGE_HEADED=1
 mountpoint -q viewer_verify_output
 expected=/mnt/1t/terra-sdk-anti/terra-sdk-miniprogram/viewer_verify_output/lightweight_sdk/public_sdk
 test "$expected" -ef viewer_verify_output
@@ -290,6 +295,7 @@ test "$(realpath workspace_old)" = "$(realpath viewer_verify_output/build_worksp
 test -d workspace_old
 bash scripts/verify_baseline.sh
 bash scripts/verify_sdk_release.sh
+GATES
 ```
 
 两套入口包含构建和回归。检查编译日志中 `warning:` 为零，保留核心对照、安装消费、构建器、服务、viewer、nav3d 及全部已注册测试。变更 C++ 时先重建轻量 Wasm。当前 `verify_miniprogram_wasm.sh` 调用 `verify_lightweight_core.sh`，迁移后确保仍覆盖 Native、Direct 和 Worker 一致性。检查 `terra_*` 导出少于 25 个。三件套 650 KiB 和 Wasm 150 KiB 为体积参考值，每次报告增量，不替代运行时预算。
@@ -306,7 +312,7 @@ bash scripts/verify_sdk_release.sh
 
 #### 日常回归与严格发布分开判定
 
-R0 先固化比较协议。在 [候选报告脚本](../scripts/report_web_candidate.py) 中**拟新增** `--baseline-gate`，与现有 `--require-current` 分开调用。两者消费同一候选的原始证据，分别保存 JSON、退出码和逐项原因。前者回答是否引入新退化，后者保留原始目标的达标情况。开发期无须为生成相对报告而切换 18766。
+[候选报告脚本](../scripts/report_web_candidate.py) 支持用 `--freeze-baseline` 固化比较协议，`--baseline-gate` 执行比较，与现有 `--require-current` 分开调用。两者消费同一候选的原始证据，分别保存 JSON、退出码和逐项原因。前者回答是否引入新退化，后者保留原始目标的达标情况。开发期无须为生成相对报告而切换 18766。
 
 | 判定 | 通过规则 |
 | --- | --- |
@@ -318,7 +324,7 @@ R0 先固化比较协议。在 [候选报告脚本](../scripts/report_web_candid
 
 **可比性和退出码。** A、B 各自校验包 ID、哈希和同包证据。固定 GPU、浏览器、视口、DPR、画质、轨迹、数据集、缓存起点和网络档位。按阶段、Direct / Worker、快网 / 拟真分组。同环境先重复 A 对 A 量化波动，在看 B 之前冻结各指标容差、样本数和复测规则。按组交替运行 A、B，B2 保持各包独立连续三轮。逐指标报告配对差值中位数、最坏值和失败轮次，不用总通过数抵消单项回退。v1 没有 3857 路径，该项使用第 5.2 节同包无优化对照。
 
-拟定 `--baseline-gate` 返回 0 表示硬项和相对比较均通过，1 表示已确认硬失败或回退，2 表示缺证、容差未冻结或不可比较。未证明在线清理直接判失败。新增测试覆盖“仅既有超限”“新增性能退化”“像素错位”“输入不一致”“清理失败”。严格发布仍需完整同包报告、部署核验及人工结论，日常通过不能单独签发。
+`--baseline-gate` 返回 0 表示硬项和相对比较均通过，1 表示已确认硬失败或回退，2 表示缺证、容差未冻结或不可比较。未证明在线清理直接判失败。新增测试覆盖“仅既有超限”“新增性能退化”“像素错位”“输入不一致”“清理失败”。严格发布仍需完整同包报告、部署核验及人工结论，日常通过不能单独签发。
 
 ### 8.2 本机交付与回滚
 
@@ -327,5 +333,5 @@ R0 先固化比较协议。在 [候选报告脚本](../scripts/report_web_candid
 ### 8.3 在线清理与阶段回执
 
 - 每项在线测试限定请求量、并发、总时限和重试次数。正常、失败、超时、中断统一取消任务并依次销毁 Viewer、页面、上下文、浏览器、Worker、自动化进程、临时代理和连接池。不得关闭用户手动服务。
-- [当前状态检查](../scripts/workstation_web_state.py)只筛选 49 的连接。分别新增 Bing、Esri 请求归属、排队和在途计数、连接池及套接字检查。通过服务管理器、进程表、连接表与代理记录核实测试 PID/容器退出、待处理为零及观察窗无新增测试请求。在线服务最终状态通过控制面核对。禁止留页面轮询或访问业务域名作监控，包含 favicon。
+- [当前状态检查](../scripts/workstation_web_state.py)检查服务进程的上游连接，结合[双源验收脚本](../scripts/verify_workstation_aerial.py)核对 Bing、Esri 请求归属、排队、在途计数和套接字。通过服务管理器、进程表、连接表与代理记录核实测试 PID/容器退出、待处理为零及观察窗无新增测试请求。在线服务最终状态通过控制面核对。禁止留页面轮询或访问业务域名作监控，包含 favicon。
 - 无法证明清理或无新增访问时判失败，列出剩余进程或请求来源。回执只留脱敏数据。每阶段记录分支与提交、版本和哈希、平台与设备、数据版本、场景、门槛、结果、日志位置、清理证明、部署与回滚状态、未解问题和下一步。只提交本阶段文件，使用普通 Git，不运行 preflight。

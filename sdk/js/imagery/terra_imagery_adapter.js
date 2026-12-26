@@ -1,11 +1,13 @@
-const { invariant } = require('../core/viewer_common')
+const { invariant, isAllowedImageryUrl } = require('../core/viewer_common')
+const { readBingMetadata } = require('./bing_metadata')
+const { MERCATOR_MAX_LATITUDE } = require('./mercator_projection')
 
 // The only Web boundary between internal CBDAM texture nodes and source tiles.
 // Resource rows stay north-first for sampling; requestTile applies service row
 // orientation. A source tile is never used as an internal node identifier.
 class ImageryGrid {
   constructor(descriptor) {
-    invariant(descriptor && ['global-geodetic', 'planar-tms', 'planar-single'].includes(descriptor.kind),
+    invariant(descriptor && ['global-geodetic', 'global-mercator', 'planar-tms', 'planar-single'].includes(descriptor.kind),
       'Unsupported imagery coordinate model')
     invariant(Number.isInteger(descriptor.maximum_level) && descriptor.maximum_level >= 0 &&
       descriptor.maximum_level <= 28 && descriptor.minimum_level === 0 &&
@@ -16,7 +18,24 @@ class ImageryGrid {
       ['EPSG:4326', 'EPSG:4490', 'CRS:84'].includes(descriptor.crs),
     'Global imagery requires a geodetic grid; reprojection belongs in a source adapter')
     this.source = descriptor
-    this.global = descriptor.kind === 'global-geodetic'
+    this.mercator = descriptor.kind === 'global-mercator'
+    this.global = descriptor.kind === 'global-geodetic' || this.mercator
+    if (this.mercator) {
+      const {matrix_level_offset: first, bounds: b} = descriptor
+      invariant(descriptor.crs === 'EPSG:3857' && first <= 1 &&
+        descriptor.maximum_level + first <= 28 &&
+        descriptor.level_zero_columns === 2 ** first && descriptor.level_zero_rows === 2 ** first &&
+        (descriptor.origin || 'top-left') === 'top-left' && !descriptor.matrix_ids &&
+        b?.[0]?.[0] === -180 && b?.[1]?.[0] === 180 &&
+        Math.abs(b[0][1] + MERCATOR_MAX_LATITUDE) < 1e-7 && Math.abs(b[1][1] - MERCATOR_MAX_LATITUDE) < 1e-7,
+      'Invalid Web Mercator grid')
+      // Only longitude is dyadic. At equal horizontal density an anchor
+      // at depth d has 4 * 2^d columns, i.e. service zoom d + 2.
+      this.levelOffset = 2 - first
+      this.maximumDepth = Math.max(0, descriptor.maximum_level - this.levelOffset)
+      this.tileSize = descriptor.tile_size
+      return
+    }
     const columns = this.global ? 4 : 1, rows = this.global ? 2 : 1
     const shift = Math.log2(columns / descriptor.level_zero_columns)
     invariant(Number.isInteger(shift) && shift >= 0 &&
@@ -48,6 +67,7 @@ class ImageryGrid {
   }
 
   bind(node, sourceLevel) {
+    invariant(!this.mercator, 'Web Mercator requires projected coverage')
     const samplingLevel = this.samplingLevel(node)
     const level = sourceLevel === undefined ? Math.min(samplingLevel, this.source.maximum_level) : sourceLevel
     invariant(Number.isInteger(level) && level >= 0 && level <= samplingLevel &&
@@ -67,6 +87,16 @@ class ImageryGrid {
 
   quadrantCell(a, q, out = {}) {
     invariant(Array.isArray(a) && a.length >= 3 && Number.isInteger(q) && q >= 0 && q < 4, 'Invalid draw quadrant')
+    if (this.mercator) {
+      // The initial closed cut only needs one root per anchor. Both the
+      // equator and prime meridian are anchor edges. Finer coverage uses
+      // Mercator row intersections and cannot be inferred by bit shifts.
+      const scale = 2 ** (a[0] + this.levelOffset)
+      out.level = 0
+      out.row = Math.floor(2 * a[1] / scale)
+      out.column = Math.floor(a[2] / scale)
+      return out
+    }
     out.level = a[0] + 1 + this.levelOffset; out.row = a[1] * 2 + (q >> 1); out.column = a[2] * 2 + (q & 1); return out
   }
   rootTiles() {
@@ -181,11 +211,66 @@ function createWmtsImagerySource(options) {
   return source
 }
 
+// The service zoom and the SDK level are different when the service starts
+// at z1. The first zero in a QuadKey is significant, even for a root tile.
+function quadKey(z, x, y) {
+  let key = ''
+  for (let i = z - 1; i >= 0; --i)
+    key += ((x >> i) & 1) + 2 * ((y >> i) & 1)
+  return key
+}
+
+function createXyzImagerySource(options) {
+  invariant(options && isAllowedImageryUrl(options.url), 'Invalid XYZ imagery URL')
+  invariant(options.attribution === undefined || typeof options.attribution === 'string',
+    'Invalid imagery attribution')
+  invariant(options.projection === undefined || options.projection === 'EPSG:3857',
+    'XYZ imagery requires EPSG:3857')
+  invariant(options.origin === undefined || options.origin === 'top-left', 'XYZ tiles are north-first')
+  const url = options.url.replace(/\{subdomain\}/g, '{s}')
+  const quad = url.includes('{quadkey}')
+  invariant((quad ? !/\{[xyz]\}/.test(url) : ['{z}', '{x}', '{y}'].every(k => url.includes(k))) &&
+    !/[{}]/.test(url.replace(/\{([xyzs]|quadkey)\}/g, '')), 'Invalid XYZ or QuadKey template')
+  const first = options.minimumLevel ?? (quad ? 1 : 0)
+  const last = options.maximumLevel ?? 19
+  const size = options.tileSize ?? 256
+  invariant((first === 0 || first === 1) && Number.isInteger(last) && last >= first && last <= 28,
+    'Invalid XYZ service zoom range')
+  invariant(size === 256 || size === 512, 'XYZ tiles must be 256 or 512 pixels')
+  const limit = MERCATOR_MAX_LATITUDE
+  const source = sourceOptions({id: options.id, url, attribution: options.attribution, texture: {
+    kind: 'global-mercator', crs: 'EPSG:3857', bounds: [[-180, -limit], [180, limit]],
+    tile_size: size, level_zero_columns: 2 ** first, level_zero_rows: 2 ** first,
+    maximum_level: last - first, matrix_level_offset: first
+  }})
+  const base = endpoint({url, subdomains: options.subdomains})
+  source.resolveTile = ({level, matrix, row, column}) => {
+    invariant(Number.isInteger(level) && level >= 0 && matrix === level + first && matrix <= last,
+      'Invalid XYZ tile matrix')
+    const n = 2 ** matrix
+    invariant(Number.isSafeInteger(column) && Number.isInteger(row) && row >= 0 && row < n,
+      'Invalid XYZ tile coordinates')
+    const x = (column % n + n) % n
+    const values = {z: matrix, x, y: row, quadkey: quad && quadKey(matrix, x, row)}
+    return base({row, column: x}).replace(/\{([xyz]|quadkey)\}/g, (_, name) => values[name])
+  }
+  return source
+}
+
+async function createBingMapsImagerySource(options) {
+  const {tiles, attributions} = await readBingMetadata(options)
+  const source = createXyzImagerySource(tiles)
+  if (attributions) source.getAttributions = attributions
+  return source
+}
+
 module.exports = {
   ImageryAdapter,
   ImageryGrid,
   createTmsImagerySource,
   createWmtsImagerySource,
+  createXyzImagerySource,
+  createBingMapsImagerySource,
   tileKey,
   parentCell,
   cellCovers,

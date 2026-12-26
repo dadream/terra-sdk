@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {SurfaceCommands} = require('../../adapters/webgl/surface_commands')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
+const {SurfaceCommands} = require('../reference/adapters/webgl/surface_commands')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
 
 module.exports = function () {
   const ledger = new ResourceLedger(10000), cache = new SurfaceCommands(ledger)

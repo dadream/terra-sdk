@@ -1,31 +1,18 @@
+'use strict'
+
 const fs = require('fs')
 const path = require('path')
 
-const browserExports = Object.freeze({
-  viewer: 'adapters/browser/terra_viewer.js',
-  transport: 'adapters/browser/browser_request.js',
-  wasm: 'adapters/wasm/terra_wasm.js',
-  runtime: 'adapters/wasm/terra_globe_runtime.js',
-  webgl: 'adapters/webgl/terra_webgl_renderer.js',
-  common: 'sdk/js/core/terra_globe_common.js',
-  imagery: 'sdk/js/imagery/terra_imagery_profiles.js'
-})
-const workerExports = Object.freeze({ worker: 'adapters/wasm/terra_worker_host.js' })
-const miniprogramEntries = Object.freeze(Object.assign({}, browserExports, {
-  viewer: 'adapters/miniprogram/terra_viewer.js',
-  interaction: 'adapters/miniprogram/terra_miniprogram_interaction.js',
-  transport: 'adapters/miniprogram/terra_cloudbase_transport.js'
-}))
 const requirePattern = /require\(\s*(['"])([^'"]+)\1\s*\)/g
 
-function moduleGraph(root, entries) {
+function moduleGraph(root, entries, readSource = (root, id) => fs.readFileSync(path.join(root, id), 'utf8')) {
   const modules = new Map()
   function visit(id) {
     if (modules.has(id)) return
     if (!id.startsWith('sdk/js/') && !id.startsWith('adapters/')) {
       throw new Error(`SDK module is outside library directories: ${id}`)
     }
-    const source = fs.readFileSync(path.join(root, id), 'utf8')
+    const source = readSource(root, id)
     const dependencies = {}
     for (const match of source.matchAll(requirePattern)) {
       const request = match[2]
@@ -44,8 +31,8 @@ function moduleGraph(root, entries) {
   return modules
 }
 
-function browserBundle(root, entries = browserExports) {
-  const modules = moduleGraph(root, entries)
+function browserBundle(root, entries, readSource) {
+  const modules = moduleGraph(root, entries, readSource)
   const wrapped = Array.from(modules).sort(([a], [b]) => a.localeCompare(b)).map(([id, module]) => {
     const source = module.source.replace(requirePattern, (match, quote, request) =>
       `require(${JSON.stringify(module.dependencies[request])})`)
@@ -122,52 +109,6 @@ function stripGeneratedIndentation(source) {
   return result
 }
 
-function workerBundle(root) {
-  return browserBundle(root, workerExports) + 'self.TerraWebSdk.worker.install(self);\n'
-}
-
-function stageModules(root, output, platform = 'all') {
-  if (!['all', 'miniprogram'].includes(platform)) throw new Error('Unknown SDK platform')
-  if (path.resolve(root) === path.resolve(output)) throw new Error('SDK staging must not overwrite source')
-  const allEntries = Object.assign({}, browserExports, workerExports,
-    { miniprogram: miniprogramEntries.viewer,
-      interaction: miniprogramEntries.interaction, transport: miniprogramEntries.transport })
-  const entries = platform === 'all' ? allEntries : miniprogramEntries
-  const files = Array.from(moduleGraph(root, entries).keys()).concat('sdk/js/api/terra_viewer.d.ts')
-  if (platform === 'all') files.push('adapters/browser/terra_viewer.d.ts')
-  // These two generated trees belong to this graph. Retire removed modules
-  // for either platform without a growing list of former entry names. Wasm,
-  // licenses and other separately staged assets remain outside these trees.
-  const retained = new Set(files)
-  function retireModules(relative) {
-    const directory = path.join(output, relative)
-    if (!fs.existsSync(directory)) return
-    for (const name of fs.readdirSync(directory)) {
-      const file = path.posix.join(relative, name), destination = path.join(output, file)
-      if (fs.lstatSync(destination).isDirectory()) retireModules(file)
-      else if (!retained.has(file)) fs.unlinkSync(destination)
-    }
-  }
-  retireModules('sdk/js')
-  retireModules('adapters')
-  for (const file of files) {
-    const destination = path.join(output, file)
-    fs.mkdirSync(path.dirname(destination), { recursive: true })
-    fs.copyFileSync(path.join(root, file), destination)
-  }
-  const version = /project\(TerraSdk VERSION ([^ )]+)/.exec(fs.readFileSync(path.join(root, 'CMakeLists.txt'), 'utf8'))[1]
-  fs.writeFileSync(path.join(output, 'package.json'), JSON.stringify({
-    name: '@terra/sdk', version, main: miniprogramEntries.viewer,
-    browser: platform === 'all' ? browserExports.viewer : undefined,
-    types: 'sdk/js/api/terra_viewer.d.ts', license: 'SEE LICENSE IN licenses/LICENSE'
-  }, null, 2) + '\n')
-  if (platform === 'all') fs.writeFileSync(path.join(output, 'terra_worker.js'), workerBundle(root))
-  else if (fs.existsSync(path.join(output, 'terra_worker.js'))) fs.unlinkSync(path.join(output, 'terra_worker.js'))
-  fs.writeFileSync(path.join(output, 'miniprogram_files.json'), JSON.stringify(
-    Array.from(moduleGraph(root, miniprogramEntries).keys()), null, 2) + '\n')
-  return files
-}
-
 // Give Terser an opportunity to remove unused private helpers. Restrict this
 // to plain identifier exports and statically destructured imports. A namespace
 // import, public entry point or computed property keeps the complete object.
@@ -207,7 +148,9 @@ function webSources(modules, entries) {
   })
 }
 
-async function webBundle(root, entries = browserExports, wasmBytes = 0) {
+// Compile the module graph once. Both Web entry points instantiate the same
+// factory, but only the script bundle should install a browser global.
+async function webFactory(root, entries, wasmBytes) {
   const terser = require('terser')
   const modules = [...moduleGraph(root, entries)].sort(([a], [b]) => a.localeCompare(b))
   const ids = new Map(modules.map(([id], i) => [id, i]))
@@ -239,8 +182,38 @@ async function webBundle(root, entries = browserExports, wasmBytes = 0) {
       : `m${i}(${params}){${body}}`)
   }
   const ex = Object.entries(entries).map(([name, id]) => `${JSON.stringify(name)}:r(${ids.get(id)})`).join(',')
-  return `(function(global){'use strict';const modules={\n${wrapped.join(',\n')}\n};\nconst cache = {};\nconst k=Object.keys(modules);function r(i){const n=typeof i==='number'?k[i]:i;if(!Object.prototype.hasOwnProperty.call(modules,n))throw Error('Unknown Terra module: '+i);if(!cache[n]){const m={exports:{}};cache[n]=m;modules[n](r,m,m.exports)}return cache[n].exports}global.TerraWebSdk={${ex}};})(typeof self!=='undefined'?self:window);\n`
+  return `(function(global){'use strict';const modules={\n${wrapped.join(',\n')}\n};\nconst cache = {};\nconst k=Object.keys(modules);function r(i){const n=typeof i==='number'?k[i]:i;if(!Object.prototype.hasOwnProperty.call(modules,n))throw Error('Unknown Terra module: '+i);if(!cache[n]){const m={exports:{}};cache[n]=m;modules[n](r,m,m.exports)}return cache[n].exports}global.TerraWebSdk={${ex}};})`
 }
 
-module.exports = {requirePattern, browserExports, workerExports, miniprogramEntries, moduleGraph,
-  browserBundle, webBundle, webSources, stripGeneratedComments, stripGeneratedIndentation, workerBundle, stageModules}
+function browserScript(factory) {
+  return factory + "(typeof self!=='undefined'?self:window);\n"
+}
+
+async function webBundle(root, entries, wasmBytes = 0) {
+  return browserScript(await webFactory(root, entries, wasmBytes))
+}
+
+async function webEntries(root, entries, wasmBytes) {
+  const factory = await webFactory(root, entries, wasmBytes)
+  // Keep the URLs literal so bundlers can fingerprint and emit both assets.
+  // An explicit null workerUrl means Direct, even on a Worker-capable host.
+  const esm = `const scope = {};
+${factory}(scope);
+const api = scope.TerraWebSdk.viewer
+export const {TerraViewerError, bindInteraction, createTmsImagerySource, createWmtsImagerySource,
+  createXyzImagerySource, createBingMapsImagerySource} = api
+export class TerraViewer extends api.TerraViewer {
+  static create(options = {}) {
+    const {
+      wasmUrl = new URL('./terra_sdk.wasm', import.meta.url).href,
+      workerUrl = new URL('./terra_worker.js', import.meta.url).href
+    } = options
+    return super.create({...options, wasmUrl, workerUrl})
+  }
+}
+`
+  return {script: browserScript(factory), esm}
+}
+
+module.exports = {requirePattern, moduleGraph, browserBundle, webBundle, webEntries, webSources,
+  stripGeneratedComments, stripGeneratedIndentation}

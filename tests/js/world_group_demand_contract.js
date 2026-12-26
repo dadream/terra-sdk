@@ -1,11 +1,11 @@
 const assert=require('assert')
-const {TerraWebGlRenderer}=require('../../adapters/webgl/terra_webgl_renderer')
+const {TerraWebGlRenderer}=require('../reference/adapters/webgl/terra_webgl_renderer')
 const {FakeGl,FakeCanvas,frame}=require('./support/webgl_fixture')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile}=require('../../sdk/js/imagery/terra_texture_tiles')
-const {ImageTextureStore}=require('../../adapters/webgl/image_texture_store')
-const {WorldDemandIndex}=require('../../adapters/webgl/world_demand_index')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile}=require('../reference/sdk/js/imagery/terra_texture_tiles')
+const {ImageTextureStore}=require('../reference/adapters/webgl/image_texture_store')
+const {WorldDemandIndex}=require('../reference/adapters/webgl/world_demand_index')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
 
 function verifyIndex() {
   const ledger=new ResourceLedger(4*1024*1024),root={level:0,matrix:1,row:0,column:0}

@@ -1,6 +1,6 @@
 const assert=require('assert')
-const {ImageryInputBatch}=require('../../sdk/js/resources/imagery_input_batch')
-const {ImageryInputWorkspace}=require('../../sdk/js/resources/imagery_input_workspace')
+const {ImageryInputBatch}=require('../reference/sdk/js/resources/imagery_input_batch')
+const {ImageryInputWorkspace}=require('../reference/sdk/js/resources/imagery_input_workspace')
 
 function copy(rows) {
   const output=new Uint8Array(rows.length*176)

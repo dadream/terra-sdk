@@ -2,7 +2,7 @@ const assert = require('assert')
 const eye = require('../../sdk/js/camera/eye_view')
 const {TerrainWalk} = require('../../sdk/js/camera/terrain_walk')
 const {cameraSnapshot} = require('../../sdk/js/camera/terra_camera_snapshot')
-const {TerraGlobeRuntime} = require('../../adapters/wasm/terra_globe_runtime')
+const {TerraGlobeRuntime} = require('../reference/adapters/wasm/terra_globe_runtime')
 const radius = 6378000
 const initial = () => ({schema: eye.SCHEMA, mode: 'globe', position: {
   longitudeDegrees: 116.5623, latitudeDegrees: 40.74863, heightMeters: 510}, headingDegrees: 0, pitchDegrees: 0})

@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {ResourceWaitQueue} = require('../../sdk/js/resources/resource_wait_queue')
+const {ResourceWaitQueue} = require('../reference/sdk/js/resources/resource_wait_queue')
 
 module.exports = async function verifyResourceWaitQueue() {
   const queue = new ResourceWaitQueue()

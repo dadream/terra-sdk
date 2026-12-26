@@ -65,6 +65,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
+mountpoint -q "${ALLOWED_OUTPUT_ROOT}"
+ls -A "${ALLOWED_OUTPUT_ROOT}" >/dev/null
 rm -rf "${OUTPUT_DIR}"
 mkdir -p "${OUTPUT_DIR}"
 
@@ -72,8 +74,8 @@ if [ "${WEB_SDK_SKIP_WASM_GATE:-0}" != "1" ]; then
   bash "${ROOT_DIR}/scripts/verify_miniprogram_wasm.sh"
 fi
 
-if [ ! -f "${ROOT_DIR}/workspace_old/package/miniprogram/wasm/terra_sdk.wasm" ]; then
-  echo "Verified Mini Program Wasm package is missing; run verify_miniprogram_wasm.sh" >&2
+if [ ! -f "${ROOT_DIR}/workspace_old/package/reference-miniprogram/wasm/terra_sdk.wasm" ]; then
+  echo "Reference Wasm for the old browser comparison is missing; run verify_miniprogram_wasm.sh" >&2
   exit 2
 fi
 
@@ -130,10 +132,6 @@ if [[ "${BROWSER_BIN}" == *.exe ]]; then
   BROWSER_PROFILE="/mnt/c/tmp/terra-web-sdk-$PPID-$$"
   mkdir -p "${BROWSER_PROFILE}"
   PROFILE_ARGUMENT=$(wslpath -w "${BROWSER_PROFILE}")
-else
-  BROWSER_PROFILE="${OUTPUT_DIR}/browser-profile"
-  mkdir -p "${BROWSER_PROFILE}"
-  PROFILE_ARGUMENT=${BROWSER_PROFILE}
 fi
 
 set +e
@@ -158,10 +156,7 @@ else
     echo "Node.js is required for Chromium evidence; set WEB_SDK_NODE_BIN" >&2
     exit 2
   fi
-  "${NODE_BIN}" \
-    "${ROOT_DIR}/scripts/run_chromium_evidence.js" \
-    --browser "${BROWSER_BIN}" \
-    --profile "${PROFILE_ARGUMENT}" \
+  python3 -B "${ROOT_DIR}/scripts/run_fixture_chromium.py" "${OUTPUT_DIR}" "${BROWSER_BIN}" \
     --url "http://127.0.0.1:${PORT}/" \
     --dom-output "${OUTPUT_DIR}/browser_dom.html" \
     --log-output "${OUTPUT_DIR}/browser.log" \
@@ -225,6 +220,10 @@ WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_PUBLIC_VIEWER=1 LIGHTWEIGHT_TES
   LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_viewer" \
   bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
 
+WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_PUBLIC_MERCATOR=1 LIGHTWEIGHT_TEST_TIMEOUT=240 \
+  LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_mercator" \
+  bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
+
 WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_FULL_REPLAY="${OUTPUT_DIR}/lightweight_frame_replay.json" LIGHTWEIGHT_TEST_TIMEOUT=480 \
   LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_full_navigation" \
   bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
@@ -235,11 +234,13 @@ folder = pathlib.Path(sys.argv[1])
 summary = folder / 'summary.json'
 data = json.loads(summary.read_text())
 cases = {}
-for name in ['lightweight_images','lightweight_surface','lightweight_frame_pipeline','lightweight_live_core','lightweight_navigation','lightweight_viewer','lightweight_full_navigation']:
+for name in ['lightweight_images','lightweight_surface','lightweight_frame_pipeline','lightweight_live_core','lightweight_navigation','lightweight_viewer','lightweight_mercator','lightweight_full_navigation']:
     report = json.loads((folder / name / 'report.json').read_text())
     if report['status'] != 'passed' or not report['cleanup'] or not report['processCleanup']['browserStopped']:
         raise ValueError('Incomplete browser evidence in ' + name)
     cases[name] = {'cases': len(report['cases']), 'release': report.get('release')}
+if not cases['lightweight_viewer']['release'] or cases['lightweight_viewer']['release'] != cases['lightweight_mercator']['release']:
+    raise ValueError('Viewer and Mercator evidence must use the same candidate')
 data['lightweight'] = cases
 summary.write_text(json.dumps(data, indent=2) + '\n')
 PYTHON

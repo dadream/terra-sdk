@@ -1,11 +1,11 @@
 const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
-const {visibilityCoverage} = require('../../sdk/js/terrain/visibility_coverage')
-const {prepareSurface} = require('../../sdk/js/terrain/terra_surface_plan')
-const {meshPartitionSource} = require('../../adapters/webgl/mesh_partition_source')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile: child} = require('../reference/sdk/js/imagery/terra_texture_tiles')
+const {visibilityCoverage} = require('../reference/sdk/js/terrain/visibility_coverage')
+const {prepareSurface} = require('../reference/sdk/js/terrain/terra_surface_plan')
+const {meshPartitionSource} = require('../reference/adapters/webgl/mesh_partition_source')
 const costBatch = require('./reference/mesh_cost_batch')
 
 module.exports = async function verifyPartitionSources(Renderer, canvas) {

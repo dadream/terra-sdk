@@ -5,6 +5,8 @@ const {monotonicNow} = require('../../sdk/js/diagnostics/timing')
 function bindInteraction(viewer, canvas, options = {}) {
   const now = options.now || monotonicNow, pointers = new Map(), listeners = []
   let closed = false
+  const touchAction = canvas.style?.touchAction
+  if (canvas.style) canvas.style.touchAction = 'none'
   const listen = (type, handler, settings) => {
     canvas.addEventListener(type, handler, settings)
     listeners.push(() => canvas.removeEventListener(type, handler, settings))
@@ -65,7 +67,7 @@ function bindInteraction(viewer, canvas, options = {}) {
     for (const id of [...pointers.keys()]) release(id)
     viewer.interaction.cancel()
   }
-  listen('pointercancel', cancel)
+  listen('pointercancel', event => { if (event.pointerId === undefined || pointers.has(event.pointerId)) cancel() })
   listen('lostpointercapture', event => { if (pointers.has(event.pointerId)) cancel() })
   listen('contextmenu', event => event.preventDefault())
   const passiveWheel = options.wheelDefault === 'allow'
@@ -82,6 +84,7 @@ function bindInteraction(viewer, canvas, options = {}) {
     if (closed) return
     closed = true
     listeners.forEach(remove => remove())
+    if (canvas.style?.touchAction === 'none') canvas.style.touchAction = touchAction || ''
     cancel()
   }}
 }

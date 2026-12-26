@@ -59,8 +59,22 @@ assert.strictEqual(privateModule("const {use} = require('./b')", {api: 'b.js'}),
 for (const source of ['module.exports = {use,other: extra}', 'module.exports = {use, ...more}',
   'module.exports = {use,extra}; exports.sideEffect()'])
   assert.strictEqual(privateModule("const {use} = require('./b')", {}, source), source)
-const {browser, worker} = require('../../scripts/stage_lightweight_sdk')
+const {browser, worker, mini} = require('../../scripts/stage_lightweight_sdk')
 const shipped = moduleGraph(process.cwd(), {...browser, ...worker})
+const shippedPaths = new Set([...shipped.keys(), ...moduleGraph(process.cwd(), mini).keys()])
+// Test-only implementations belong in tests/reference. The only remaining
+// standalone sources are the Emscripten clock and the host's stream adapter.
+const hostOnly = new Set(['adapters/wasm/clock.js', 'adapters/browser/imagery_stream.js'])
+function checkRuntimeTree(directory) {
+  for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+    const file = directory + '/' + entry.name
+    if (entry.isDirectory()) checkRuntimeTree(file)
+    else if (file.endsWith('.js')) assert(shippedPaths.has(file) || hostOnly.has(file),
+      'Unowned JavaScript in the SDK tree: ' + file)
+  }
+}
+checkRuntimeTree('sdk/js')
+checkRuntimeTree('adapters')
 for (const retired of ['adapters/webgl/world_display_plan.js', 'sdk/js/resources/resource_ledger.js',
   'adapters/webgl/terra_webgl_renderer.js', 'adapters/wasm/terra_globe_runtime.js']) {
   assert(!shipped.has(retired), 'Retired module in desktop Web package: ' + retired)

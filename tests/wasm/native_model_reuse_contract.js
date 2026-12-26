@@ -1,8 +1,8 @@
 const assert=require('assert')
-const {NativeMeasurementProduction}=require('../../adapters/wasm/native_measurement_production')
-const {ownPayload}=require('../../sdk/js/resources/mesh_ownership')
-const {ImageryInputWorkspace}=require('../../sdk/js/resources/imagery_input_workspace')
-const {TASK_WAIT}=require('../../sdk/js/runtime/cooperative_task')
+const {NativeMeasurementProduction}=require('../reference/adapters/wasm/native_measurement_production')
+const {ownPayload}=require('../reference/sdk/js/resources/mesh_ownership')
+const {ImageryInputWorkspace}=require('../reference/sdk/js/resources/imagery_input_workspace')
+const {TASK_WAIT}=require('../reference/sdk/js/runtime/cooperative_task')
 
 function copy(rows) {
   const result=new Uint8Array(rows.length*176)

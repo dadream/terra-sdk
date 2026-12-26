@@ -1,7 +1,7 @@
 const { FrameCoordinator } = require('../../sdk/js/runtime/frame_coordinator')
 const assert = require('assert')
 
-const viewerModule = require('../../adapters/browser/terra_viewer')
+const viewerModule = require('../reference/adapters/browser/terra_viewer')
 assert.strictEqual(viewerModule.TerraViewer.name, 'TerraViewer')
 assert.strictEqual(viewerModule.TerraViewerError.name, 'TerraViewerError')
 
@@ -419,9 +419,9 @@ async function main() {
   await require('./browser_frame_scheduler_contract')(viewerModule,FakePlanarRuntime)
   // The same facade can be installed in both hosts. Only the browser entry
   // supplies the Worker constructor; custom runtime factories see that policy.
-  const mini = require('../../adapters/miniprogram/terra_viewer')
+  const mini = require('../reference/adapters/miniprogram/terra_viewer')
   await require('./state_notification_contract')([viewerModule,mini],FakePlanarRuntime)
-  const { TerrainWorkerClient } = require('../../adapters/wasm/terra_worker_client')
+  const { TerrainWorkerClient } = require('../reference/adapters/wasm/terra_worker_client')
   for (const entry of [viewerModule, mini]) {
     let configuration
     const viewer = await entry.TerraViewer.create({mode: 'planar',

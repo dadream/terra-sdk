@@ -1,7 +1,7 @@
 const assert = require('assert')
-const { ResourceCache } = require('../../sdk/js/resources/resource_cache')
-const { ResourceLedger } = require('../../sdk/js/resources/resource_ledger')
-const { SurfaceHandoff } = require('../../sdk/js/terrain/surface_handoff')
+const { ResourceCache } = require('../reference/sdk/js/resources/resource_cache')
+const { ResourceLedger } = require('../reference/sdk/js/resources/resource_ledger')
+const { SurfaceHandoff } = require('../reference/sdk/js/terrain/surface_handoff')
 
 const pins = new Set(['shown']), disposed = []
 const cache = new ResourceCache({maximumBytes: 12, maximumEntries: 3,
@@ -202,7 +202,7 @@ Promise.resolve().then(async () => {
 
 // Producer and destination must be admitted together, before either allocates.
 {
-  const {OutputTransaction} = require('../../sdk/js/resources/output_transaction')
+  const {OutputTransaction} = require('../reference/sdk/js/resources/output_transaction')
   const ledger = new ResourceLedger(100)
   const shown = ledger.reserve('display', 40); shown.mark('resident')
   assert.strictEqual(OutputTransaction.reserve(ledger, 31, 31, 'input', 'gpu'), null)

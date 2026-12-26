@@ -1,9 +1,9 @@
 const assert=require('assert')
 const fs=require('fs')
 const path=require('path')
-const {TerraPlanarRuntime}=require('../../adapters/wasm/terra_globe_runtime')
+const {TerraPlanarRuntime}=require('../reference/adapters/wasm/terra_globe_runtime')
 const {FakeGl,FakeCanvas}=require('../js/support/webgl_fixture')
-const {fnv1a64}=require('../../sdk/js/core/terra_globe_common')
+const {fnv1a64}=require('../reference/sdk/js/core/terra_globe_common')
 const createOwner=require('./support/terrain_owner')
 
 // Constant joint budget for actual native, host, images, UV and display work.

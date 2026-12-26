@@ -1,8 +1,8 @@
 const assert = require('assert')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
-const {invertMatrix4} = require('../../sdk/js/math/matrix')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
+const {invertMatrix4} = require('../reference/sdk/js/math/matrix')
 const {refineMeasurements} = require('./reference/measurement_refinement')
-const {splitSurfaceBlock} = require('../../sdk/js/terrain/surface_blocks')
+const {splitSurfaceBlock} = require('../reference/sdk/js/terrain/surface_blocks')
 
 module.exports = function (refine = refineMeasurements) {
   const positions=[],uv=[],indices=[],size=48

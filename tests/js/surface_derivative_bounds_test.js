@@ -1,7 +1,7 @@
 const assert = require('assert')
-const surface = require('../../sdk/js/terrain/terra_surface_plan')
-const {surfaceBlocks} = require('../../sdk/js/terrain/surface_blocks')
-const {invertMatrix4} = require('../../sdk/js/math/matrix')
+const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
+const {surfaceBlocks} = require('../reference/sdk/js/terrain/surface_blocks')
+const {invertMatrix4} = require('../reference/sdk/js/math/matrix')
 
 const drain = work => {let next; do {next = work.next()} while (!next.done); return next.value}
 const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]

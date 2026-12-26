@@ -19,15 +19,17 @@ global.wx = {
   }
 }
 
-require('../../apps/miniprogram/pages/globe/index')
+const appDir = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(__dirname, '../../apps/miniprogram')
+require(path.join(appDir, 'pages/globe/index'))
 
 function createPage() {
   const page = Object.assign({}, pageDefinition)
   page.data = Object.assign({}, pageDefinition.data)
   page.setDataCalls = 0
-  page.setData = (values) => {
+  page.setData = (values, callback) => {
     page.setDataCalls += 1
     Object.assign(page.data, values)
+    if (callback) callback()
   }
   return page
 }
@@ -70,8 +72,7 @@ function wait(milliseconds) {
 }
 
 function verifySeparatedControlsMarkup() {
-  const markup = fs.readFileSync(path.join(__dirname,
-    '../../apps/miniprogram/pages/globe/index.wxml'), 'utf8')
+  const markup = fs.readFileSync(path.join(appDir, 'pages/globe/index.wxml'), 'utf8')
   const canvasStart = markup.indexOf('<canvas ')
   const status = markup.indexOf('<view class="globe__status ')
   const toolbar = markup.indexOf('<view class="globe__toolbar">')
@@ -81,10 +82,79 @@ function verifySeparatedControlsMarkup() {
   assert(toolbar > canvasEnd && attribution > canvasEnd)
   assert(!markup.includes('<cover-view'))
   ;['selectMove', 'selectLook', 'focusBeijing', 'topDown', 'zoomOut',
-    'zoomIn', 'tilt45', 'northUp', 'resetCamera', 'copyReport']
+    'zoomIn', 'tilt45', 'northUp', 'resetCamera', 'copyReport', 'finishDeviceReport']
     .forEach((handler) => {
       assert(markup.includes(`bindtap="${handler}"`))
     })
+}
+
+async function verifyMobilePage() {
+  const page = createPage()
+  const current = {...state(), profile:'mini', imageryAttribution:'First'}
+  const rects = [], resize = [], events = []
+  let listener, windowHandler, stopped = 0
+  const resources = {peakCpuBytes:10, peakGpuBytes:20, peakPhysicalInFlight:2}
+  wx.createSelectorQuery = () => ({
+    select() {return this},
+    boundingClientRect(cb) {rects.push(cb); return this},
+    exec() {}
+  })
+  wx.onWindowResize = handler => {windowHandler = handler}
+  wx.offWindowResize = handler => {assert.strictEqual(windowHandler, handler); windowHandler = null}
+  page.viewer = {
+    getStatus: () => current,
+    on(name, cb) {
+      assert.strictEqual(name, 'statechange')
+      listener = cb
+      return () => {listener = null}
+    },
+    resize(size) {resize.push(size)},
+    pause() {events.push('pause')},
+    resume() {events.push('resume')},
+    diagnostics:{snapshot: () => ({resources, frameCoordinator:{frame:{count:3, p95Ms:1, maximumMs:2}}})},
+    async destroy() {
+      ++stopped
+      await Promise.resolve()
+      Object.assign(resources,{coreDrained:true,cpuBytes:0,gpuBytes:0,physicalDecodes:0,physicalInFlight:0,sources:0})
+    }
+  }
+  page.interaction = {cancel() {events.push('cancel')}, destroy() {events.push('destroy')}}
+  page.installResizeHandler({width:390, height:500, devicePixelRatio:3})
+  page.watchHud()
+  assert.strictEqual(page.data.hudOpen, false)
+  assert.strictEqual(page.data.imageryAttribution, 'First')
+  current.imageryAttribution = 'Second'
+  listener()
+  assert.strictEqual(page.data.imageryAttribution, 'Second')
+  assert.strictEqual(rects.length, 3)
+  // The oldest resize reply arrives last. Coordinates must still refer to the visible canvas.
+  rects.pop()({width:390,height:470,left:0,top:120})
+  for (const cb of rects.splice(0)) cb({width:390,height:500,left:0,top:200})
+  assert.deepStrictEqual(page.canvasRect, {left:0,top:120})
+  assert.deepStrictEqual(page.scenarioSize, {x:195,y:235})
+  assert.deepStrictEqual(resize, [{width:390,height:470,devicePixelRatio:3}])
+  windowHandler()
+  rects.pop()({width:390,height:470,left:0,top:121})
+  assert.strictEqual(resize.length, 1)
+  page.toggleHud()
+  rects.pop()({width:390,height:430,left:0,top:121})
+  assert.strictEqual(resize.length, 2)
+  page.onHide()
+  page.onShow()
+  assert.deepStrictEqual(events.slice(-3), ['cancel','pause','resume'])
+  page.terrainOrigin = 'https://terrain.example'
+  page.imageryOrigin = 'https://tiles.example'
+  await page.finishDeviceReport()
+  const capture = JSON.parse(copiedReport)
+  assert.strictEqual(capture.schema, 'terra.lightweight-capture.v1')
+  assert.strictEqual(capture.cleanup.coreDrained, true)
+  assert.strictEqual(capture.session.profile, 'mini')
+  assert.strictEqual(page.data.controlsDisabled, true)
+  assert.strictEqual(listener, null)
+  assert.strictEqual(windowHandler, null)
+  page.onUnload()
+  assert.strictEqual(stopped, 1)
+  assert.strictEqual(events.at(-1), 'destroy')
 }
 
 async function main() {
@@ -195,6 +265,7 @@ async function main() {
   assert.strictEqual(interactionDestroyed, true)
   page.updateState(state())
   assert.strictEqual(page.setDataCalls, callsBeforeUnload)
+  await verifyMobilePage()
   console.log('Mini Program globe page tests passed.')
 }
 

@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import re
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -33,8 +34,10 @@ B2_FILES = {
     'acceptance.js': '500d09deabf75a5c8fb2f5f90fecab164ed0b6bf4acdee08eab1b8253b535ddf',
     'tile.png': 'cffab8672fd30c01d8aa5ad1135d8409012ce46b848b08ba3676494ddda28166',
 }
-WEB_FILES = set(ASSETS) | {'manifest.json', 'terra_viewer.d.ts', 'README.md', 'LICENSE', 'NOTICE',
-                          'spacelib/COPYING', 'ratman/LICENSE', 'example.html'}
+WEB_FILES = {'manifest.json', *json.loads((ROOT / 'scripts/lightweight_web_files.json').read_text())}
+BASELINE_ID = 'd39f8270c5a27473cc719562e3e34c156cfc0b2707173385ef49c403dfa90fbc'
+BASELINE_FILES = set(ASSETS) | {'manifest.json', 'terra_viewer.d.ts', 'README.md', 'LICENSE', 'NOTICE',
+                               'spacelib/COPYING', 'ratman/LICENSE', 'example.html'}
 SCENARIOS = {'startup-cold': 8, 'zoom-deep': 24, 'tilt-horizon': 15, 'mixed-interrupt-tail': 11}
 DOM_LIMIT_MS = 16.7
 SLOW_LEG_MS = 600
@@ -482,7 +485,7 @@ def b2_inputs(path, run, web):
         return False
 
 
-def ordered_b2(paths, runs):
+def ordered_b2(paths, runs, *, require_timing=True):
     """Check the supplied windows. The run log is still needed to rule out omissions."""
     if len(runs) < 3 or len(runs) != len(paths):
         return False
@@ -502,7 +505,8 @@ def ordered_b2(paths, runs):
             clock = read(directory / 'renderer-clock.json')
             offset = trace['direct']['clockOffsetMs']
             start, stop = (offset + clock['terra-renderer-budget-' + k] for k in ('begin', 'end'))
-            if not (end < start < stop and all(trace[m]['clockOffsetMs'] == offset and trace[m]['accepted'] for m in EXECUTIONS)
+            if not (end < start < stop and all(trace[m]['clockOffsetMs'] == offset
+                    and (not require_timing or trace[m]['accepted']) for m in EXECUTIONS)
                     and cfg == runs[0]['configuration'] and cfg['id'] == 'beijing-oblique-flight-v1'
                     and cfg['terrainPixelError'] == cfg['imageryPixelError'] == 1.25
                     and run['observationMs'] == cfg['acceptanceMs'] == 30000 and not run['allocationProfile']):
@@ -574,18 +578,20 @@ def frozen_reference(product, original, fast, realistic):
                 and all(r['frozenReferenceEvidence'] for r in results.values()))
 
 
-def download_evidence(manifest, files, package, product, modes, deployed):
+def download_evidence(manifest, files, package, product, modes, deployed, *, offline=False):
     # stage_lightweight_sdk hashes JSON.stringify(files) in insertion order.
     identity = hashlib.sha256(json.dumps(manifest['files'], separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
     archive = product.get('downloadSha256')
+    inventory = (set(files) == BASELINE_FILES if identity == BASELINE_ID else
+                 set(files) == WEB_FILES and files.get('LICENSE') == hashlib.sha256((ROOT / 'sdk/LICENSE').read_bytes()).hexdigest())
     return bool(manifest.get('schema') == 'terra.lightweight-release.v1' and manifest.get('id') == identity
-        and set(files) == WEB_FILES and files == {k[4:]: v for k, v in manifest['files'].items() if k.startswith('web/')}
+        and inventory and files == {k[4:]: v for k, v in manifest['files'].items() if k.startswith('web/')}
         and package.get('schema') == 'terra.web-release.v1' and package.get('abi') == manifest['abi']
         and package.get('protocol') == manifest['protocol']
         and package.get('files') == {k: v for k, v in files.items() if k != 'manifest.json'}
         and isinstance(archive, str) and re.fullmatch('[a-f0-9]{64}', archive)
         and all(c.get('downloadManifestSha256') == files['manifest.json'] and c.get('downloadSha256') == archive
-                for c in (product, modes, deployed)))
+                for c in ((product, modes) if offline else (product, modes, deployed))))
 
 
 def summarize(args):
@@ -661,13 +667,28 @@ def summarize(args):
         deployed=deployed.get('schema') == 'terra.web-deployment.v1' and product_evidence(deployed, DEPLOYED),
         download=download_evidence(manifest, files, package, product, modes, deployed),
         **{key: checks.get(key, {}).get('currentEvidence', False) for key in ('fast', 'realistic', 'live')})
-    return dict(release=release, checks=checks, suppliedChecksPassed=supplied, frozenReference=reference, currentCandidate=dict(
+    result = dict(release=release, checks=checks, suppliedChecksPassed=supplied, frozenReference=reference, currentCandidate=dict(
         automatedChecksPassed=supplied and all(evidence.values()), evidence=evidence,
         separateReview=['B2 run log for omitted attempts', 'pixel calibration', 'baseline', 'manual 18766 sign-off']))
+    if getattr(args, 'daily', False):
+        result['offlineEvidence'] = dict(
+            runtime=all(isinstance(r.get('release'), dict) and r['release'].get('wasmSha256') == hashes['terra_sdk.wasm']
+                        for r in (product, modes, fast, realistic)),
+            orderedB2=ordered_b2(args.b2, runs, require_timing=False),
+            download=download_evidence(manifest, files, package, product, modes, deployed, offline=True))
+    return result
 
 
 def main():
+    if sys.argv[1:2] in (['--baseline-gate'], ['--freeze-baseline']):
+        if __package__:
+            from .web_baseline_gate import main as relative_main
+        else:
+            from web_baseline_gate import main as relative_main
+        return relative_main()
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.epilog = ('Separate daily mode: --freeze-baseline AA.json or --baseline-gate PAIRS.json. '
+                     'Run either option with --help for the input format.')
     for name in ('release', 'product', 'fast', 'realistic', 'deployed', 'live', 'modes'):
         parser.add_argument('--' + name, type=Path, required=name not in ('deployed', 'live', 'modes'))
     for name in ('product', 'fast', 'realistic'):

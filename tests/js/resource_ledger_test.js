@@ -1,6 +1,6 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ResourceCache} = require('../reference/sdk/js/resources/resource_cache')
 
 // Use the live ownership records as an independent, deliberately slow oracle.
 // Bypass any iterator instrumentation used to check observation complexity.

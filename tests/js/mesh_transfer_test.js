@@ -1,14 +1,14 @@
 const nativeFixture = require('./reference/native_mesh_fixture')
 const assert = require('assert')
 const {MessageChannel} = require('worker_threads')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {ResourceCache} = require('../../sdk/js/resources/resource_cache')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {holdMeshes, ownMesh} = require('../../sdk/js/resources/mesh_ownership')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {ResourceCache} = require('../reference/sdk/js/resources/resource_cache')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {holdMeshes, ownMesh} = require('../reference/sdk/js/resources/mesh_ownership')
+const {TerrainWorkerClient} = require('../reference/adapters/wasm/terra_worker_client')
 const {install} = require('./reference/measurement_host_fixture')
-const {WORKER_PROTOCOL} = require('../../adapters/wasm/worker_protocol')
-const surfacePlan = require('../../sdk/js/terrain/terra_surface_plan')
+const {WORKER_PROTOCOL} = require('../reference/adapters/wasm/worker_protocol')
+const surfacePlan = require('../reference/sdk/js/terrain/terra_surface_plan')
 
 async function main() {
   const indexBytes = 2 * 3 * 2 // One six-byte strip in the Worker and one on the host.

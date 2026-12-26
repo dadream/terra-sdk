@@ -8,9 +8,9 @@ BUILD_DIR="${ROOT_DIR}/workspace_old/build/cmake"
 VERIFY_LOG="${ROOT_DIR}/viewer_verify_output/miniprogram_sdk_verify.log"
 
 bash "${ROOT_DIR}/scripts/check_desktop_oracle.sh"
-node "${ROOT_DIR}/tests/js/generate_region_compaction_golden.js" \
+node "${ROOT_DIR}/tests/reference/tests/js/generate_region_compaction_golden.js" \
   "${ROOT_DIR}/testdata/miniprogram/golden/region_compaction_v1.bin" --check
-node "${ROOT_DIR}/tests/js/generate_surface_projection_golden.js" \
+node "${ROOT_DIR}/tests/reference/tests/js/generate_surface_projection_golden.js" \
   "${ROOT_DIR}/testdata/miniprogram/golden/surface_projection_v1.bin" --check
 
 if [ ! -f "${BUILD_DIR}/CMakeCache.txt" ]; then

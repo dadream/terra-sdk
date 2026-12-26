@@ -33,6 +33,12 @@ async function checkSizeAndExports(wasm,out) {
   fs.writeFileSync(padded,bytes)
   const version=await stage(padded,path.join(out,'padded'))
   verifyRelease(version)
+  assert(!fs.existsSync(path.join(version,'miniprogram-demo')))
+  const stray=path.join(version,'web/.npmrc')
+  fs.writeFileSync(stray,'unexpected')
+  assert.throws(()=>verifyRelease(version),/Unexpected SDK file/)
+  fs.unlinkSync(stray)
+  verifyRelease(version)
   const report=webSizeReport(version)
   assert.strictEqual(report.wasmBytes,bytes.length)
   assert.strictEqual(report.sizeReferenceBytes,650*1024)
@@ -50,11 +56,19 @@ async function checkSizeAndExports(wasm,out) {
 }
 async function main() {
   const [wasm,out]=process.argv.slice(2)
-  const version=await stage(wasm,out), current=path.join(out,'current'), manifest=verifyRelease(current)
+  const version=await stage(wasm,out,{withDemo:true}), current=path.join(out,'current'), manifest=verifyRelease(current)
   assert.strictEqual(fs.realpathSync(current),fs.realpathSync(version))
   const graph=Object.keys(manifest.files).filter(n=>n.startsWith('miniprogram/'))
   assert(!graph.some(n=>n.includes('terra_globe_runtime')||n.includes('worker_facade')||n.includes('terra_webgl_renderer')||n.includes('resource_ledger')||n.includes('terra_surface_plan')))
   assert(require(path.resolve(current,'miniprogram')).TerraViewer.create)
+  const common=require(path.resolve(current,'miniprogram/sdk/js/core/viewer_common.js'))
+  for (const key of ['fnv1a64','validateRecordPayload']) assert.strictEqual(typeof common[key],'function')
+  const license=fs.readFileSync(path.resolve(__dirname,'../../sdk/LICENSE'))
+  for (const target of ['web','miniprogram']) {
+    assert.deepStrictEqual(fs.readFileSync(path.join(current,target,'LICENSE')),license)
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(current,target,'package.json'))).license,'MIT')
+    assert(!fs.existsSync(path.join(current,target,'NOTICE')))
+  }
   const app=path.resolve(current,'miniprogram-demo')
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(app,'app.json'))).pages,['pages/globe/index','pages/planar/index'])
   assert.strictEqual(manifest.files['miniprogram-demo/wasm/terra_sdk.wasm'],manifest.files['web/terra_sdk.wasm'])
@@ -70,7 +84,7 @@ async function main() {
   const broken=path.join(out,'bad.wasm');fs.writeFileSync(broken,'invalid')
   await assert.rejects(stage(broken,out))
   assert.strictEqual(verifyRelease(current).id,manifest.id)
-  assert.strictEqual(await stage(wasm,out),version)
+  assert.strictEqual(await stage(wasm,out,{withDemo:true}),version)
   console.log(JSON.stringify({abi:manifest.abi,protocol:manifest.protocol,sha256:manifest.id,web:webSizeReport(version),miniFiles:graph.length,wasmBytes,minifiedMiniJs:jsBytes,coreBytes:jsBytes+wasmBytes,sizeReferenceBytes,withinSizeReference:jsBytes+wasmBytes<=sizeReferenceBytes,
     miniRawBytes:graph.reduce((sum,n)=>sum+fs.statSync(path.join(version,n)).size,0)}))
 }

@@ -1,10 +1,10 @@
 const assert = require('assert')
-const {offscreenCell} = require('../../sdk/js/terrain/visibility_footprint')
-const {VisibilityProofs} = require('../../adapters/webgl/visibility_proofs')
-const {offscreenCoverage} = require('../../adapters/webgl/visibility_dependencies')
-const {coversVisibility, visibilityCoverage} = require('../../sdk/js/terrain/visibility_coverage')
-const {TerrainVisibility} = require('../../adapters/webgl/terrain_visibility')
-const {TerraWebGlRenderer} = require('../../adapters/webgl/terra_webgl_renderer')
+const {offscreenCell} = require('../reference/sdk/js/terrain/visibility_footprint')
+const {VisibilityProofs} = require('../reference/adapters/webgl/visibility_proofs')
+const {offscreenCoverage} = require('../reference/adapters/webgl/visibility_dependencies')
+const {coversVisibility, visibilityCoverage} = require('../reference/sdk/js/terrain/visibility_coverage')
+const {TerrainVisibility} = require('../reference/adapters/webgl/terrain_visibility')
+const {TerraWebGlRenderer} = require('../reference/adapters/webgl/terra_webgl_renderer')
 
 module.exports = function () {
   const identity = [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]

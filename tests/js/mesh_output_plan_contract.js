@@ -2,9 +2,9 @@ const installGeometry = require('./reference/geometry_payload')
 const assert = require('assert')
 const costBatch = require('./reference/mesh_cost_batch')
 const allocationQuote = require('./reference/mesh_allocation_quote')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {textureKeyString: key} = require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile: child} = require('../../sdk/js/imagery/terra_texture_tiles')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {textureKeyString: key} = require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile: child} = require('../reference/sdk/js/imagery/terra_texture_tiles')
 
 module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
   await require('./terrain_coverage_admission_test')(Renderer, canvas)
@@ -191,7 +191,7 @@ module.exports = async function verifyMeshOutputs(Renderer, canvas, settle) {
 // the whole candidate cannot coexist with the old display. Skip its remaining
 // UV work without treating the lower bound as actual production credit.
 async function verifyEarlyRefusal(Renderer, canvas) {
-  const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
+  const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
   for (const limit of [430, 530, 600]) {
     const ledger = new ResourceLedger(limit), priced = []
     const r = new Renderer(canvas, {resourceLedger: ledger, urlForTile: () => '',

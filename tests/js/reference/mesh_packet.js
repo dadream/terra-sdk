@@ -1,4 +1,4 @@
-const {MeshCopyPlan} = require('../../../sdk/js/resources/mesh_coordinates')
+const {MeshCopyPlan} = require('../../reference/sdk/js/resources/mesh_coordinates')
 const {meshDraw} = require('./native_mesh_fixture')
 
 // Fixture arrays describe external input; enter the new copy contract explicitly

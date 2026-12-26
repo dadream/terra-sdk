@@ -1,7 +1,8 @@
 # Terra SDK Release Guide
 
 The package version is 0.1.0. Desktop Web builds from this source use Wasm ABI 55
-and numeric Worker protocol 9. The native C ABI is 49. Each archive records the
+and numeric Worker protocol 9. The optional lightweight native component uses
+ABI 55. The original native C ABI is 49. Each archive records the
 versions of the components it ships. Desktop Web acceptance is specified in
 [the initial Web release target](SDK_LIGHTWEIGHT_V1_RELEASE_TARGET.md).
 
@@ -13,33 +14,33 @@ verification, local deployment and owner sign-off.
 
 ## Release surfaces
 
-- `terra-sdk-<version>-web.tar.gz` contains the browser bundle, Worker, Wasm,
-  TypeScript declarations, manifest, licenses and a standalone example.
-- `terra-sdk-<version>-native.tar.gz`: C++14 static libraries, C ABI, public
-  headers, CMake package metadata, installed-consumer examples and licenses.
-- `terra-sdk-<version>-miniprogram.tar.gz`: Wasm, CommonJS SDK and host modules,
-  browser/Worker assets, TypeScript facade, manifests, documentation and licenses.
+`bash scripts/package_sdk_release.sh` builds the default lightweight set.
+Use [the public quickstart](public/QUICKSTART.md) to test either browser format.
 
-Native consumers link `Terra::core`, `Terra::codec`, `Terra::frame` or
-`Terra::c_api`. Versioned C structures initialize `struct_size` and `api_version`
-where present. Native exports must not reference desktop-only dependencies.
-Terrain repositories and provider credentials must not enter any archive.
+| Output | Consumer |
+| --- | --- |
+| `terra-sdk-<version>-web.tar.gz` | Standalone HTML, ESM, global browser entry, Worker, Wasm, types and example |
+| `terra-sdk-<version>-npm.tgz` | Installable `@terra/sdk` with the same browser assets |
+| `terra-sdk-<version>-source.tar.gz` | Isolated source tree including a build recipe and input hashes |
+| `terra-sdk-<version>-mini.tar.gz` | Optional lightweight Mini Program package with `--with-mini`. Device acceptance is separate |
 
-Desktop Web consumers extract the Web archive, serve it over HTTP and create
-a viewer with `TerraWebSdk.viewer.TerraViewer.create()`. The local downloads
-page serves the exact browser, Worker and Wasm used by the product demos.
-The CommonJS default entry of the Mini Program archive is its Mini Program
-facade. Its existing reference harness remains part of regression testing.
+The site exposes only targets that match the candidate. The optional
+`Terra::lightweight` native static library and consumer examples have a
+[separate build and installation check](../scripts/verify_lightweight_native.sh).
+The historical full Native and Mini Program bundles stay in
+`workspace_old/package/reference-release/` for regression checks. Build those
+with `--reference` and keep the reference ABI separate from the lightweight one.
 
-Minification preserves public properties and explicit error identities. Internal
-function names and stack-frame spelling are not public API. Source contracts run
-again against the compressed package.512KiB is an advisory core-size reference,
-not a release limit; measured size is reported in`release_manifest.json`.
-Runtime resource limits are independent and remain enforced.
+The browser bundle, Worker and Wasm have a combined 650 KiB size reference.
+The Wasm reference is 150 KiB. The Mini Program core reference is 512 KiB.
+Report deviations and continue to enforce runtime memory limits independently.
 
 ## Engineering verification
 
-Use the repository-owned Docker environment:
+Use the repository-owned Docker environment. On the public SDK workstation,
+enter the [private data mount](WORKSTATION_TEST_STORAGE.md) first and use the
+[full gate commands](SDK_LIGHTWEIGHT_PUBLIC_RELEASE_PLAN.md#81-基础回归与同包复验).
+The underlying steps are
 
 ```bash
 bash scripts/build_docker_image.sh
@@ -73,7 +74,7 @@ startup/cleanup; each scenario retains its own acceptance deadline. The former
 For changed camera/rendering behavior also run:
 
 ```bash
-bash scripts/verify_planar_web.sh
+PLANAR_WEB_PORT=18778 bash scripts/verify_planar_web.sh
 bash scripts/verify_globe.sh
 ```
 
@@ -109,17 +110,17 @@ The last scoped baseline and its known motion limitations are in
 
 ## Outputs and local deployment
 
-Builds and packages live under`workspace_old/`; verification evidence lives under
-`viewer_verify_output/`. On the current workstation the latter is a persistent
-bind mount to the data disk. Before producing outputs:
+Builds and packages live under `workspace_old/`. Verification evidence lives
+under `viewer_verify_output/`. Confirm the bind mount in the current process
+before producing outputs.
 
 ```bash
 mountpoint -q viewer_verify_output
 ```
 
-`package_sdk_release.sh` writes the three archives, checksums, release manifest and
-SPDX inventory under`workspace_old/package/release/`. SPDX records the current
-commit; after the final commit, refresh the package and verify those identities.
+`package_sdk_release.sh` writes the declared archives, checksums, release manifest
+and SPDX inventory under `workspace_old/package/release/`. SPDX identifies the
+source commit. Refresh the inventory and verify identities after committing.
 The same accepted JS/Worker/Wasm hashes must reach the deployed site.
 
 The current manual service is`terra-sdk-web-local.service` on port18766, with
@@ -156,6 +157,8 @@ while moving. Upstream outages may exceed the endpoint deadline. DevTools,
 Android and iOS remain separate manual acceptance; retained platform modules
 are not evidence of completed device validation.
 
-Keep`LICENSE`, `NOTICE`, `spacelib/COPYING` and`ratman/LICENSE` in distributions.
-Imported license conditions remain in force. Review those terms before
-redistribution; packaging does not change the underlying permissions.
+Each standalone lightweight archive carries a single MIT `LICENSE` from
+`sdk/LICENSE`. Exclude providers, credentials, data repositories and private
+deployment configuration. The full reference distribution retains `LICENSE`,
+`NOTICE`, `spacelib/COPYING` and `ratman/LICENSE` as applicable. Keep the
+original monorepo and third-party licensing files unchanged.

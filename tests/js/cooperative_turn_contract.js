@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {CooperativeTurn} = require('../../sdk/js/runtime/cooperative_turn')
+const {CooperativeTurn} = require('../reference/sdk/js/runtime/cooperative_turn')
 
 module.exports = async function () {
   let now = 0, callback, cancelled = 0, scheduled = 0

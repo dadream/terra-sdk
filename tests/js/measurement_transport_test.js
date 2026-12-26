@@ -1,9 +1,9 @@
 const assert=require('assert')
 const {MessageChannel}=require('worker_threads')
-const {MeasurementSender,MeasurementReceiver}=require('../../adapters/wasm/measurement_transport')
-const {ResourceLedger}=require('../../sdk/js/resources/resource_ledger')
-const {MeasurementRows,MeasurementLoans,releaseMeasurements}=require('../../sdk/js/terrain/measurement_rows')
-const {transferList}=require('../../adapters/wasm/terra_worker_host')
+const {MeasurementSender,MeasurementReceiver}=require('../reference/adapters/wasm/measurement_transport')
+const {ResourceLedger}=require('../reference/sdk/js/resources/resource_ledger')
+const {MeasurementRows,MeasurementLoans,releaseMeasurements}=require('../reference/sdk/js/terrain/measurement_rows')
+const {transferList}=require('../reference/adapters/wasm/terra_worker_host')
 
 function plain(values) {
   return values.map(value=>{

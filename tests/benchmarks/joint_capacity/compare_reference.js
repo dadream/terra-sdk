@@ -1,7 +1,7 @@
 'use strict'
 
 const assert = require('assert')
-const {hiddenResources} = require('../../../sdk/js/terrain/visibility_evidence')
+const {hiddenResources} = require('../../reference/sdk/js/terrain/visibility_evidence')
 const {viewerOptions} = require('./visibility')
 
 function visibilityComparison(report, step) {

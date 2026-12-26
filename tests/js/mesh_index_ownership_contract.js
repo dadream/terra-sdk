@@ -1,9 +1,9 @@
 const assert = require('assert')
-const {ResourceLedger} = require('../../sdk/js/resources/resource_ledger')
-const {MeshFrames} = require('../../sdk/js/terrain/terra_mesh_frames')
-const {MeshCopyPlan} = require('../../sdk/js/resources/mesh_coordinates')
-const {holdMeshes} = require('../../sdk/js/resources/mesh_ownership')
-const {TerrainWorkerClient} = require('../../adapters/wasm/terra_worker_client')
+const {ResourceLedger} = require('../reference/sdk/js/resources/resource_ledger')
+const {MeshFrames} = require('../reference/sdk/js/terrain/terra_mesh_frames')
+const {MeshCopyPlan} = require('../reference/sdk/js/resources/mesh_coordinates')
+const {holdMeshes} = require('../reference/sdk/js/resources/mesh_ownership')
+const {TerrainWorkerClient} = require('../reference/adapters/wasm/terra_worker_client')
 
 module.exports = async function verifyMeshIndexOwnership() {
   const draw = {resourceId: 1, textureResourceId: 1, vertexCount: 3, firstIndex: 0, indexCount: 3}
@@ -43,9 +43,9 @@ module.exports = async function verifyMeshIndexOwnership() {
   } finally { if(release)release(); plan.release(); if(credit)credit.release(); frames.clear() }
   assert.strictEqual(ledger.bytes, 0)
 
-  const {ownIndices} = require('../../sdk/js/resources/mesh_indices')
-  const {createPreparedPartitionBatch, preparedPartitionBytes} = require('../../adapters/wasm/prepared_partitions')
-  const surface = require('../../sdk/js/terrain/terra_surface_plan')
+  const {ownIndices} = require('../reference/sdk/js/resources/mesh_indices')
+  const {createPreparedPartitionBatch, preparedPartitionBytes} = require('../reference/adapters/wasm/prepared_partitions')
+  const surface = require('../reference/sdk/js/terrain/terra_surface_plan')
   for (const outcome of ['complete', 'cancel', 'failure']) {
     const workLedger = new ResourceLedger(100000)
     const indices = ownIndices(new Uint16Array([0, 1, 2]), workLedger.reserve('terrain-index-host', 6))

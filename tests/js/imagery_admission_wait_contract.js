@@ -1,6 +1,6 @@
 const assert=require('assert')
-const {PartitionGroups}=require('../../adapters/webgl/partition_groups')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
+const {PartitionGroups}=require('../reference/adapters/webgl/partition_groups')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
 
 module.exports=async function(makeStore,tick) {
   const roots=[0,1].map(column=>({level:0,matrix:1,row:0,column}))

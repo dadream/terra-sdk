@@ -1,0 +1,19 @@
+# 设计与排障存档
+
+这些记录保留当时的运行时、提交、验收条件和测量口径。当前接入方式见[公开文档](../public/QUICKSTART.md)，开发阶段安排见[公开发布计划](../SDK_LIGHTWEIGHT_PUBLIC_RELEASE_PLAN.md)。
+
+## 旧渲染器与测量路径
+
+- [旧 Web 运行时架构](WEB_REFERENCE_ARCHITECTURE.md)
+- [显示计划](SDK_WORLD_DISPLAY_PLAN.md)
+- [融合测量试验](SDK_FUSED_MEASUREMENT_PLAN.md)
+- [九月渲染故障复核](SDK_RENDERING_REPAIR_2026_09.md)
+- [九月缩放故障复核](SDK_ZOOM_REPAIR_2026_09_11.md)
+
+## 轻量架构评审与阶段修复
+
+- [早期设计评审](SDK_LIGHTWEIGHT_ARCHITECTURE_DESIGN_GPT_REVIEW.md)
+- [交互问题修复](SDK_LIGHTWEIGHT_INTERACTION_REPAIR.md)
+- [近地环绕交接](SDK_LIGHTWEIGHT_LOCAL_ORBIT_HANDOFF.md)
+- [环绕驻留影像连续性](SDK_LIGHTWEIGHT_ORBIT_RESIDENT_IMAGERY_CONTINUITY.md)
+- [冷环绕与就绪纹理](SDK_LIGHTWEIGHT_READY_TEXTURE_AND_COLD_ORBIT_REPAIR.md)

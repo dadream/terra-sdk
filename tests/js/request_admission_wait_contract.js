@@ -1,5 +1,5 @@
 const assert = require('assert')
-const {RequestScheduler} = require('../../sdk/js/core/terra_globe_common')
+const {RequestScheduler} = require('../reference/sdk/js/core/terra_globe_common')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
 module.exports = async function() {

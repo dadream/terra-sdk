@@ -3,7 +3,7 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
-const {browserBundle} = require('../../../scripts/sdk_modules')
+const {browserBundle} = require('../../../scripts/reference_sdk_modules')
 const probe = require('./probe')
 
 const root = path.resolve(__dirname, '../../..')

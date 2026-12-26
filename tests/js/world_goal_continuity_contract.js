@@ -1,9 +1,9 @@
 const assert=require('assert')
 const {FakeGl,FakeCanvas,frame}=require('./support/webgl_fixture')
-const {textureKeyString:key}=require('../../sdk/js/core/terra_globe_common')
-const {descendantTextureTile}=require('../../sdk/js/imagery/terra_texture_tiles')
-const {captureWorldView}=require('../../adapters/webgl/world_display_inputs')
-const {selectImageryFootprints}=require('../../adapters/webgl/imagery_footprint_selection')
+const {textureKeyString:key}=require('../reference/sdk/js/core/terra_globe_common')
+const {descendantTextureTile}=require('../reference/sdk/js/imagery/terra_texture_tiles')
+const {captureWorldView}=require('../reference/adapters/webgl/world_display_inputs')
+const {selectImageryFootprints}=require('../reference/adapters/webgl/imagery_footprint_selection')
 
 module.exports=async function verifyWorldGoals(Renderer,{snapshot=true}={}) {
   const gl=new FakeGl(),canvas=new FakeCanvas(gl);canvas.width=canvas.height=256

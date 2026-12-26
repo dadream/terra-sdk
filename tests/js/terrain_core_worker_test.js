@@ -150,7 +150,31 @@ async function exercise(facade, tasks, worker) {
   return {draws: draws.map(draw => ({...draw})), geometry, stats: facade.stats()}
 }
 
+async function startupFailure() {
+  const tasks = runner()
+  try {
+    for (const cancel of [false, true]) {
+      const worker = new (require('events').EventEmitter)()
+      worker.postMessage = () => {}
+      worker.terminate = () => Promise.resolve(0)
+      const remote = new TerrainCoreWorkerFacade({worker, tasks, ...limits})
+      if (cancel) {
+        const shutdown = remote.destroy()
+        remote.terminate()
+        await assert.rejects(remote.ready, error => error.name === 'AbortError')
+        await shutdown
+      } else {
+        worker.emit('message', {type:'ready', protocol:-1})
+        await assert.rejects(remote.ready, /Unsupported numeric worker protocol/)
+        await assert.rejects(remote.destroy(), /Unsupported numeric worker protocol/)
+      }
+      assert(remote.stats().terminated && remote.stats().closed)
+    }
+  } finally { await tasks.destroy() }
+}
+
 async function main() {
+  await startupFailure()
   const wasmPath = path.resolve(process.argv[2]), directTasks = runner(), hostTasks = runner()
   let direct, remote, worker
   const deadline = setTimeout(() => {

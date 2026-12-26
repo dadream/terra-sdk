@@ -3,12 +3,33 @@
 const {abortError, requestOptions, headerObject, normalizeResponse} = require('../transport/hal_response')
 const {RequestQueue} = require('./request_queue')
 const {inspectEncodedImage} = require('../imagery/encoded_image')
+const {providerTransport, retryAfterMs} = require('../imagery/provider_transport')
 const {imageLimits, checkDecodedShape} = require('../imagery/image_decode_budget')
 const {surfaceMethods} = require('./frame_surfaces')
 const {coreMethods} = require('./frame_core')
 const {cpuAssetMethods} = require('./frame_cpu_assets')
 
 function capacityError(message) { return Object.assign(Error(message), {code: 'input_capacity', retryable: true}) }
+function classifyImage(response, metrics) {
+  const {headers, status} = response
+  // Some providers send a perfectly decodable placeholder with status 200.
+  // Normalize before preview GETs can enter the encoded LRU or start decoding.
+  if (status === 200 && (headers['x-ve-tile-info']?.trim().toLowerCase() === 'no-tile' ||
+      headers['blank-tile']?.trim().toLowerCase() === 'true')) {
+    ++metrics.imageNoTile
+    response.status = 410
+  } else if (status === 401 || status === 403) ++metrics.imageAuthErrors
+  else if (status === 429) ++metrics.imageRateLimits
+  else if (status >= 500) ++metrics.imageServerErrors
+}
+function imageHttpError(lease, key) {
+  const {status, headers} = lease
+  const retryable = status === 429 || status >= 500
+  const error = Object.assign(Error('Image request returned HTTP ' + status),
+    {code: 'image_http', status, imageKey: key, retryable})
+  if (retryable) error.retryAfterMs = retryAfterMs(headers)
+  return error
+}
 function positive(value, maximum, label) {
   if (!Number.isSafeInteger(value) || value < 1 || value > maximum) throw Error('Invalid ' + label)
   return value
@@ -66,7 +87,8 @@ class FramePipeline {
     this.admissionLimited = false; this.failure = null; this.drainSettled = false; this.decoderDestroyed = !imageDecoder
     this.metrics = {started: 0, completed: 0, cacheHits: 0, evicted: 0, abandonedReused: 0,
       renewedAfterAbort: 0, abortFailures: 0, peakPhysicalInFlight: 0, peakInputBytes: this.decoderBaseBytes, peakEntries: 0,
-      imagesDecoded: 0, imageDisposalFailures: 0, peakPhysicalDecodes: 0, peakImageEntries: 0}
+      imagesDecoded: 0, imageDisposalFailures: 0, peakPhysicalDecodes: 0, peakImageEntries: 0,
+      imageNoTile: 0, imageAuthErrors: 0, imageRateLimits: 0, imageServerErrors: 0, imageRetries: 0}
     this.drained = new Promise((resolve, reject) => { this.resolveDrained = resolve; this.rejectDrained = reject })
     this.initializeCore(options)
     this.initializeCpuAssets(options)
@@ -77,13 +99,15 @@ class FramePipeline {
     if (this.serial === Number.MAX_SAFE_INTEGER) throw Error('Pipeline identity space exhausted')
     return ++this.serial
   }
-  createSource(identity, transport = this.transport) {
+  createSource(identity, transport = this.transport, requiresImageHeaders = false) {
     if (this.destroyed) throw Error('Pipeline destroyed')
     label(identity, 1024, 'source')
     if (!transport || typeof transport.fetch !== 'function') throw Error('Invalid transport')
     if (this.sources.size === this.maximumSources) throw capacityError('Sources full')
     const token = Object.freeze({id: this.nextSerial(), identity})
-    this.sources.set(token, {active: true, transport, entries: new Map(), images: new Map(), assets: new Map(), physical:0, queued:0})
+    if (requiresImageHeaders) transport = providerTransport(transport, this.tasks, this.metrics)
+    this.sources.set(token, {active: true, transport, requiresImageHeaders,
+      entries: new Map(), images: new Map(), assets: new Map(), physical:0, queued:0})
     return token
   }
   prepareInput({source, key, url, maxBytes, timeoutMs, headers, priority = 0}) {
@@ -154,7 +178,8 @@ class FramePipeline {
   // Delivery still goes through the regular image admission and decode path.
   requestImageBatch(source, requests, ready) {
     const owner = this.sources.get(source)
-    if (!owner?.active || !requests.length || requests.length > 512) return null
+    // The v1 batch envelope carries no per-tile response headers.
+    if (!owner?.active || owner.requiresImageHeaders || !requests.length || requests.length > 512) return null
     const maxBytes = requests[0].maxBytes
     const workspaceBytes = 1048576 + 65536 + maxBytes
     if (!this.canStartInput(owner, true) || !this.canReserveInputWorkspace(workspaceBytes) ||
@@ -446,6 +471,7 @@ class FramePipeline {
     if (!error) {
       try {
         response = normalizeResponse(response.status, response.data, response.headers, entry.options.maxBytes)
+        if (entry.imagery || entry.owner.images.has(entry.key)) classifyImage(response, this.metrics)
         Object.freeze(response.headers); Object.freeze(response)
       } catch (failure) { error = failure }
     }
@@ -545,7 +571,7 @@ class FramePipeline {
         entry.inputLease = lease
         if (lease.status < 200 || lease.status >= 300) {
           entry.cacheInput = false
-          this.failImage(entry, Object.assign(Error('Image request returned HTTP ' + lease.status), {code: 'image_http', status: lease.status, imageKey: entry.key}))
+          this.failImage(entry, imageHttpError(lease, entry.key))
         } else this.inspectImage(entry)
       }, error => { if (entry.state !== 'released') this.failImage(entry, error) })
       // Reserve both continuation and response before any dispatch. An admitted

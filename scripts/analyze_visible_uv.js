@@ -3,12 +3,12 @@
 const fs = require('fs')
 const crypto = require('crypto')
 const assert = require('assert')
-const {TerraAbi} = require('../adapters/wasm/terra_abi')
-const {instantiateTerraWasmBytes} = require('../adapters/wasm/terra_wasm')
-const {regionError} = require('../sdk/js/terrain/terra_surface_plan')
-const {textureKeyString:key} = require('../sdk/js/core/terra_globe_common')
-const {globalCoverageTextureTiles,parentTextureTile,textureTileContains} = require('../sdk/js/imagery/terra_texture_tiles')
-const {textureByteSize} = require('../adapters/webgl/texture_store')
+const {TerraAbi} = require('../tests/reference/adapters/wasm/terra_abi')
+const {instantiateTerraWasmBytes} = require('../tests/reference/adapters/wasm/terra_wasm')
+const {regionError} = require('../tests/reference/sdk/js/terrain/terra_surface_plan')
+const {textureKeyString:key} = require('../tests/reference/sdk/js/core/terra_globe_common')
+const {globalCoverageTextureTiles,parentTextureTile,textureTileContains} = require('../tests/reference/sdk/js/imagery/terra_texture_tiles')
+const {textureByteSize} = require('../tests/reference/adapters/webgl/texture_store')
 
 function intersect(a,b) {
   const uv={minimumU:Math.max(a.minimumU,b.minimumU),minimumV:Math.max(a.minimumV,b.minimumV),
