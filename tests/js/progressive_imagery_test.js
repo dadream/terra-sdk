@@ -464,6 +464,23 @@ verifyReprojectedDelta()
   assert.deepEqual(pitched.requests.slice(0, 9).map(t => t.wave), [0,1,1,1,1,1,1,1,0],
     'A distant band starts immediately and keeps a share of the next window')
   assert.equal(pitched.requests.length, pitched.wave0.length + pitched.wave1.length)
+  {
+    const {checkpointRequests} = require('../../sdk/js/imagery/imagery_planner')
+    const regional = new ImageryResidencyPool({sourceToken:source,maximumTextureBytes:32*tileBytes})
+    regional.admitTile({level:0,row:0,column:0,handle:{}})
+    const target = computeSettledTarget([leaf(0,200),layer(4,6,1),layer(4,12,1),
+      layer(5,8,100),layer(5,9,90)],{measured:true})
+    const cold = planProgressiveWaves(target,regional)
+    regional.admitTile({level:1,row:0,column:0,handle:{}})
+    const warm = planProgressiveWaves(target,regional)
+    assert.equal(cold.requests.length-warm.requests.length,1)
+    assert(cold.desiredKeys.has('2/0/1') && !warm.desiredKeys.has('2/0/1'))
+    assert(warm.wave0.some(t => t.key==='2/0/3'),'Keep the root-only horizon bridge')
+    assert(warm.wave0.some(t => t.key==='3/0/2'),'Two children still share their parent')
+    assert.deepEqual(new Set(warm.wave1.map(t => t.key)),target.targetKeys)
+    assert(checkpointRequests(warm.requests,target,1.25,256).some(t => t.key==='4/0/6'))
+    regional.destroy()
+  }
   const camera = {range:8000, longitude:102, latitude:26, tilt:0, yaw:0, height:768, width:1024, verticalFov:.6}
   const from = {uniformViews:[{camera}]}, tilt = {...camera, tilt:-.4}
   assert.deepEqual(gestureRequests(high, from, tilt, null, 8), high.wave0.slice(0, 2))
@@ -864,6 +881,157 @@ async function coarseJump() {
   }
 }
 
+// One Mercator selection publishes a rough cut, another estimate and
+// a small measured footprint. Only a superseded key can be cancelled.
+async function providerHandoff(outcome) {
+  const starts = [], admitted = [], seen = new Set()
+  let work, job
+  const root = {level:0,row:0,column:0}, owner = {entries:new Map(), transport:{}, requiresImageHeaders:true}
+  const pool = new ImageryResidencyPool({sourceToken:source,maximumTextureBytes:32*tileBytes})
+  pool.admitTile({...root,handle:{},pinnedByRoot:true})
+  const cut = revision => ({spec:{images:source, dynamicBindings:true, revision, viewVersion:2, achievedError:revision===3 ? .001 : .01,
+    draws:[{visible:true,mercator:true}], groundCapture:{retain() {return this}, release() {}}}})
+  const turn = () => new Promise(resolve => setImmediate(resolve))
+  const pipeline = {
+    displayedCut:cut(1), imageryConcurrentRequests:8, gpuBytes:0, gpuTextureBytes:0, gpuFeedbackBytes:0,
+    maximumSurfaceGpuBytes:32*tileBytes, poolTextureCapacity:() => ({availableBytes:31*tileBytes}),
+    surfaceMetrics:{}, renderHAL:{async measureImagery() {
+      // A provider can answer during the new cut's depth readback.
+      if (outcome === 410) { starts[0].finish(410); await turn() }
+      return {release(){}}
+    }}, sources:new Map([[source,owner]]),
+    requestImageInput({key}) {
+      const h = {key, setPriority() {h.adopted = true}}
+      h.promise = new Promise((resolve,reject) => {
+        h.finish = status => {
+          h.done = true
+          if (status === 200) seen.add(key)
+          if (status instanceof Error) reject(status)
+          else resolve({status,release() {}})
+        }
+        h.cancel = () => {h.cancelled = true; reject(Object.assign(Error('stale'),{name:'AbortError'}))}
+      })
+      starts.push(h)
+      return h
+    }
+  }
+  const scene = {
+    pipeline, _nw:new Set(), _mt:new Set(), _prb:0, previewVersion:2, images:source, preferVisible:true,
+    interactionActive:false, targetPixelError:1.25, maximumTiles:32, selectionProjection:{}, view:{}, manifest:{},
+    navigation:{version:2, phase:'refining', view:{threshold:.001}}, _pFor:() => pool,
+    adapter:{global:true, mercator:true, source:{tile_size:256,maximum_level:17},rootTiles:() => [root]},
+    tasks:{nowMs:() => 100,runBackground:iterator => ({promise:Promise.resolve(iterator.next().value),cancel(){}})},
+    _texFor:r => ({imageRequest:r}), scheduleFrame() {}, _wFr() {}, _subO() {}, _sync() {}, _wrap:p => p.spec,
+    tileResolver:{resolveCut(spec, {settledTargets}) {
+      spec.draws[0].subtiles = [...settledTargets.keys()].map(textureKey => ({target:true,textureKey}))
+    }},
+    *_demands(plan) {
+      const columns = plan.spec.revision === 1 ? [0,1,2,3] : [0,2,3]
+      return {demands:columns.map(column => ({cell:{level:2,column,row:0},rootError:4}))}
+    },
+    async _admit(p,t) {
+      assert(seen.has(t.key), 'No duplicate GET through the decode path')
+      admitted.push(t.key)
+      return p.admitTile({...t,handle:{}})
+    }
+  }
+  if (outcome === 503) {
+    Object.setPrototypeOf(scene,TerrainScene.prototype)
+    Object.assign(scene,{imageryJobs:new Set(),submitted:1,onState:status => {scene.status = status}})
+    Object.assign(scene.navigation,{metrics:{},latest:{},preparedVersion:2,invalidate:assert.fail})
+    Object.assign(pipeline,{queue:[],imageQueue:[]})
+    scene.refineImagery(1,2,.01)
+    work = scene.imageryWork
+    job = [...scene.imageryJobs][0]
+  } else {
+    work = new TerrainWork()
+    job = TerrainScene.prototype._stream.call(scene,1,2,.01,work)
+  }
+  job.catch(() => {})
+  const timeout = setTimeout(() => assert.fail('Mercator handoff stalled on '+outcome),2000)
+  const replace = async (rev,aErr) => {
+    pipeline.displayedCut = cut(rev)
+    scene._id = {rev,aErr,ver:2}
+    TerrainScene.prototype._wakeNav.call(scene)
+    await turn()
+  }
+  try {
+    await turn()
+    assert.deepEqual(starts.map(h => h.key),['2/0/0','2/0/1'])
+    await replace(2,.01)
+    assert(starts[0].adopted && !starts[0].cancelled && starts[1].cancelled)
+    assert.equal(starts.length,3,'Keep the two-GET coarse window')
+    scene.navigation.phase = 'settled'
+    await replace(3,.001)
+    if (outcome === 410) await turn()
+    assert.deepEqual(starts.slice(0,4).map(h => h.key),['2/0/0','2/0/1','2/0/2','2/0/3'])
+    assert(starts[2].adopted)
+    if (outcome === 'cancel') {
+      work.cancel()
+      TerrainScene.prototype._wakeNav.call(scene)
+      await assert.rejects(job,{name:'AbortError'})
+      assert(starts.every(h => h.cancelled))
+    } else if (outcome === 'rejected' || [401,403,429].includes(outcome)) {
+      starts[0].finish(outcome === 'rejected' ? Error('exhausted') : outcome)
+      await assert.rejects(job,outcome === 'rejected' ? /exhausted/ : {status:outcome,retryable:outcome===429})
+      assert.deepEqual(admitted,[])
+      assert.equal(starts.length,4)
+    } else if (outcome === 503) {
+      const {LightweightViewerRuntime} = require('../../sdk/js/runtime/lightweight_viewer')
+      const {TerraViewer} = require('../../sdk/js/api/viewer_api')
+      const runtime = Object.assign(Object.create(LightweightViewerRuntime.prototype), {
+        scene,profile:{name:'desktop'},debugOptions:{},manifest:{texture:{}},budget:{devicePixelRatio:1,lodThreshold:.001},
+        frameClock:{pendingState:() => ({})},getView() {},getTerrainState() {}
+      })
+      const viewer = Object.assign(Object.create(TerraViewer.prototype),{mode:'globe',runtime})
+      starts[0].finish(503)
+      starts[2].finish(200)
+      starts[3].finish(200)
+      await turn()
+      assert.equal(starts[4].key,'1/0/0')
+      starts[4].finish(200)
+      await job
+      assert.equal(scene._mt.size,0)
+      assert.equal(scene.status.error.status,503)
+      const failed = viewer.getSceneState()
+      assert(failed.coverage.available && !failed.ready && !failed.imagery.targetMet)
+      assert.deepEqual(failed.limitationReasons,['image-failure'])
+      assert.equal(failed.imagery.errorPixels,2)
+      scene._mt.add('9/2/5')
+      viewer.retryFailed()
+      await turn()
+      assert.equal(starts.length,6)
+      assert.equal(starts[5].key,'2/0/0','Only the failed child needs a new GET')
+      starts[5].finish(200)
+      await Promise.all(scene.imageryJobs)
+      assert(scene._mt.has('9/2/5'))
+      assert.equal(scene.imageryFailure,null)
+      assert(viewer.getSceneState().ready)
+    } else {
+      if (outcome !== 410) starts[0].finish(outcome)
+      await turn()
+      if (outcome !== 200) {
+        assert(scene._mt.has('2/0/0'))
+        assert.equal(starts.at(-1).key,'1/0/0')
+        assert.equal(starts.length,5,'A negative result survives handoff without another transfer')
+      }
+      for (const h of starts) if (!h.done && !h.cancelled) h.finish(200)
+      await job
+      assert(pipeline.displayedCut.spec.coherentTarget)
+      assert.equal(pipeline.displayedCut.spec.imageryMissing,outcome !== 200)
+      assert.deepEqual(admitted.sort(),[outcome === 200 ? '2/0/0' : '1/0/0','2/0/2','2/0/3'])
+    }
+  } finally {
+    work.cancel()
+    TerrainScene.prototype._wakeNav.call(scene)
+    await job.catch(() => {})
+    await turn()
+    clearTimeout(timeout)
+    assert.equal(work.handles.size,0)
+    pool.destroy()
+  }
+}
+
 // A displayed cut can be replaced while waiting for the depth fence.
 // Only its feedback becomes obsolete. The next cut still needs all 12
 // leaves. Reopening the transport here discards most of a zoom download.
@@ -1149,7 +1317,11 @@ async function keepDisplayedSource() {
     scene._rps()
     assert(!p.sources.has(previous))
     assert(p.sources.has(token))
+    // A successful post-restore cut can be the last one before destroy.
+    scene.settledImagery = {plan:staged, images:token, locked:true, lookup:measured}
   } finally { await scene.destroy() }
+  assert.equal(scene.destroy(), scene.closing)
+  assert.equal(scene.settledImagery, null, 'A closed scene retained its measured plan and tile lookup')
 }
 
 async function warmAfterFinalFrame() {
@@ -1383,6 +1555,7 @@ async function delayedImageryFrame() {
 }
 
 Promise.all([flightCoverage(), coarseJump(), keepDisplayedSource(), checkpoint(false), checkpoint(true), checkpoint(true, true), checkpoint(true, false, true),
+  ...[200,401,403,404,410,429,503,'rejected','cancel'].map(providerHandoff),
   ...['zoom', 'published', 'displayed', 'camera', 'context', 'cancel', 'none', 'checkpoint', 'tail', 'uniform', 'final'].map(change => readbackHandoff(change)),
   delayedImageryFrame(),
   checkpoint(false, false, false, 28), checkpoint(true, true, false, 1),

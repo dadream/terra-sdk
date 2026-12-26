@@ -116,6 +116,55 @@ for (const [error,lowest,rows] of [[.3,4,3],[.4,5,5],[.7,6,8]]) for (const trigg
 }
 assert(finish(collectMercatorDemand(scene,draws,projection,{errors:Array(8).fill(0),polarPixels:35})).polarOnly)
 
+// A single parent can cover an actual no-data child and a transiently
+// failed sibling. Report both causes, and ignore unrelated failed inputs.
+{
+  const cells = [0,1].map(column=>({cell:{level:2,row:0,column},rootError:4}))
+  const fault = Error('transport'), failures = new Map([['2/0/0',fault]])
+  const plan = keys=>computeSettledTarget(cells,{measured:true,unavailable:new Set(keys),failures})
+  const mixed = plan(['2/0/0','2/0/1'])
+  assert(mixed.imageryMissing && mixed.imageryFailure === fault && !mixed.anchorLimited)
+  assert.equal(mixed.imageryError,2)
+  assert.equal(plan(['2/0/1']).imageryFailure,undefined)
+  assert.equal(plan(['2/0/0']).imageryMissing,false)
+}
+
+// One visible bin at high latitude and a small foreground force zoom 8.
+// The measured footprint must survive slot remapping and disconnected
+// samples. Preserve the full error bound and count each pixel once.
+for (const g of [4,8,16]) for (const islands of [false,true]) {
+  const size = g*g, fb = {subGrid:g, subIndex:Int16Array.of(1,0),
+    subErrors:new Float32Array(2*size), pixels:new Uint32Array(2*size)}
+  const wanted = new Set()
+  function sample(slot,x,y,error,count) {
+    const i = size*fb.subIndex[slot]+y*g+x
+    fb.subErrors[i] = error
+    fb.pixels[i] = count
+    const range = tileRange(mercatorCoverage(draws[slot].mercator,Math.log2(g),x,y),8)
+    for (let r = range.y0; r < range.y1; ++r) for (let c = range.x0; c < range.x1; ++c)
+      wanted.add('8/'+r+'/'+c)
+  }
+  sample(0,0,g/2,.3,120)
+  sample(1,0,g/2,4,400)
+  if (islands) sample(0,g/2-1,g-2,.9,37)
+  const {demands} = finish(collectMercatorDemand({...scene,maximumTiles:512},draws,projection,fb))
+  const plan = computeSettledTarget(demands,{maximumTiles:512,measured:true})
+  assert.equal(plan.coherence.uniformLevel,8)
+  assert.equal(plan.imageryError,1)
+  assert(Math.abs(demands.reduce((n,d)=>n+d.pixels,0)-(islands ? 557 : 520)) < 1e-8)
+  for (const key of wanted) assert(plan.targetKeys.has(key),key)
+  if (!islands) {
+    assert.deepEqual(plan.targetKeys,wanted)
+    assert.equal(plan.targetKeys.size,({4:40,8:12,16:8})[g])
+    const local = computeSettledTarget(finish(collectMercatorDemand(scene,draws,projection,fb)).demands,
+      {maximumTiles:scene.maximumTiles,measured:true})
+    assert(local.imageryError <= target && local.coherence.coherent && !local.tileLimited)
+    assert.equal(local.coherence.minimumLevel,4,'Clipping must not promote the original budget-limited horizon')
+    assert.equal(local.coherence.maximumLevel,8)
+    assert(local.targetKeys.size < plan.targetKeys.size)
+  }
+}
+
 // Identical synthetic foreground, near/oblique budgets and cache state.
 // Frame times belong to the real WebGL test, not this deterministic replay.
 const cost=[]

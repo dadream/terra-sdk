@@ -25,6 +25,7 @@ function providerTransport(transport, tasks, metrics) {
       })
     }
     async function run() {
+      let previousGateway = false
       for (let attempt = 0; ; ++attempt) {
         const remaining = Math.ceil(resumeAt - clock())
         if (remaining > 0) {
@@ -49,9 +50,14 @@ function providerTransport(transport, tasks, metrics) {
         if (cancelled) throw abortError()
         const {status} = response
         if (status !== 429 && status < 500) return response
-        const delay = retryAfterMs(headerObject(response.headers)) ?? (status === 429 ? 1000 : 250)
+        // A gateway can time out before an origin has answered. Permit a
+        // third GET only after two consecutive gateway failures. Never
+        // extend this allowance to rate limits, 503 or transport errors.
+        const gateway = status === 502 || status === 504
+        const delay = retryAfterMs(headerObject(response.headers)) ?? (status === 429 ? 1000 : 250 * (attempt + 1))
         if (status === 429) resumeAt = Math.max(resumeAt, clock() + delay)
-        if (attempt || delay > limit) return response
+        if (attempt >= (gateway && previousGateway ? 2 : 1) || delay > limit) return response
+        previousGateway = gateway
         if (status === 429) ++metrics.imageRateLimits
         else {
           ++metrics.imageServerErrors

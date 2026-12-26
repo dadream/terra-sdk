@@ -122,6 +122,8 @@ function setup({maximumGpuBytes = 220, maximumSurfaceGpuBytes = maximumGpuBytes,
   function draw() { return p.renderFrame({projection: new Float32Array(16)}) }
   async function clean() {
     const done = p.destroy(); await drain(); await done
+    assert.strictEqual(p.destroy(), done, 'Repeated teardown must reuse the completed drain')
+    assert.strictEqual(p.lastPaintedCut, null, 'A closed pipeline retained the last rendered plan')
     const stats = p.stats()
     for (const name of ['gpuBytes', 'gpuTextureBytes', 'poolTextureBytes', 'poolTextures', 'gpuEntries', 'surfaceWorkBytes', 'surfacePreparing', 'surfacePlanning', 'surfaceClosures',
       'surfacePendingUploads', 'surfacePendingRetirements', 'inputBytes', 'internalImageDemand', 'imageEntries',
@@ -474,11 +476,17 @@ async function retirementBeforeUploadReceipt() {
 async function contextAndCompletionPressure() {
   const t = setup({maximumCompletions: 1}), rootSpec = t.cut('root', 1)
   const root = rootSpec.start(true); await t.ready(); t.draw(); await t.drain(); assert(root.result.value)
+  const original = t.p.lastPaintedCut
+  assert(original && original === t.p.displayedCut)
   const pending = t.cut('pending', 2).start(); await t.drain(); t.hal.lose(); await t.drain()
   assert(pending.result.error); assert.strictEqual(t.p.stats().gpuBytes, 0); assert.strictEqual(t.p.stats().inputBytes, 0)
+  assert.strictEqual(t.p.lastPaintedCut, null, 'A lost context has no painted cut')
   assert.strictEqual(t.p.stats().displayedCut, null); assert(!t.draw())
   t.hal.restore(); const restored = t.cut('restored-root', 1).start(true)
+  assert.strictEqual(t.p.lastPaintedCut, null)
   await t.ready(); t.draw(); await t.drain(); assert(restored.result.value)
+  assert.notStrictEqual(t.p.lastPaintedCut, original)
+  assert.strictEqual(t.p.lastPaintedCut, t.p.displayedCut)
   await t.clean()
 }
 

@@ -69,7 +69,7 @@ class ImageryStreamQueue {
 
   // A transfer can finish before the first measured cut, after adoption,
   // or while replacing the prediction. Notify only the current consumer.
-  complete(key, status, available = true) {
+  complete(key, status, available = true, error) {
     this.pending.delete(key)
     const current = this.current
     if (!current || this.work.cancelled) return
@@ -86,7 +86,7 @@ class ImageryStreamQueue {
       } catch { current.stop() }
     } else {
       if (tile) {
-        if (status !== undefined && status !== 200) current.failed(tile, status)
+        if (error || status !== undefined && status !== 200) current.failed(tile, status, error)
         else current.queue.push(tile)
       }
       current.signal()
@@ -107,11 +107,17 @@ class ImageryStreamQueue {
 
   // Keep the socket window independent of GPU preparation. A newer cut
   // adopts common inputs without waiting for a slow offscreen response.
-  singles(owner, dest, resolve) {
+  singles(owner, dest, resolve, limit = this.pipeline.imageryConcurrentRequests) {
     this.getOnly = true
-    const p = this.pipeline, limit = p.imageryConcurrentRequests, {queue, waiting} = dest
+    const p = this.pipeline, {queue, waiting} = dest
     const order = queue.splice(0)
-    for (const tile of order) waiting.set(tile.key, tile)
+    for (const tile of order) {
+      const prior = dest.signal && this.detachedFailures?.get(tile.key)
+      if (prior) {
+        this.detachedFailures.delete(tile.key)
+        dest.failed(tile, prior.status, prior.error)
+      } else waiting.set(tile.key, tile)
+    }
     for (const [h, key] of this.handles) {
       const tile = waiting.get(key)
       if (tile) h.setPriority(tile.priority ?? -1)
@@ -134,22 +140,33 @@ class ImageryStreamQueue {
         if (!h) { waiting.delete(key); if (dest.signal) queue.push(tile); continue }
         this.pending.add(key)
         this.handles.set(h, key)
-        const finish = lease => {
+        const finish = (lease, error) => {
           this.handles.delete(h)
           lease?.release()
-          this.complete(key, lease?.status, !this.current?.receive || owner.entries.get(spec.key)?.state === 'ready')
+          // Provider requests have already used their bounded retry.
+          // A rejection is not a missing batch record to fetch again.
+          const failure = owner.requiresImageHeaders && error?.name !== 'AbortError' ? error : undefined
+          // Successful bytes survive the readback in the encoded LRU.
+          // A non-cacheable provider error must follow the same key too,
+          // but never a different source, view or cancelled request.
+          if (owner.requiresImageHeaders && !this.work.cancelled && !this.current?.signal &&
+              (failure || lease && lease.status !== 200)) {
+            if (!this.detachedFailures) this.detachedFailures = new Map()
+            this.detachedFailures.set(key,{status:lease?.status,error:failure})
+          }
+          this.complete(key, lease?.status, !this.current?.receive || owner.entries.get(spec.key)?.state === 'ready', failure)
         }
-        this.work.wait(h).then(finish, () => finish())
+        this.work.wait(h).then(finish, error => finish(null, error))
       }
     }
     dest.pull()
     return dest
   }
 
-  attach(queue, resolve, failed, signal) {
+  attach(queue, resolve, failed, signal, limit) {
     const p = this.pipeline, source = this.source, owner = p.sources.get(source)
     const current = this.current = {waiting: new Map(), queue, failed, signal}
-    if (this.getOnly || !owner.transport.canBatch) return this.singles(owner, current, resolve)
+    if (this.getOnly || !owner.transport.canBatch) return this.singles(owner, current, resolve, limit)
     const tiles = [], requests = [], local = []
     let unsupported = false
     for (const tile of queue) {
@@ -166,7 +183,7 @@ class ImageryStreamQueue {
     // must not disable ordinary GET scheduling for this view's other URLs.
     if (unsupported && !tiles.length && !this.handles.size) {
       this.getOnly = true
-      return this.singles(owner, current, resolve)
+      return this.singles(owner, current, resolve, limit)
     }
     // Leave small sets on the normal GET path. The pipeline may decline a
     // stream under input pressure without changing the precision target.

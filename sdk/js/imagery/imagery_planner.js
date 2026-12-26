@@ -10,6 +10,11 @@ class FQ extends RequestQueue {
 const cmp = (a, b) => b.priority - a.priority || b.level - a.level || a.row - b.row || a.column - b.column
 const _dl = (e, t, m) => e > 0 && t > 0 ? _mx(0, _mn(m, Math.ceil(Math.log2(e / t)))) : 0
 const mk = (c, k, x) => ({key: k, level: c.level, row: c.row, column: c.column, atlas: !!c.atlas, effectiveLevel: c.level + (c.atlas ? 1 : 0), ...x})
+function targetTile(c, key, limit) {
+  return {key, level: c.level, row: c.row, column: c.column, atlas: !!c.atlas,
+    effectiveLevel: c.level + (c.atlas ? 1 : 0), error: 0, centerWeight: 0, limit}
+}
+
 function bindG(t, g, as) {
   t.error = _mx(t.error, g.rootError / 2 ** t.effectiveLevel)
   t.centerWeight = _mx(t.centerWeight, g.centerWeight)
@@ -49,8 +54,42 @@ function auditCoherence(inp, {provisionalRoots: pr = false, measured: m = false}
     const [z, y, x] = k.split('/').map(Number)
     for (let l = z - 1; l >= 0; --l) { const s = 2 ** (z - l); if (sp.has(`${l}/${_fl(y / s)}/${_fl(x / s)}`)) { ++ov; break } }
   }
-  return {coherent: !ov && hi >= 0, uniformLevel: hi >= 0 && lo === hi ? hi : null,
-    minimumLevel: hi >= 0 ? lo : null, maximumLevel: hi >= 0 ? hi : null, overlaps: ov, measured: !!m}
+  return coherence(lo, hi, ov, m)
+}
+
+function coherence(lo, hi, overlaps, measured) {
+  return {coherent: !overlaps && hi >= 0, uniformLevel: hi >= 0 && lo === hi ? hi : null,
+    minimumLevel: hi >= 0 ? lo : null, maximumLevel: hi >= 0 ? hi : null, overlaps, measured: !!measured}
+}
+
+// The planner's map already deduplicates target keys. Check every
+// possible ancestor against a numeric row index instead of serializing and
+// reparsing paths at every level. Atlases share a cell with their base
+// tile and must retain the general overlap check.
+function auditTargets(tiles, measured) {
+  let lo = Infinity, hi = -1, overlaps = 0
+  for (const t of tiles) {
+    if (t.atlas) return auditCoherence(tiles, {measured})
+    lo = _mn(lo, t.level)
+    hi = _mx(hi, t.level)
+  }
+  if (lo < hi) {
+    const levels = []
+    for (const t of tiles) {
+      const rows = levels[t.level] || (levels[t.level] = new Map())
+      let columns = rows.get(t.row)
+      if (!columns) rows.set(t.row, columns = new Set())
+      columns.add(t.column)
+    }
+    for (const t of tiles) {
+      let row = t.row, column = t.column
+      for (let z = t.level - 1; z >= lo; --z) {
+        row = _fl(row / 2); column = _fl(column / 2)
+        if (levels[z]?.get(row)?.has(column)) { ++overlaps; break }
+      }
+    }
+  }
+  return coherence(lo, hi, overlaps, measured)
 }
 
 function _uc(gs, z, cc, u, pr) {
@@ -59,10 +98,10 @@ function _uc(gs, z, cc, u, pr) {
     if (!cc || g.maxLevel !== z - 1) return null
     if (!at.has(g.key)) { const t = {level: g.level, row: g.row, column: g.column, atlas: true}; if (!avail(t, u)) return null; at.set(g.key, t) }
   }
-  let b = pr.base; const ts = new Map(), as = new Map()
+  let b = pr.base; const ts = new Map(), as = new Map(), scratch = {}
   const addC = (c, g) => {
     const k = tileKey(c); let t = ts.get(k)
-    if (!t) { if (!avail(c, u) || (b += pr.cost(c)) > pr.max) return false; ts.set(k, t = mk(c, k, {error: 0, centerWeight: 0, limit: null})) }
+    if (!t) { if (!avail(c, u) || (b += pr.cost(c)) > pr.max) return false; ts.set(k, t = targetTile(c, k, null)) }
     bindG(t, g, as); return true
   }
   for (const g of gs) {
@@ -72,7 +111,7 @@ function _uc(gs, z, cc, u, pr) {
         if (!addC({level: z, row: g.row * s + dy, column: g.column * s + dx}, g)) return null
       continue
     }
-    const c = (z > 0 && g.level >= z - 1 && at.get(tileKey(parentCell(g, z - 1)))) || parentCell(g, z)
+    const c = (at.size && z > 0 && g.level >= z - 1 && at.get(tileKey(parentCell(g, z - 1, scratch)))) || parentCell(g, z, scratch)
     if (!addC(c, g)) return null
   }
   return {assignments: as, tiles: ts, estimatedBytes: b}
@@ -80,23 +119,52 @@ function _uc(gs, z, cc, u, pr) {
 
 function _ac(gs, mz, tg, cc, u, pr, retain, rowExperiment) {
   const rt = new Map(), q = new FQ(), as = new Map(), ts = new Map()
-  const add = (m, c, g) => {
-    const k = tileKey(c); let n = m.get(k)
-    if (!n) m.set(k, n = {...c, key: k, atlas: false, error: 0, members: [], whole: false, limit: null, queueIndex: -1})
-    n.members.push(g); n.error = _mx(n.error, g.rootError / 2 ** n.level)
+  let imageryFailure
+  const node = (level, row, column) => ({level, row, column, atlas: false, error: 0, members: [], whole: false, limit: null, queueIndex: -1})
+  const add = (n, g) => {
+    n.members.push(g)
+    n.error = _mx(n.error, g.rootError)
     if (g.maxLevel === n.level) n.whole = true
+  }
+  const enqueue = n => {
+    // All members share this divisor, so scale the maximum only once.
+    n.error /= 2 ** n.level
+    q.add(n)
   }
   let b = pr.base
   const fin = (n, c = n) => {
     const k = tileKey(c); let t = ts.get(k)
-    if (!t) ts.set(k, t = mk(c, k, {error: 0, centerWeight: 0, limit: c.limit || n.limit || null}))
+    if (!t) ts.set(k, t = targetTile(c, k, c.limit || n.limit || null))
     for (const g of n.members) bindG(t, g, as); n.members.length = 0
   }
-  for (const g of gs) add(rt, parentCell(g, 0), g)
-  for (const n of rt.values()) { b += pr.cost(n); q.add(n) }
+  const parent = {}
+  let root
+  for (const g of gs) {
+    const c = parentCell(g, 0, parent)
+    if (!root || root.row !== c.row || root.column !== c.column) {
+      const k = tileKey(c)
+      root = rt.get(k)
+      if (!root) rt.set(k, root = node(0, c.row, c.column))
+    }
+    add(root, g)
+  }
+  for (const n of rt.values()) { b += pr.cost(n); enqueue(n) }
+  // Each split has only four possible children. Use their local quadrant
+  // instead of allocating a string key and parent object per member per
+  // level. Retain first-seen order for the priority queue.
+  const buckets = [null, null, null, null], children = []
+  const child = (n, row, column, g) => {
+    const i = column - 2 * n.column + 2 * (row - 2 * n.row)
+    let c = buckets[i]
+    if (!c) {
+      c = buckets[i] = node(n.level + 1, row, column)
+      children.push(c)
+    }
+    add(c, g)
+  }
   while (q.length) {
     const n = q.peek(); q.remove(n)
-    if (n.level === mz || n.error <= tg && !retain.has(n.key) &&
+    if (n.level === mz || n.error <= tg && (!retain.size || !retain.has(tileKey(n))) &&
         (!rowExperiment || n.members.every(g => n.level >= g.minimumLevel))) { fin(n); continue }
     if (n.whole) {
       const a = {level: n.level, row: n.row, column: n.column, atlas: true, limit: 'anchor'}
@@ -106,18 +174,37 @@ function _ac(gs, mz, tg, cc, u, pr, retain, rowExperiment) {
       else { b += pr.cost(a) - pr.cost(n); fin(n, a); continue }
       fin(n); continue
     }
-    const ch = new Map()
+    buckets.fill(null); children.length = 0
+    const level = n.level + 1
     for (const g of n.members) {
-      if (g.level > n.level) add(ch, parentCell(g, n.level + 1), g)
-      else for (let dy = 0; dy < 2; ++dy) for (let dx = 0; dx < 2; ++dx)
-        add(ch, {level: n.level + 1, row: n.row * 2 + dy, column: n.column * 2 + dx}, g)
+      if (g.level > n.level) {
+        // Shift the scale only. Large multi-root column numbers must stay doubles.
+        const shift = g.level - level
+        const scale = shift < 31 ? 1 << shift : 2 ** shift
+        child(n, _fl(g.row / scale), _fl(g.column / scale), g)
+      } else for (let dy = 0; dy < 2; ++dy) for (let dx = 0; dx < 2; ++dx)
+        child(n, n.row * 2 + dy, n.column * 2 + dx, g)
     }
     let dl = -pr.cost(n), ok = true
-    for (const c of ch.values()) { dl += pr.cost(c); if (!avail(c, u)) ok = false }
-    if (!ok || b + dl > pr.max) { n.limit = ok ? 'budget' : 'missing'; fin(n) }
-    else { b += dl; n.members.length = 0; for (const c of ch.values()) q.add(c) }
+    for (const c of children) { dl += pr.cost(c); if (!avail(c, u)) ok = false }
+    if (!ok || b + dl > pr.max) {
+      n.limit = ok ? 'budget' : 'missing'
+      // Only a failed child actually blocking a required refinement is
+      // a transport limitation. A failed preview may be irrelevant to
+      // the final cut. Siblings can also include genuine no-data tiles.
+      if (!ok && n.error > tg && pr.failures?.size) {
+        n.limit = 'transport'
+        for (const c of children) if (!avail(c,u)) {
+          const error = pr.failures.get(tileKey(c))
+          if (error) imageryFailure = error
+          else n.limit = 'missing'
+        }
+      }
+      fin(n)
+    }
+    else { b += dl; n.members.length = 0; for (const c of children) enqueue(c) }
   }
-  return {assignments: as, tiles: ts, estimatedBytes: b}
+  return {assignments: as, tiles: ts, estimatedBytes: b, imageryFailure}
 }
 
 function computeSettledTarget(demands, o = {}) {
@@ -142,7 +229,8 @@ function computeSettledTarget(demands, o = {}) {
     coherence: {coherent: false, uniformLevel: null, minimumLevel: null, maximumLevel: null, overlaps: 0, measured: !!m},
     imageryError: null, tileLimited: false, anchorLimited: false, sourceLimited: false, imageryMissing: false, estimatedBytes: 0}
   const rs = rt ? new Set(rt.map(tileKey)) : null, rc = rs ? rs.size : rc0
-  const pr = {base: rc * tb, max: _mn(mb, mt * tb), cost: t => !t.level && !t.atlas && (rs ? rs.has(tileKey(t)) : rc > 0) ? 0 : (t.atlas ? cb : tb)}
+  const pr = {base: rc * tb, max: _mn(mb, mt * tb), failures:o.failures,
+    cost: t => !t.level && !t.atlas && (rs ? rs.has(tileKey(t)) : rc > 0) ? 0 : (t.atlas ? cb : tb)}
   const hi = _dl(worst,tp,mz), list = [...gs.values()], uniform = _uc(list, hi, cc, u, pr)
   let plan = uniform
   if (!uniform || ((m || o.rowExperiment) && o.residency)) {
@@ -177,7 +265,7 @@ function computeSettledTarget(demands, o = {}) {
   let ie = 0, tl = false, al = false, sl = false, im = false
   for (const g of list) {
     const t = plan.assignments.get(g.key), e = g.rootError / 2 ** t.effectiveLevel; if (e > ie) ie = e
-    if (e > tp) { if (t.effectiveLevel >= mz) sl = true; else if (t.limit === 'budget') tl = true; else if (t.limit === 'missing') im = true; else al = true }
+    if (e > tp) { if (t.effectiveLevel >= mz) sl = true; else if (t.limit === 'budget') tl = true; else if (t.limit === 'missing') im = true; else if (t.limit !== 'transport') al = true }
   }
   // Ranking needs current residency. Keep the same target objects as the
   // coverage assignments and sort only the missing requests below.
@@ -185,8 +273,8 @@ function computeSettledTarget(demands, o = {}) {
   return {groups: list, assignments: plan.assignments, tiles: plan.tiles, targetTiles, targetKeys: new Set(plan.tiles.keys()),
     regionalSavings: !!uniform && plan !== uniform,
     peakError: worst / 2 ** hi,
-    coherence: auditCoherence(targetTiles, {measured: m}), imageryError: _if(ie) ? ie : null,
-    tileLimited: tl, anchorLimited: al, sourceLimited: sl, imageryMissing: im, estimatedBytes: plan.estimatedBytes}
+    coherence: auditTargets(targetTiles, m), imageryError: _if(ie) ? ie : null,
+    tileLimited: tl, anchorLimited: al, sourceLimited: sl, imageryMissing: im, imageryFailure:plan.imageryFailure, estimatedBytes: plan.estimatedBytes}
 }
 
 // Share this index between a measured preview and its final cut. Siblings
@@ -608,7 +696,7 @@ function gestureRequests(waves, pool, view, preview, limit, radius) {
 function checkpointRequests(requests, settled, error, size) {
   const c = settled.coherence
   if (c.uniformLevel !== null) return requests.slice()
-  return requests.filter(r => !r.wave || r.effectiveLevel >= c.maximumLevel - 2 ||
+  return requests.filter(r => !r.wave || r.coverage || r.effectiveLevel >= c.maximumLevel - 2 ||
     r.error <= error && settled.tiles.get(r.key)?.pixels >= size ** 2 / 64)
 }
 
@@ -649,7 +737,7 @@ function planProgressiveWaves(settled, pool, o = {}) {
         gap = t.effectiveLevel - z
         const gp = p * (2 ** (measured ? deficit : _mn(deficit, go + 2)) - 2 ** gap), ex = w0.get(k)
         if (!ex) { w0.set(k, mk(a, k, {priority: gp, wave: 0, error: t.error, centerWeight: cw,
-          single: foreground ? wave1.length : -1})); dk.add(k) }
+          single: foreground || near > 0 && measured && cz > 0 ? wave1.length : -1})); dk.add(k) }
         else { ex.priority += gp; ex.single = -1 }
       }
       break
@@ -661,10 +749,14 @@ function planProgressiveWaves(settled, pool, o = {}) {
     const detail = p * (2 ** (measured ? gap : _mn(gap, 2)) - 1)
     wave1.push(mk(t, t.key, {priority: near > 0 && gap === 1 ? 2 * detail : detail, wave: 1, error: t.error, centerWeight: cw}))
   }
-  // One measured child can finish in the same GET as its bridge. Give
-  // that leaf all the gain and avoid an unnecessary intermediate upload.
+  // One measured child can finish in the same GET as its bridge. Outside
+  // the foreground keep broad bridges for root-only gaps. When a finer
+  // ancestor already covers this area, allow its single final leaf to
+  // take the bridge's place even on an intermediate terrain checkpoint.
   for (const [key, tile] of w0) if (tile.single >= 0) {
-    wave1[tile.single].priority += tile.priority
+    const leaf = wave1[tile.single]
+    leaf.priority += tile.priority
+    if (leaf.effectiveLevel < near - 1) leaf.coverage = true
     w0.delete(key)
     dk.delete(key)
   }

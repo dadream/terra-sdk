@@ -30,13 +30,13 @@ function mercatorPatch(anchor, first) {
 
 // Half-open intervals on both axes. x=1 terminates the eastmost patch;
 // the next patch starts at x=0. Neither the poles nor y ever wrap.
-function mercatorCoverage(patch, depth, x, y) {
+function mercatorCoverage(patch, depth, x, y, xEnd = x + 1, yEnd = y + 1) {
   const step = 2 ** -depth
-  const bottom = mercatorY(patch.north - patch.span * (y + 1) * step)
+  const bottom = mercatorY(patch.north - patch.span * yEnd * step)
   const top = mercatorY(patch.north - patch.span * y * step)
   if (!(top < bottom)) return null
   return {left: (patch.column + x * step) / patch.n,
-    right: (patch.column + (x + 1) * step) / patch.n, top, bottom}
+    right: (patch.column + xEnd * step) / patch.n, top, bottom}
 }
 
 function tileRange(bounds, zoom) {

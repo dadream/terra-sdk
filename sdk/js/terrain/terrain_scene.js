@@ -114,7 +114,7 @@ class TerrainScene{
       prioritizeInitialPrecision:df&&preferVisible&&m.radius>0,
       publish:t.publish.bind(t),
       onState:st=>{
-        const ta=st.phase!=='settled'&&st.phase!=='limited'&&st.phase!=='idle'
+        const ta=st.phase!=='settled'&&st.phase!=='limited'&&st.phase!=='idle'&&st.phase!=='failed'
         if(pl.terrainActive!==ta){pl.terrainActive=ta;if(!ta)pl.wake()}
         t._wakeNav();t.onState(st)
         if(t.shaded&&!referenceSphere&&(st.phase==='settled'||st.phase==='limited'&&t.navigation.displayVersion===st.version))t.groundGrid.update(t.view)
@@ -605,7 +605,7 @@ class TerrainScene{
       const hal=pl.renderHAL,rts=a.rootTiles(),tB=_rb(src.tile_size,src.tile_size,t.mipmaps)
       const unav=new Set(t._mt),ret=new Set(),pv=new Set(),cg=()=>_mx(0,pl.gpuBytes-pl.gpuTextureBytes-pl.gpuFeedbackBytes)
       let tBud=_mn(pool.maximumTextureBytes,_mx(rts.length*tB,pl.maximumSurfaceGpuBytes-cg()))
-      let settled,feedbackAttempted=false,attempts=0
+      let settled,failures,feedbackAttempted=false,attempts=0
       const refining=()=>t.navigation.version===ver&&['refining','roots','restoring','waiting-capture'].includes(t.navigation.phase)
       const precise=()=>aErr<=_fd(t.navigation.view.threshold)*1.001
       const canMeasure=()=>!fb&&!feedbackAttempted&&df&&t.preferVisible&&!t.flightActive&&!t.interactionActive&&
@@ -651,7 +651,7 @@ class TerrainScene{
           }
           if(!demands.length){plan.spec.imageryCoherence={coherent:false,measured:Boolean(fb)};t.scheduleFrame();return}
           settled=_cst(demands,{maximumLevel:src.maximum_level,targetPixelError:t.targetPixelError,
-            maximumTiles:t.maximumTiles,maximumTextureBytes:tBud,tileBytes:tB,rootTiles:rts,unavailable:unav,measured:Boolean(fb),
+            maximumTiles:t.maximumTiles,maximumTextureBytes:tBud,tileBytes:tB,rootTiles:rts,unavailable:unav,failures,measured:Boolean(fb),
             rowExperiment,residency:(rowExperiment||pullback||inwardZoom(plan.spec.camera,last))&&pool,
             adjacentOnly:!rowExperiment&&!pullback,preview:plan.spec.previewTarget})
           if(fb&&plan.spec.previewTarget){
@@ -685,12 +685,19 @@ class TerrainScene{
           const def=_mn(tBud,(rough?_mn(conc,q.length):busy||partial?q.length:_mx(wv.wave0.length,wv.wave1.length))*tB)-pl.poolTextureCapacity().availableBytes-t._prb
           if(def>0)pool.evictForBytes(def,{excludeKeys:wv.desiredKeys,desiredVersion:pool.desiredVersion,
             allowPreviousView:!!fb&&!busy&&!provisional&&pool.needsPreviousView(settled.targetKeys,tB)})
-          let repl=false,tight=false,fatal=null,wake
+          let repl=false,degraded=false,tight=false,fatal=null,wake
           const signal=()=>{if(wake){wake();wake=null}}
-          const failed=(req,status)=>{
+          const failed=(req,status,error)=>{
             if(w.cancelled||t.images!==im)return
-            if(a.mercator&&(status===401||status===403||status===429)){
-              fatal=Object.assign(Error('Image request returned HTTP '+status),{code:'image_http',status,retryable:status===429})
+            if(error){fatal=error;return}
+            if(a.mercator&&status!==404&&status!==410){
+              const e=Object.assign(Error('Image request returned HTTP '+status),{code:'image_http',status,retryable:status===429||status>=500})
+              if(!(status>=500)){fatal=e;return}
+              // The provider already retried. Drain independent leaves
+              // before one parent replan. Never poison the no-data index.
+              if(!failures)failures=new Map()
+              failures.set(req.key,e);unav.add(req.key)
+              if(req.wave===1)degraded=true
               return
             }
             if(req.optional){if(status===404||status===410)t._mt.add(req.key);unav.add(req.key);return}
@@ -709,11 +716,14 @@ class TerrainScene{
           if(adopt&&!coarse){
             stream=t._zoom.stream;t._zoom=null;stream.detach();w.handles.add(stream.work);stream.work=w
           }
-          // A missed feedback readback is not permission to send a whole
-          // provisional view over a stream opened by an earlier cut.
-          if(df&&!busy&&!coarse&&(fb||near&&level&&reqs.length<=192)&&(stream||reqs.length>=12)){
+          // Mercator has only single GETs. Retain matching inputs across
+          // same-view estimates and small measured cuts without opening
+          // the full socket window for a coarse terrain checkpoint.
+          const provider=a.mercator&&t.preferVisible&&!t.flightActive
+          if(df&&!busy&&(provider||!coarse&&(fb||near&&level&&reqs.length<=192)&&(stream||reqs.length>=12))){
             if(!stream)stream=new ImageryStreamQueue(pl,im,w)
-            pending=stream.attach(q,r=>t._texFor(r,'imagery/'+pool.imageryVersion+'/'+r.key,im).imageRequest,failed,signal)
+            pending=stream.attach(q,r=>t._texFor(r,'imagery/'+pool.imageryVersion+'/'+r.key,im).imageRequest,failed,signal,
+              rough?conc:ic)
           }
           if(!guard&&near&&fb&&!busy&&level>=12&&wv.wave1.length&&pool.gpuTextureBytes+(reqs.length+3)*tB<pool.maximumTextureBytes*.8){
             guard=new TerrainWork()
@@ -781,7 +791,7 @@ class TerrainScene{
             if(refining()||t.interactionActive){t.scheduleFrame();await t._waitNav(w);w.check()}
             settled=null;continue
           }
-          if(tight||repl){
+          if(tight||repl||degraded){
             if(tight)tBud=_mx(rts.length*tB,_fl(_mn(tBud*.85,pl.maximumSurfaceGpuBytes-cg())))
             ++attempts;settled=null;continue
           }
@@ -836,7 +846,9 @@ class TerrainScene{
         Object.assign(plan.spec,{imageryError:a.mercator&&!coh.coherent?null:settled.imageryError,tileLimited:settled.tileLimited,anchorLimited:settled.anchorLimited,
           sourceLimited:settled.sourceLimited,imageryMissing:settled.imageryMissing,imageryCoherence:coh,mixedImageLevels:coh.uniformLevel===null,
           coherentTarget:Boolean(coh.coherent),previewTarget:undefined})
-        await t._wFr(w);if(!t._id)break
+        await t._wFr(w)
+        if(!t._id&&settled.imageryFailure)throw settled.imageryFailure
+        if(!t._id)break
       }
     }finally{if(guard){w.handles.delete(guard);guard.cancel()}stream?.close();fb?.release()}
   }
@@ -922,7 +934,20 @@ class TerrainScene{
     t._rsrc.clear()
     for(const[s,p]of[...t.retiredPools])if(s!==t.images){t.retiredPools.delete(s);t._cSlots(p);p.destroy()}
   }
-  retry(){this._mt.clear();this.navigation.invalidate()}
+  retry(){
+    const t=this,nav=t.navigation,ver=nav.version,f=t.imageryFailure,p=t.pipeline.displayedCut,s=p?.spec
+    // A stationary, complete terrain cut can retry the failed image
+    // inputs directly. Preserve known no-data siblings and loaded tiles.
+    if(f&&f.images===t.images&&f.version===ver&&nav.phase==='settled'&&!nav.requested&&
+       !t.closed&&!t.paused&&!t.pipeline.surfaceLost&&!t.imageryWork?.cancelled&&
+       !p?.root&&s?.dynamicBindings&&s.images===t.images&&s.viewVersion===ver&&t.previewVersion===ver){
+      t.imageryFailure=null
+      if(t.imageryWork){t._id={rev:s.revision,ver,aErr:s.achievedError};t._wakeNav()}
+      else t.refineImagery(s.revision,ver,s.achievedError)
+      return
+    }
+    t._mt.clear();t.imageryFailure=null;nav.invalidate()
+  }
   pause(){const t=this;t.paused=true;t.groundGrid.cancel();t.cancelFrame();t.cancelImagery();t.navigation.pause()}
   resume(){const t=this;t.paused=false;t.navigation.resume();t.scheduleFrame()}
   async whenIdle(){const t=this;await t.navigation.whenIdle();await _P.all(t.imageryJobs);return t.navigation.phase}
@@ -932,6 +957,9 @@ class TerrainScene{
       t.closed=true;t.cancelFrame();t.unsubscribe();t.cancelImagery();t._us?.();t._us=null;t._cSlots()
       t.closing=(async()=>{
         await _P.all([t.heightQueries.destroy(),t.groundGrid.destroy(),t.navigation.destroy(),...t.imageryJobs])
+        // A host may retain a destroyed viewer to inspect its final stats.
+        // Release the settled cut and its cell lookup once all jobs exit.
+        t.settledImagery=null
         if(df)t._idsc.clear()
         t.tileResolver.destroy();t.imageryPool.destroy();t._sp?.destroy();t._sp=null
         for(const p of t.retiredPools.values())p.destroy();t.retiredPools.clear();t._tc.clear();await t.pipeline.destroy()

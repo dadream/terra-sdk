@@ -222,7 +222,11 @@ class TerrainNavigation {
         if (!this.requested&&this.phase==='refining') this.state('settled')
       } catch (err){
         if (this._tu&&!this.closed&&!this.paused&&!this.lost){this.requested=true;continue}
-        if (err.name!=='AbortError'&&err.code!=='terrain_stalled') this.state(err.retryable?'limited':'failed',err)
+        // A required root has no parent to fall back to. The provider
+        // has already exhausted its retry policy. Report the failed
+        // handoff and preserve retryable for an explicit retryFailed().
+        if (err.name!=='AbortError'&&err.code!=='terrain_stalled')
+          this.state(err.retryable&&err.code!=='image_http'?'limited':'failed',err)
         else if (!this.closed&&!this.paused&&!this.lost) {
           // A superseded pose already has a successor. An aborted dependency
           // of the current pose (or an idle non-converged core) has no wakeup.

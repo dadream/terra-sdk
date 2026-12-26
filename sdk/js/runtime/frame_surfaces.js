@@ -739,7 +739,7 @@ const surfaceMethods={
   _scc(ev){
     const t=this;t.surfaceLost=ev.lost;t.surfaceEpoch=ev.epoch
     if(ev.lost){
-      t._rsl(abortError());t._stp();t.displayedCut=t.rootCut=t._rr=null
+      t._rsl(abortError());t._stp();t.lastPaintedCut=t.displayedCut=t.rootCut=t._rr=null
       for(const pl of[...t.surfacePlans])t.cancelSurfacePlan(pl)
       for(const e of[...t._pte]){
         e._pa=false;t._fpt(e,abortError());e.producer?.cancel()
@@ -755,7 +755,7 @@ const surfaceMethods={
   },
   destroySurfaces(){
     const t=this;t._rsl(abortError());t._sl.clear();if(!t.renderHAL)return
-    t._stp();t.displayedCut=t.rootCut=t._rr=null
+    t._stp();t.lastPaintedCut=t.displayedCut=t.rootCut=t._rr=null
     if(t.idleGpuAssets){for(const e of t.idleGpuAssets)t._rse(e);t.idleGpuAssets.clear()}
     for(const pl of[...t.surfacePlans])t.cancelSurfacePlan(pl)
     for(const e of[...t._pte]){e._pa=false;t._fpt(e,abortError());t._rse(e)}

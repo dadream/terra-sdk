@@ -651,8 +651,9 @@ class LightweightViewerRuntime extends ViewCamera {
     const imageryCoherence = desktopFlight ? {...(current ? spec.imageryCoherence : null),
       coherent:current && !pool.fading && spec.imageryCoherence?.coherent===true} : undefined
     const phase = this.selection || {}, error = phase.phase === 'failed' && phase.error?.message
-    const imageryFailure = scene.imageryFailure?.version === nav.version && scene.imageryFailure.images === scene.images ?
-      scene.imageryFailure.error : null
+    const imageryFailure = nav.phase === 'failed' && nav.error?.code === 'image_http' ? nav.error :
+      scene.imageryFailure?.version === nav.version && scene.imageryFailure.images === scene.images ?
+        scene.imageryFailure.error : null
     const reason = selectionCurrent && nav.error?.message || imageryFailure?.message
     const terrain = pool.inputCounts?.(scene.source) || {active:pool.physicalInFlight,queued:pool.queue.length}
     const stage = pool.surfaceStage
@@ -681,7 +682,7 @@ class LightweightViewerRuntime extends ViewCamera {
         cameraCurrent: current, terrainSelectionCurrent: current, covered: !!spec, missingCount: spec ? 0 : null,
         settled: stable && geometryTargetComplete && !this.interactionActive, geometryTargetComplete,
         quiescent: stable, planningComplete: stable, interactionActive: !!this.interactionActive,
-        terrainWorkPending: !terrainSettled && !limitedTerrain, imageryWorkPending: !!scene.imageryWork,
+        terrainWorkPending: !terrainSettled && !limitedTerrain && (nav.phase !== 'failed' || nav.requested), imageryWorkPending: !!scene.imageryWork,
         limitationReasons: [limitedImagery && spec.tileLimited && 'imagery-budget', limitedImagery && spec.sourceLimited && 'source-level',
           limitedImagery && spec.anchorLimited && 'geometry-anchor-limit',
           limitedImagery && spec.imageryMissing && 'imagery-source-data',

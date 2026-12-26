@@ -10,6 +10,9 @@ const {registerImageryCredits, displayedImageryCredits} = require('../../sdk/js/
 const {modelManifest, LightweightViewerRuntime} = require('../../sdk/js/runtime/lightweight_viewer')
 const {redactSensitiveText, sanitizeDiagnosticDetail} = require('../../sdk/js/core/viewer_common')
 const {providerTransport} = require('../../sdk/js/imagery/provider_transport')
+const {ImageryResidencyPool} = require('../../sdk/js/imagery/imagery_residency_pool')
+const {TerrainScene} = require('../../sdk/js/terrain/terrain_scene')
+const {TerrainNavigation} = require('../../sdk/js/terrain/terrain_navigation')
 const {bindAttribution} = require('../../adapters/browser/attribution')
 
 function address(source, z, x, y) {
@@ -241,6 +244,26 @@ async function recovery() {
     assert.strictEqual((await request.promise).status, 200)
   }
   assert.strictEqual(metrics.imageRetries, 3)
+  for (const [statuses, delays] of [
+    [[502,504,200], [250,500]], [[504,502,502], [250,500]],
+    [[502,503], [250]], [[503,502], [250]], [[502,403], [250]]
+  ]) {
+    raw.next = statuses.map(status => ({status}))
+    const request = service.fetch('/tile')
+    for (const delay of delays) {
+      await Promise.resolve()
+      await Promise.resolve()
+      assert.strictEqual(timer.delay, delay)
+      now += timer.delay; timer.fn(); timer = null
+    }
+    assert.strictEqual((await request.promise).status, statuses.at(-1))
+    assert.strictEqual(raw.next.length, 0)
+  }
+  raw.next = [{status:502}, {status:504, headers:{'Retry-After':'45'}}]
+  const backoff = service.fetch('/tile')
+  await Promise.resolve()
+  now += timer.delay; timer.fn(); timer = null
+  assert.strictEqual((await backoff.promise).status, 504)
   raw.next = [{status: 503}]
   const pending = service.fetch('/tile')
   await Promise.resolve()
@@ -255,8 +278,84 @@ async function recovery() {
   assert.strictEqual((await providerTransport(raw, tasks, metrics).fetch('/other-source').promise).status, 200)
 }
 
+// A 503 from the fourth required tile must not leave a blank startup (or
+// the previous source) looking like a recoverable terrain capacity limit.
+async function rootRecovery(switching) {
+  const images = {identity:'new'}, old = {identity:'old'}, source = xyz({...esri, minimumLevel:1})
+  const adapter = new ImageryGrid(source.texture), pool = new ImageryResidencyPool({
+    sourceToken:images, imageryVersion:2, maximumTextureBytes:8 * 256 ** 2 * 4})
+  const calls = new Map(), metrics = {imageRetries:0, imageServerErrors:0}
+  const service = providerTransport({fetch(key) {
+    const n = (calls.get(key) || 0) + 1
+    calls.set(key,n)
+    const status = key.endsWith('/1/1') && n < 3 ? 503 : 200
+    return {promise:Promise.resolve({status}), supportsPhysicalAbort:true, abort() {}}
+  }}, {nowMs:() => 0, platform:{setTimer:setImmediate, clearTimer:clearImmediate}}, metrics)
+  const pipeline = {
+    core:{onCaptureRelease:() => () => {}}, onSurfaceChange:() => () => {},
+    queue:[], imageQueue:[], displayedCut:switching ? {spec:{images:old, viewVersion:1}} : null,
+    admitPoolTexture({key,bytes}) {
+      const request = service.fetch(key)
+      return {cancel:request.abort, promise:request.promise.then(({status}) => {
+        if (status !== 200) throw Object.assign(Error('unavailable'), {code:'image_http',status,retryable:true})
+        return {epoch:pool.epoch,handle:{},bytes}
+      })}
+    }
+  }
+  const scene = Object.assign(Object.create(TerrainScene.prototype), {
+    adapter, pipeline, images, poolSlots:new Map(), previewVersion:1, submitted:switching ? 2 : 0,
+    targetPixelError:1.25, _mt:new Set(), resolveTile:source.resolveTile, _cap:() => true
+  })
+  const runtime = Object.assign(Object.create(LightweightViewerRuntime.prototype), {
+    scene, profile:{name:'desktop'}, budget:{lodThreshold:1.25, devicePixelRatio:1},
+    debugOptions:{}, manifest:{radius:6378137,texture:source.texture}, frameClock:{pendingState:() => ({})},
+    options:{}, getView() {}, getTerrainState() {}, syncRegionalWarming() {}, publishState() {}
+  })
+  const viewer = Object.assign(Object.create(TerraViewer.prototype), {mode:'globe',runtime})
+  const root = {release() {}}
+  const nav = scene.navigation = new TerrainNavigation({
+    pipeline, source:{}, recordUrl:assert.fail, onState:status => runtime.setStatus(status),
+    async publish(capture, isRoot, work) {
+      assert(isRoot)
+      await scene._roots(pool,adapter,work)
+      assert(pool.hasAllRoots(adapter.rootTiles()))
+      pipeline.displayedCut = {spec:{images, viewVersion:1}}
+      scene.submitted = 2
+    }
+  })
+  if (switching) { nav.root = root; nav.restore = true }
+  nav.converge = async (view, version, work, isRoot) => {
+    nav.latest = {}
+    if (isRoot) { await nav.publish(root,true,work); nav.root = root }
+    return true
+  }
+  try {
+    nav.setView({range:100},.001)
+    assert.strictEqual(await nav.whenIdle(), 'failed')
+    const failed = viewer.getStatus()
+    assert.strictEqual(failed.scene.status,'failed')
+    assert.strictEqual(failed.scene.error,'Root imagery HTTP 503')
+    assert.deepStrictEqual(failed.scene.limitationReasons,['image-failure'])
+    assert(!failed.scene.waitingReasons.includes('terrain-work'))
+    assert.strictEqual(failed.scene.coverage.available,switching)
+    if (switching) assert.strictEqual(failed.imageryId,old.identity)
+    assert(nav.error.retryable)
+    assert.strictEqual(metrics.imageRetries,1)
+    assert.strictEqual(pool.stats().residentCount,3)
+    viewer.retryFailed()
+    assert.strictEqual(await nav.whenIdle(),'settled')
+    const recovered = viewer.getStatus()
+    assert.strictEqual(recovered.scene.error,null)
+    assert(!recovered.scene.limitationReasons.includes('image-failure'))
+    assert.strictEqual(recovered.imageryId,images.identity)
+    assert.deepStrictEqual([...calls.values()].sort(),[1,1,1,3])
+    assert.strictEqual(scene.poolSlots.size,0)
+  } finally { await nav.destroy(); pool.destroy() }
+}
+
 async function main() {
   grid(); admission(); sourceGenerations(); await official(); await recovery()
+  await rootRecovery(false); await rootRecovery(true)
   const details = {url: '/tile?code=SENTINEL&sig=SENTINEL&x=4', headers: {Authorization: 'Bearer SENTINEL'},
     error: {key: 'SENTINEL', cause: [{message: 'key=SENTINEL, x-api-key: SENTINEL'}]}}
   assert(!JSON.stringify(sanitizeDiagnosticDetail(details)).includes('SENTINEL'))

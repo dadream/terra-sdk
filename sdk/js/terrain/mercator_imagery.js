@@ -23,6 +23,25 @@ function projectedGeometry(job, layout, patch, tasks, origin, radius) {
   }
 }
 
+// A coarse leaf can be sampled in only one corner. When another leaf
+// forces a higher common zoom, projecting the entire coarse rectangle
+// would request rows outside the measured view. Bound all positive bins,
+// including disconnected islands. Keep the leaf's original worst error.
+function visibleBounds(patch, k, x, y, fb, slot, whole) {
+  const grid = fb?.subGrid, errors = fb?.subErrors
+  if (!errors || !grid || grid <= 2 ** k) return whole
+  const n = grid >> k, left = x*n, top = y*n
+  const first = (fb.subIndex ? fb.subIndex[slot] : slot)*grid*grid + top*grid + left
+  if (errors[first] && errors[first+(n-1)*(grid+1)]) return whole
+  let x0 = n, y0 = n, x1 = 0, y1 = 0
+  for (let j = 0; j < n; ++j) for (let i = 0; i < n; ++i) {
+    if (!(errors[first+j*grid+i] > 0)) continue
+    x0 = Math.min(x0,i); y0 = Math.min(y0,j)
+    x1 = Math.max(x1,i+1); y1 = j+1
+  }
+  return y1 ? mercatorCoverage(patch,Math.log2(grid),left+x0,top+y0,left+x1,top+y1) : null
+}
+
 // First estimate local scale in geographic bins. A WebGL2 sample already
 // contains the derivative of Mercator y. If measurement is unavailable
 // on this path, the fixed-size Wasm metric gives the conservative bound
@@ -57,16 +76,18 @@ function* collectMercatorDemand(scene, draws, projection, feedback) {
       const error = feedback ? 2 * feedbackValue(feedback, slot, k, x, y) :
         subtileErrorEstimate(metric, pattern, k, x, y, p, projection, size, corners, sample).unitError
       if (!(error > 0)) continue
-      const bounds = mercatorCoverage(patch, k, x, y)
-      if (!bounds) { pole = true; continue }
+      const whole = mercatorCoverage(patch,k,x,y)
+      if (!whole) { pole = true; continue }
       if ((base + k < maxLevel && error > target * 2 ** k) || (k < depth && patch.span > screenSpan * 2 ** k)) {
         for (let q = 0; q < 4; ++q) stack.push(k+1, 2*x+(q&1), 2*y+(q>>1))
         continue
       }
+      const bounds = visibleBounds(patch,k,x,y,feedback,slot,whole)
+      if (!bounds) { pole = true; continue }
       const rootError = error * scale
       worst = Math.max(worst, rootError)
       draw.imageryMask |= 1 << ((x >> (k-1)) + 2*(y >> (k-1)))
-      leaves.push({bounds, rootError, maxLevel, centerWeight, pixels:feedbackValue(feedback, slot, k, x, y, true)})
+      leaves.push({bounds, whole, rootError, maxLevel, centerWeight, pixels:feedbackValue(feedback, slot, k, x, y, true)})
     }
   }
   if (!leaves.length) return {demands:[], polarOnly:feedback ? feedback.polarPixels > 0 : pole}
@@ -77,22 +98,31 @@ function* collectMercatorDemand(scene, draws, projection, feedback) {
   // local pass has at most one source column per bin, even near a pole.
   function* collect(common) {
     const groups = new Map()
-    let rowExperiment = false
+    let rowExperiment = false, clipped = false
     for (const leaf of leaves) {
       const {rootError, centerWeight, pixels, bounds, maxLevel} = leaf
       if (common && maxLevel < uniform) return null
       const level = common ? uniform : Math.min(maxLevel, levelFor(rootError))
       const zoom = level + first, range = tileRange(bounds, zoom)
-      if (common && range.count > scene.maximumTiles) return null
+      // Preserve the conservative uniform budget test. Clipping a few
+      // rows must not promote the entire horizon from a regional target
+      // to a much more expensive common zoom. Count hidden keys once for
+      // that test, but give them no pixels, error, or transport demand.
+      const budget = common && bounds !== leaf.whole ? tileRange(leaf.whole,zoom) : range
+      if (common && budget.count > scene.maximumTiles) return null
       const minimumLevel = common && feedback && Number.isFinite(trigger)
         ? parentCandidate(bounds, zoom, first, rootError / 2 ** level, target, trigger) - first : level
       if (minimumLevel < level) rowExperiment = true
-      for (let row = range.y0; row < range.y1; ++row) for (let column = range.x0; column < range.x1; ++column) {
+      for (let row = budget.y0; row < budget.y1; ++row) for (let column = budget.x0; column < budget.x1; ++column) {
         if (++steps % 32 === 0) yield
         const cell = {level, row, column}, key = tileKey(cell)
         let g = groups.get(key)
+        if (common && groups.size >= scene.maximumTiles && g === undefined) return null
+        if (budget !== range && (row < range.y0 || row >= range.y1 || column < range.x0 || column >= range.x1)) {
+          if (g === undefined) { groups.set(key,null); clipped = true }
+          continue
+        }
         if (!g) {
-          if (common && groups.size >= scene.maximumTiles) return null
           groups.set(key, g = {cell, rootError, centerWeight, pixels:0, maxLevel, minimumLevel})
         } else {
           g.rootError = Math.max(g.rootError, rootError)
@@ -103,7 +133,8 @@ function* collectMercatorDemand(scene, draws, projection, feedback) {
         g.pixels += pixels / range.count
       }
     }
-    return {demands:[...groups.values()], rowExperiment}
+    const demands = [...groups.values()]
+    return {demands:clipped ? demands.filter(Boolean) : demands, rowExperiment}
   }
   return (yield* collect(true)) || (yield* collect(false))
 }
