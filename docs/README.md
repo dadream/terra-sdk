@@ -1,5 +1,11 @@
 # Documentation
 
+## Public lightweight SDK
+
+Start with the [public SDK implementation and acceptance plan](SDK_LIGHTWEIGHT_PUBLIC_RELEASE_PLAN.md)
+for work after desktop Web v1 on `feature/public-sdk`. It covers the standalone
+MIT distribution, existing terrain service, Bing imagery tests and platform gates.
+
 ## Current References
 
 - `ARCHITECTURE.md`: current layers, targets, and dependency direction.
