@@ -7,12 +7,13 @@
 - Web 提供 ESM 命名导出、浏览器全局入口、TypeScript 声明和本地网格示例。可单独安装 npm 归档。
 - 支持现有 Terra v1 地形、显式参考球面和屏幕地表拾取。参考球面不能提供真实高程。
 - 在经纬度图源之外增加 EPSG:3857 XYZ、QuadKey、Bing 元数据加载和按显示来源更新的署名。服务配置与影像内容由宿主提供。
+- 根据可见区域减少高纬度离屏影像请求。区分图源缺图和临时请求失败。宿主可依据 `image-failure` 提示用户重试，详见[图源故障排查](DATA_AND_IMAGERY.md#鉴权署名和故障排查)。
 
 ## 兼容边界
 
 | 项目 | 当前范围 |
 | --- | --- |
-| Web | 优先使用 WebGL 2。Linux Chromium 覆盖 Direct、Worker 和 WebGL 1/2。Firefox 有离线渲染验证。特定设备、驱动和 CSP 需在目标环境复验 |
+| Web | 优先使用 WebGL 2。Linux Chromium 覆盖 Direct、Worker 和 WebGL 1/2。Linux Firefox 已验证离线渲染及实景双源切换。特定设备、驱动和 CSP 需在目标环境复验 |
 | 手机与小程序 | 保留移动档位、触控和小程序平台入口。Safari 与移动端真机验收待完成，未随 Web 包承诺设备支持 |
 | 核心 | Wasm 批处理 ABI 55，Worker 协议 9。可选 Native 预览使用轻量批处理接口，需单独构建和核对目标架构 |
 | 数据 | Terra 地形清单 v1。图源最高层级、缺图信号与访问条件以所接服务为准 |

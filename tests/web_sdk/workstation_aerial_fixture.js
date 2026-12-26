@@ -20,6 +20,8 @@ for (const row of catalogue.records)
   if (row.key[0] === 1 && row.status === 200)
     terrain.set(dataset + 'roots/' + row.key.slice(1).join('/'), binary.subarray(row.offset, row.offset + row.bytes))
 const packet = value => ({status: 200, data: Buffer.from(JSON.stringify(value))})
+const recovery = process.argv.includes('--recovery')
+let rootFailures = 0
 const client = {
   async request(url) {
     if (url.pathname.includes('/Metadata/')) return packet({
@@ -33,6 +35,8 @@ const client = {
     if (url.pathname === '/MapServer') return packet({copyrightText: 'Fixture 2',
       tileInfo: {rows: 256, cols: 256, spatialReference: {wkid: 3857},
         lods: [0, 1, 2, 3, 4].map(level => ({level}))}})
+    if (recovery && url.pathname === '/fixture/0' && rootFailures++ < 2)
+      return {status: 503, data: Buffer.alloc(0), headers: {}}
     // Hold both roots long enough for the driver to observe the old frame
     // and its credits while the new request generation is already active.
     if (/^\/fixture\/[0-3]$|^\/MapServer\/tile\/0\/0\/0$/.test(url.pathname))
@@ -67,8 +71,9 @@ const server = http.createServer((req, res) => {
 server.listen(0, '127.0.0.1', () => {
   const args = process.argv.slice(3), touch = args.includes('--touch')
   const run = spawn('python3', ['-B', 'scripts/verify_workstation_aerial.py', '--live-loopback',
-    '--port', String(server.address().port), ...args.filter(value => value !== '--touch')], {
-    stdio: 'inherit', env: {...process.env, TERRA_SYNTHETIC_AERIAL: '1', TERRA_SYNTHETIC_TOUCH: touch ? '1' : '0'}
+    '--port', String(server.address().port), ...args.filter(value => value !== '--touch' && value !== '--recovery')], {
+    stdio: 'inherit', env: {...process.env, TERRA_SYNTHETIC_AERIAL: '1',
+      TERRA_SYNTHETIC_RECOVERY: recovery ? '1' : '0', TERRA_SYNTHETIC_TOUCH: touch ? '1' : '0'}
   })
   const stop = () => run.kill('SIGTERM')
   process.on('SIGINT', stop)

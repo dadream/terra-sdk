@@ -143,6 +143,7 @@ button[aria-pressed="true"] { color: #d7fff3; border-color: rgba(120, 223, 197, 
 .debug-text:focus-visible { outline: 1px solid var(--green); outline-offset: 2px; }
 .status-bar, .runtime-badge, .flight-progress, #scene-readiness, #scenario-status, .error-banner { user-select: text; }
 .error-banner { right: 16px; bottom: 115px; max-width: min(520px, calc(100% - 32px)); max-height: 36%; overflow: auto; overflow-wrap: anywhere; padding: 12px 15px; border-color: #b3584d; background: #351713; color: #ffd5ce; }
+.error-banner button { margin-inline-start: 8px; min-height: 34px; padding: 0 12px; color: inherit; border-color: #ad655a; }
 
 body[data-mode="planar"] .imagery-control, body[data-mode="planar"] #environment-toggle, body[data-mode="planar"] .environment-panel, body[data-mode="planar"] .flight-card, body[data-mode="planar"] #ground-readout { display: none; }
 body[data-mode="planar"] .interaction-settings { margin-top: 0; border-top: 0; }

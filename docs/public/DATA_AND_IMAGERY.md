@@ -62,5 +62,7 @@ async function switchToAerial(viewer, signal) {
 - 默认 Web 角标使用画布父容器。可通过 `attributionContainer` 指定专用文本节点。自定义 UI 时依据 `viewer.getStatus().imageryAttributions` 展示屏幕上实际图源的署名，并按供应商要求补齐标识和其他信息。
 - `X-VE-Tile-Info: no-tile` 与 `blank-tile: true` 可标明无图。细节缺失时允许显示同源父级。若根覆盖缺失，先核查图层、最低层和寻址。不要把未知的占位图或认证错误缓存为有效影像。
 - 401/403 先核实访问权限。429 查看重试提示。超时和 5xx 暂停后再试，避免无限重建 Viewer。完整性排查要同时核对实际显示源、署名、覆盖和最终精度。
+- 墨卡托瓦片请求遇到临时错误时，图源适配器通常重试一次。连续两次收到 502 或 504 时，最多再发起一次请求。默认退避间隔依次为 250 和 500 毫秒。服务给出的等待时间超过 2 秒时，适配器停止本次自动重试。更换图源或销毁 Viewer 会取消待执行的重试。
+- 若 `viewer.getStatus().scene.limitationReasons` 包含 `image-failure`，检查图源设置和网络。恢复后调用 `viewer.retryFailed()`。已有可用画面会继续显示。首次加载缺少必要根瓦片时，可能暂时没有画面。
 
 [返回快速上手](QUICKSTART.md) · [架构](ARCHITECTURE.md)

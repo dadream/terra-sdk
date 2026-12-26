@@ -239,6 +239,8 @@
     'demo.status.ready': ['就绪', 'Ready'],
     'demo.status.failed': ['失败', 'Failed'],
     'demo.error.assets': ['未能加载地图组件，请刷新页面重试。', 'Map components failed to load. Refresh the page to retry.'],
+    'demo.error.imagery': ['部分影像加载失败。', 'Some imagery failed to load.'],
+    'demo.retryImagery': ['重试影像', 'Retry imagery'],
     'demo.frame': ['帧', 'frame'],
     'demo.patches': ['地形块', 'patches'],
     'demo.draws': ['绘制', 'draws'],

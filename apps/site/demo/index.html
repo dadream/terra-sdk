@@ -150,7 +150,10 @@
       </div>
       <pre id="debug-text" class="debug-text" tabindex="0" data-i18n-aria-label="demo.debug.diagnostics" aria-label="诊断信息"></pre>
     </section>
-    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+    <div id="error-banner" class="error-banner" role="alert" hidden>
+      <span id="error-message"></span>
+      <button id="retry-imagery" type="button" data-i18n="demo.retryImagery" hidden>重试影像</button>
+    </div>
     <output id="ground-pick" class="ground-pick" hidden aria-live="polite"></output>
     <footer class="status-bar" data-i18n-aria-label="demo.statusBar" aria-label="地图状态">
       <div id="attribution" class="attribution"></div>

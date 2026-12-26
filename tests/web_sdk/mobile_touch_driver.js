@@ -41,8 +41,16 @@ module.exports = async ({call, evaluate, report}) => {
   report.tiltDegrees = tilted.tiltDegrees - turn.tiltDegrees
   assert(report.tiltDegrees > 4 && angleDelta(tilted, turn) < .2)
   await call('Emulation.setDeviceMetricsOverride', {mobile: true, width: 416, height: 640, deviceScaleFactor: 1.25})
-  await sleep(400)
-  const viewport = await evaluate('window.__terraProductDemo.viewer.getStatus().viewport')
+  // CDP acknowledges the device resize before the browser delivers its
+  // resize event. Observe the applied Viewer viewport on the local fixture.
+  const started = Date.now()
+  let viewport
+  do {
+    await sleep(50)
+    viewport = await evaluate('window.__terraProductDemo.viewer.getStatus().viewport')
+  } while (viewport.height <= viewport.width && Date.now() - started < 3000)
+  report.resizeMs = Date.now() - started
+  report.resizedWithin400Ms = report.resizeMs <= 400
   report.portrait = viewport.height > viewport.width
   report.dpr = viewport.devicePixelRatio
   assert(report.portrait && Math.abs(report.dpr - 1.25) < .01)

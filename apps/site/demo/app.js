@@ -51,6 +51,8 @@
     scenarioReport: document.getElementById('scenario-report'),
     scenarioStatus: document.getElementById('scenario-status'),
     error: document.getElementById('error-banner'),
+    errorMessage: document.getElementById('error-message'),
+    retryImagery: document.getElementById('retry-imagery'),
     imagery: document.getElementById('imagery-profile'),
     reset: document.getElementById('reset-view'),
     debugToggle: document.getElementById('debug-toggle'),
@@ -95,7 +97,7 @@
   if (!sdk || !viewerStatus || !i18n) {
     document.documentElement.dataset.terraStatus = 'failed'
     elements.runtime.textContent = i18n ? text('demo.status.failed') : '失败'
-    elements.error.textContent = i18n ? text('demo.error.assets') : '未能加载地图组件，请刷新页面重试。'
+    elements.errorMessage.textContent = i18n ? text('demo.error.assets') : '未能加载地图组件，请刷新页面重试。'
     elements.error.hidden = false
     return
   }
@@ -566,6 +568,15 @@
     })
     elements.debugPause.addEventListener('click', () => setDebugPaused(!state.debugPaused))
     elements.debugCopy.addEventListener('click', copyDiagnostics)
+    elements.retryImagery.addEventListener('click', () => {
+      const viewer = state.viewer
+      if (!viewer || state.destroyed || !viewer.getStatus().scene.limitationReasons.includes('image-failure')) return
+      elements.error.hidden = true
+      try {
+        viewer.retryFailed()
+        state.statusObserver?.refresh()
+      } catch (error) { showError(error) }
+    }, {signal: state.lifetime.signal})
     elements.imagery.addEventListener('change', async () => {
       if (!state.viewer || !isGlobe) return
       const revision = ++imageryRevision
@@ -663,7 +674,10 @@
     liveReadouts.write(elements.runtime, label)
     liveReadouts.write(elements.sceneReadiness, text('demo.scene.label') + ': ' + label)
     document.documentElement.dataset.terraStatus = scene.status
-    if (scene.error) showError(scene.error, true)
+    if (scene.limitationReasons.includes('image-failure')) {
+      const reason = scene.error || current.resources.reason
+      showError(reason || text('demo.error.imagery'), true, true)
+    } else if (scene.error) showError(scene.error, true)
     else if (state.sceneError) {
       state.sceneError = false
       elements.error.hidden = true
@@ -713,12 +727,13 @@
     })
   }
 
-  function showError(error, sceneError = false) {
+  function showError(error, sceneError = false, retryImagery = false) {
     if (state.destroyed) return
     const message = sdk.common.redactSensitiveText(error.message || String(error))
     state.sceneError = sceneError
     elements.error.hidden = false
-    liveReadouts.write(elements.error, message)
+    elements.retryImagery.hidden = !retryImagery
+    liveReadouts.write(elements.errorMessage, message)
     liveReadouts.write(elements.runtime, text('demo.status.failed'))
     document.documentElement.dataset.terraStatus = 'failed'
   }

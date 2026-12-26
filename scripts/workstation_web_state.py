@@ -1,4 +1,4 @@
-"""Read local proxy state and manage temporary Chromium profiles for Web verification."""
+"""Read local proxy state and manage temporary browser profiles for Web verification."""
 import contextlib
 import json
 from pathlib import Path
@@ -36,7 +36,9 @@ def uses_workstation_container(browser: str) -> bool:
     if not path.is_file():
         return False
     with path.open('rb') as stream:
-        return b'test_container="terra-sdk-chromium-hardware155-' in stream.read(4096)
+        header = stream.read(4096)
+        return (b'test_container="terra-sdk-chromium-hardware155-' in header or
+                b'test_container="terra-sdk-firefox-aerial-' in header)
 
 
 def new_browser_profile(fallback_dir: Path) -> Path:
@@ -56,11 +58,12 @@ def new_browser_profile(fallback_dir: Path) -> Path:
 
 
 def close_workstation_browser(profile: Path, is_container_browser: bool):
-    """Guarantee zero leftover hardware Chromium containers and deleted profile."""
+    """Require the test's browser containers and temporary profile to be gone."""
     if is_container_browser:
         selectors = [
             'docker', 'ps', '-aq',
             '--filter', 'name=terra-sdk-chromium-hardware155-',
+            '--filter', 'name=terra-sdk-firefox-aerial-',
             '--filter', f'volume={profile}',
         ]
         containers = subprocess.check_output(selectors, text=True, timeout=10).split()
@@ -74,20 +77,20 @@ def close_workstation_browser(profile: Path, is_container_browser: bool):
             inspect.check_returncode()
             mounts = json.loads(inspect.stdout)
             if not any(m['Type'] == 'bind' and m['Source'] == m['Destination'] == str(profile) for m in mounts):
-                raise RuntimeError(f'Cannot verify ownership of Chromium container {container}')
+                raise RuntimeError(f'Cannot verify ownership of browser container {container}')
             rm = subprocess.run(['docker', 'rm', '-f', container], capture_output=True, text=True, timeout=20)
             if rm.returncode and 'no such' not in rm.stderr.lower():
-                raise RuntimeError(f'Failed to remove Chromium container {container}: {rm.stderr.strip()}')
+                raise RuntimeError(f'Failed to remove browser container {container}: {rm.stderr.strip()}')
         remaining = subprocess.check_output(selectors, text=True, timeout=10).split()
         if remaining:
-            raise RuntimeError(f'Chromium containers still attached to {profile}: {remaining}')
+            raise RuntimeError(f'Browser containers still attached to {profile}: {remaining}')
     if profile.exists():
         shutil.rmtree(profile, ignore_errors=False)
 
 
 @contextlib.contextmanager
 def browser_profile(browser: str, case_dir: Path):
-    # A Chromium profile is temporary browser state, kept in RAM where
+    # A profile is temporary browser state, kept in RAM where
     # available. All reports, screenshots and logs stay on the data disk.
     container = uses_workstation_container(browser)
     profile = new_browser_profile(case_dir)

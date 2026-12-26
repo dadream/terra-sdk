@@ -53,6 +53,9 @@ if [ "${1:-}" != --reference ]; then
 fi
 run_step "product site package gate" \
   bash "${ROOT_DIR}/scripts/verify_product_site.sh"
+run_step "recover a missing aerial root on the staged product site" \
+  node "${ROOT_DIR}/tests/web_sdk/workstation_aerial_fixture.js" \
+    "${TERRA_PRODUCT_SITE_OUTPUT:-${ROOT_DIR}/workspace_old/site}" --require-ready --recovery --only bing-aerial
 run_step "desktop Web product and standalone download" \
   python3 -B "${ROOT_DIR}/scripts/verify_web_product.py" --site "${TERRA_PRODUCT_SITE_OUTPUT:-${ROOT_DIR}/workspace_old/site}"
 # Every code-producing gate validates its own compiler-only build log. The

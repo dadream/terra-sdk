@@ -1,30 +1,51 @@
 'use strict'
 
 // Loaded by run_chromium_evidence.js with a private, temporary profile.
-// Export only counters, SDK state flags and the two allowlisted source ids.
+// Export only counters, SDK state flags and allowlisted source ids.
 const fs = require('fs')
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
-const names = ['bing-aerial', 'esri-world-imagery']
+const names = ['bing-aerial', 'esri-world-imagery', 'blue-marble', 'tianditu-img-c']
 
-function guard(limit, duration) {
+function guard(limit, duration, perView, originalSources) {
   const original = window.fetch.bind(window)
-  const probe = window.__terraAerialProbe = {total: 0, terrain: 0, images: 0, blocked: false}
+  const probe = window.__terraAerialProbe = {total: 0, terrain: 0, images: 0, blocked: false,
+    tileHeaders: 0, abortedBeforeHeaders: 0, repeated: 0, maximumZ: -1}
+  const seen = new Set(), totalLimit = limit * (perView ? 5 : 1)
+  let start = 0
+  if (perView) window.__terraBeginView = () => { start = probe.total }
   const until = performance.now() + duration
   window.fetch = function (resource, options) {
     const url = new URL(typeof resource === 'string' ? resource : resource.url || resource, location.href)
     const image = url.pathname.startsWith('/__local/imagery/')
     const terrain = url.pathname.startsWith('/terra/v1/')
-    if (url.origin !== location.origin || url.pathname.startsWith('/terra/v1/imagery/') ||
-        ((image || terrain) && (performance.now() > until || probe.total >= limit))) {
+    const originalTile = url.pathname.startsWith('/terra/v1/imagery/')
+    const batch = url.pathname === '/terra/v1/imagery/tianditu/img-c/batch'
+    // Count every tile in a streamed Tianditu batch, not a single POST.
+    const cost = batch ? options?.body?.byteLength / 12 : 1
+    if (url.origin !== location.origin || originalTile && (!originalSources ||
+        !/^\/terra\/v1\/imagery\/(?:tianditu\/img-c|blue-marble)\/(?:\d+\/\d+\/\d+\.jpg|batch)$/.test(url.pathname)) ||
+        ((image || terrain) && (!Number.isInteger(cost) || cost < 1 || performance.now() > until ||
+          probe.total + cost > totalLimit || probe.total - start + cost > limit))) {
       probe.blocked = true
       return Promise.reject(Error('Workstation traffic limit'))
     }
     if (terrain || image) {
-      ++probe.total
-      if (terrain) ++probe.terrain
-      else ++probe.images
+      probe.total += cost
+      if (terrain && !originalTile) probe.terrain += cost
+      else probe.images += cost
     }
-    return original(resource, options)
+    const response = original(resource, options)
+    if (image) {
+      const tile = /^\/__local\/imagery\/[a-z-]+\/(?:(\d+)\/\d+\/\d+|([0-3]+))$/.exec(url.pathname)
+      if (tile) {
+        probe.maximumZ = Math.max(probe.maximumZ, tile[2] ? tile[2].length : Number(tile[1]))
+        if (seen.has(url.pathname)) ++probe.repeated
+        seen.add(url.pathname)
+        response.then(() => { ++probe.tileHeaders },
+          error => { if (error.name === 'AbortError') ++probe.abortedBeforeHeaders })
+      }
+    }
+    return response
   }
 }
 
@@ -43,12 +64,20 @@ function readState() {
   const visible = rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth &&
     rect.bottom > 0 && rect.top < innerHeight && getComputedStyle(label).visibility === 'visible'
   const credit = status.imageryAttribution
-  const id = name => ['bing-aerial', 'esri-world-imagery'].includes(name) ? name : 'other'
+  const id = name => ['bing-aerial', 'esri-world-imagery', 'blue-marble', 'tianditu-img-c'].includes(name) ? name : 'other'
   const diagnostic = viewer.diagnostics.snapshot()
   const safeReasons = reason => ['image-failure', 'imagery-source-data', 'imagery-budget', 'imagery-coherence',
     'source-level', 'terrain-budget', 'geometry-anchor-limit', 'view', 'coverage', 'terrain-requests',
     'imagery-requests', 'terrain-work', 'imagery-work', 'handoff', 'frame-work', 'precision', 'gpu-completion'].includes(reason)
+  const errorText = String(scene.error || status.resources?.reason || (!error?.hidden && error?.textContent) || '')
+  const failureClass = !errorText ? null : /HTTP (\d+)|timed out|capacity|converge|budget|(?:decode|invalid) image/i
+    .exec(errorText)?.[0] || 'other'
   return {counts, failed: failed || scene.status === 'failed' || scene.limitationReasons.includes('image-failure'),
+    failureClass, canRetry: !!error && !error.hidden && document.getElementById('retry-imagery')?.hidden === false,
+    terrainMet: scene.terrain.targetMet, imageryMet: scene.imagery.targetMet,
+    imageryError: scene.imagery.errorPixels, imageryTarget: scene.imagery.targetPixels,
+    levelMin: scene.imagery.coherence?.minimumLevel, levelMax: scene.imagery.coherence?.maximumLevel,
+    retries: diagnostic.resources?.imageRetries,
     displayed: id(status.imageryId), requested: id(status.requestedImageryId), covered: scene.coverage.available,
     current: scene.coverage.current, ready: scene.ready, draws: status.renderer.draws.submitted,
     attributionVisible: visible && !!credit && label.textContent === credit &&
@@ -114,16 +143,20 @@ async function shutdown() {
     decodes: r.physicalDecodes, sources: r.sources, core: r.coreDrained}
 }
 
-module.exports = async ({call, evaluate, deadline, browserPid}) => {
+module.exports = async ({call, evaluate, deadline, browserPid, navigate}) => {
   const file = process.env.TERRA_AERIAL_REPORT
   const sequence = JSON.parse(process.env.TERRA_AERIAL_SEQUENCE)
   const limit = Number(process.env.TERRA_AERIAL_LIMIT)
   const synthetic = process.env.TERRA_SYNTHETIC_AERIAL === '1'
+  const recover = synthetic && process.env.TERRA_SYNTHETIC_RECOVERY === '1'
   const requireReady = process.env.TERRA_AERIAL_READY === '1'
   const tour = process.env.TERRA_AERIAL_TOUR === '1'
+  const perView = process.env.TERRA_AERIAL_PER_VIEW === '1'
+  const originalSources = sequence.includes('blue-marble') && sequence.includes('tianditu-img-c')
   const touch = synthetic && process.env.TERRA_SYNTHETIC_TOUCH === '1'
   const port = Number(process.env.TERRA_AERIAL_PORT)
   if (!sequence.length || sequence.some(id => !names.includes(id)) || !Number.isInteger(port) ||
+      perView && (!tour || !requireReady || sequence.length !== 1) ||
       port < 1 || port > 65535 || !Number.isInteger(limit) || limit < 1 || limit > 512)
     throw Error('Invalid workstation test configuration')
   const report = {browserPid, steps: [], passed: false, cleanup: null}
@@ -133,22 +166,25 @@ module.exports = async ({call, evaluate, deadline, browserPid}) => {
   const stop = deadline - 15000
   try {
     const duration = stop - Date.now()
-    await call('Page.enable', {})
+    if (!navigate) await call('Page.enable', {})
     if (touch) {
       await call('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 2})
       await call('Emulation.setDeviceMetricsOverride', {mobile: true, width: 640, height: 416, deviceScaleFactor: 1.25})
     }
-    script = await call('Page.addScriptToEvaluateOnNewDocument', {
-      source: '(' + guard.toString() + ')(' + limit + ',' + duration + ')'
-    })
-    await call('Page.navigate', {url: 'http://127.0.0.1:' + port + '/demo/globe/?imagery=' + sequence[0] +
-      (touch ? '&profile=mobile&embed=1' : '')})
+    const source = '(' + guard.toString() + ')(' + [limit, duration, perView, originalSources].join(',') + ')'
+    const url = 'http://127.0.0.1:' + port + '/demo/globe/?imagery=' + sequence[0] +
+      (touch ? '&profile=mobile&embed=1' : '')
+    if (navigate) await navigate(url, source)
+    else {
+      script = await call('Page.addScriptToEvaluateOnNewDocument', {source})
+      await call('Page.navigate', {url})
+    }
     for (let i = 0; i < sequence.length; ++i) {
       const name = sequence[i]
       action = 'selection'
       if (i && !await evaluate('(' + select.toString() + ')(' + JSON.stringify(name) + ')'))
         throw Error()
-      let consecutive = 0, oldFrames = 0, pendingOldFrames = 0
+      let consecutive = 0, oldFrames = 0, pendingOldFrames = 0, firstCoverageMs
       const start = Date.now(), end = Math.min(stop, start + (requireReady ? 60000 : 35000))
       action = 'coverage'
       while (Date.now() < end) {
@@ -163,7 +199,17 @@ module.exports = async ({call, evaluate, deadline, browserPid}) => {
         report.lastState = state
         if (state.probe === false) { action = 'probe-injection'; throw Error() }
         if (state.counts.blocked) { action = 'traffic-limit'; throw Error() }
-        if (state.failed) { action = 'viewer-error'; throw Error() }
+        if (state.failed) {
+          if (recover && !i && !report.retry && state.limitations?.includes('image-failure')) {
+            if (!state.canRetry) continue
+            report.retry = {failureClass: state.failureClass, counts: state.counts}
+            await evaluate("document.getElementById('retry-imagery').click()")
+            await sleep(300)
+            continue
+          }
+          action = 'viewer-error'
+          throw Error()
+        }
         if (i && (!state.covered || ![name, sequence[i - 1]].includes(state.displayed))) {
           action = 'lost-coverage'; throw Error()
         }
@@ -172,12 +218,14 @@ module.exports = async ({call, evaluate, deadline, browserPid}) => {
           ++oldFrames
           if (state.requested === name) ++pendingOldFrames
         }
-        const showing = state.displayed === name && state.requested === name && state.attributionVisible &&
-          state.covered && state.current && state.draws > 0 && state.resident > 0 && (!(synthetic || requireReady) || state.ready)
+        const visible = state.displayed === name && state.requested === name && state.attributionVisible &&
+          state.covered && state.current && state.draws > 0 && state.resident > 0
+        if (visible && firstCoverageMs === undefined) firstCoverageMs = Date.now() - start
+        const showing = visible && (!(synthetic || requireReady) || state.ready)
         consecutive = showing ? consecutive + 1 : 0
         if (consecutive >= 2) {
           if (synthetic && i && !pendingOldFrames) { action = 'missing-source-handoff'; throw Error() }
-          report.steps.push({...state, oldFrames, pendingOldFrames, elapsedMs: Date.now() - start})
+          report.steps.push({...state, firstCoverageMs, oldFrames, pendingOldFrames, elapsedMs: Date.now() - start})
           save()
           break
         }
@@ -201,7 +249,8 @@ module.exports = async ({call, evaluate, deadline, browserPid}) => {
       ]
       for (const pose of poses) {
         action = pose.id
-        const start = Date.now(), end = Math.min(stop, start + 30000)
+        const start = Date.now(), end = Math.min(stop, start + (perView ? 60000 : 30000))
+        if (perView) await evaluate('(window.__terraBeginView(), true)')
         await evaluate('(' + moveTo.toString() + ')(' + JSON.stringify(pose) + ')')
         let arrived = false
         while (Date.now() < end) {
@@ -226,6 +275,7 @@ module.exports = async ({call, evaluate, deadline, browserPid}) => {
       report.touch = {emulated: true}
       await require('./mobile_touch_driver')({call, evaluate, report: report.touch})
     }
+    if (recover && report.retry?.failureClass !== 'HTTP 503') { action = 'missing-recovery'; throw Error() }
     report.passed = true
   } catch {
     report.failure = action
