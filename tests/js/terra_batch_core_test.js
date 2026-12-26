@@ -5,8 +5,8 @@ const {WORKER_PROTOCOL, TERRA_BATCH_ABI_VERSION, MAXIMUM_RECORD_BATCH: CONTRACT_
   require('../../adapters/wasm/lightweight/core_contract')
 
 async function main() {
-  const [wasmPath, oldWasmPath] = process.argv.slice(2)
-  assert(wasmPath && oldWasmPath, 'Expected batch Wasm and previous ABI Wasm')
+  const [wasmPath] = process.argv.slice(2)
+  assert(wasmPath, 'Expected batch Wasm')
   assert.strictEqual(VERSION, 55)
   assert.strictEqual(TERRA_BATCH_ABI_VERSION, 55)
   assert.strictEqual(WORKER_PROTOCOL, 9)
@@ -20,7 +20,12 @@ async function main() {
   assert.strictEqual(standardLayoutBytes(64, 4, nativeEven), 0)
   const wasmBytes = fs.readFileSync(wasmPath)
   const config = {radius: 6378000, heightScale: .015625}
-  await assert.rejects(instantiate(fs.readFileSync(oldWasmPath), config), /Unsupported terrain batch ABI/)
+  // A mismatched module must be rejected before any native layout access.
+  // capture_surface.js also exercises the real historical binary separately.
+  for (const exports of [{}, {terra_abi_version: () => 49}]) {
+    const webAssembly = {Memory: WebAssembly.Memory, instantiate: async () => ({exports})}
+    await assert.rejects(instantiate(wasmBytes, config, {webAssembly}), /Unsupported terrain batch ABI/)
+  }
   const directory = path.resolve(__dirname, '../../testdata/miniprogram/navigation_terrain')
   const catalogue = JSON.parse(fs.readFileSync(path.join(directory, 'terrain-records.json')))
   const payload = fs.readFileSync(path.join(directory, 'terrain-records.bin'))

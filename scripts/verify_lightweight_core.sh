@@ -7,15 +7,11 @@ WASM_IMAGE=${TERRA_SDK_WASM_IMAGE:-terra-sdk-wasm:emscripten-3.1.5}
 BUILD_JOBS=${TERRA_SDK_BUILD_JOBS:-4}
 mountpoint -q "${ROOT_DIR}/viewer_verify_output"
 ls -A "${ROOT_DIR}/viewer_verify_output" >/dev/null
-test -r "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm"
+test -r "${ROOT_DIR}/testdata/miniprogram/lightweight_terrain/surface-cuts.json"
 mkdir -p "${ROOT_DIR}/viewer_verify_output/lightweight_core"
 RUN_DIR=$(mktemp -d "${ROOT_DIR}/viewer_verify_output/lightweight_core/run.XXXXXX")
 RUN_REL=${RUN_DIR#"${ROOT_DIR}/"}
 LOG_FILE="${RUN_DIR}/verify.log"
-# The reference release build can replace its Wasm file during verification.
-# Both parity checks must read the same complete revision.
-cp "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm" "${RUN_DIR}/reference.wasm"
-
 
 {
   docker run --rm -v "${ROOT_DIR}:/workspace" -v "${ROOT_DIR}/workspace_old:/wksp" -w /workspace \
@@ -34,8 +30,7 @@ cp "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm" "${RUN_DIR}/reference.w
       cmake --build viewer_verify_output/lightweight_batch/build --parallel "'"${BUILD_JOBS}"'"
       timeout 90s node viewer_verify_output/lightweight_batch/build/terra_batch_contract.js /root.bin /detail.bin > "'"${RUN_REL}"'/wasm.txt"
       cmp "'"${RUN_REL}"'/native.txt" "'"${RUN_REL}"'/wasm.txt"
-      timeout 90s node tests/js/terra_batch_core_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm \
-        "'"${RUN_REL}"'/reference.wasm"
+      timeout 90s node tests/js/terra_batch_core_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       timeout 90s node tests/js/terrain_core_facade_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       timeout 90s node tests/js/terrain_core_memory_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       node tests/js/lightweight_host_boundary_test.js
@@ -57,14 +52,14 @@ cp "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm" "${RUN_DIR}/reference.w
       node tests/js/camera_clearance_query_test.js
       node tests/js/coherent_overview_test.js
       node tests/js/progressive_imagery_test.js
+      node tests/js/imagery_target_equivalence_test.js
       timeout 240s node tests/js/lightweight_release_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm "'"${RUN_REL}"'/sdk"
       node tests/miniprogram/globe_page_test.js "'"${RUN_REL}"'/sdk/current/miniprogram-demo"
       timeout 90s node tests/js/terrain_core_fatal_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       timeout 90s node tests/js/terrain_core_worker_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
-      timeout 90s node tests/benchmarks/lightweight/capture_surface.js "'"${RUN_REL}"'/reference.wasm" "'"${RUN_REL}"'/reference"
       TERRA_BATCH_HEIGHT_OPERATIONS=1 TERRA_BATCH_PRIORITY_UPDATES=128 \
         timeout 90s node tests/benchmarks/lightweight/capture_batch_surface.js \
-        viewer_verify_output/lightweight_batch/build/terra_batch.wasm "'"${RUN_REL}"'/reference/inputs.json" \
+        viewer_verify_output/lightweight_batch/build/terra_batch.wasm testdata/miniprogram/lightweight_terrain/surface-cuts.json \
         "'"${RUN_REL}"'/replay.json" testdata/miniprogram/lightweight_terrain/records.json
       timeout 180s node tests/js/terrain_navigation_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm "'"${RUN_REL}"'/replay.json"
     '

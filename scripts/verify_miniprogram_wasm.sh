@@ -110,8 +110,13 @@ set +e
       node viewer_verify_output/lod_stream_contract/build/lod_stream_contract.js
     '
 
-  # Isolated migration core: Native/Wasm bytes, actual old/new terrain geometry,
-  # and Direct/Worker parity. No network or second production ABI is staged.
+  # Retain the live historical ABI and boundary checks in the reference
+  # suite only. The lightweight gate can run without an old Wasm build.
+  reference_dir=$(mktemp -d "${ROOT_DIR}/viewer_verify_output/reference-cuts.XXXXXXXX")
+  timeout 90s node "${ROOT_DIR}/tests/benchmarks/lightweight/capture_surface.js" \
+    "${BUILD_DIR}/terra_sdk.wasm" "${reference_dir}/capture"
+  node "${ROOT_DIR}/tests/benchmarks/lightweight/surface_reference.js" \
+    --check "${reference_dir}/capture/inputs.json"
   bash "${ROOT_DIR}/scripts/verify_lightweight_core.sh"
   bash "${ROOT_DIR}/scripts/stage_miniprogram_globe.sh"
   # Include the extra local probe pages without staging untracked vendor files

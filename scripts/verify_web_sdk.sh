@@ -195,14 +195,12 @@ WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_IMAGE_OUTPUT_DIR="${OUTPUT_DIR}
 WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_surface" \
   bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
 
-# Full native membership, including offscreen surfaces, is independently
-# regenerated before the GL ownership/closed-cut integration gate.
-node "${ROOT_DIR}/tests/benchmarks/lightweight/capture_surface.js" \
-  "${ROOT_DIR}/workspace_old/build/wasm/terra_sdk.wasm" "${OUTPUT_DIR}/lightweight_frame_reference"
+# Regenerate the full closed cut and compare its visible membership against
+# the same independent fixture used by the headless Direct/Worker checks.
 TERRA_BATCH_GEOMETRY_DIR="${OUTPUT_DIR}/lightweight_frame_inputs" \
   node "${ROOT_DIR}/tests/benchmarks/lightweight/capture_batch_surface.js" \
   "${ROOT_DIR}/viewer_verify_output/lightweight_batch/build/terra_batch.wasm" \
-  "${OUTPUT_DIR}/lightweight_frame_reference/inputs.json" "${OUTPUT_DIR}/lightweight_frame_replay.json" \
+  "${ROOT_DIR}/testdata/miniprogram/lightweight_terrain/surface-cuts.json" "${OUTPUT_DIR}/lightweight_frame_replay.json" \
   "${ROOT_DIR}/testdata/miniprogram/lightweight_terrain/records.json"
 WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_FRAME_PIPELINE=1 LIGHTWEIGHT_TEST_TIMEOUT=180 \
   LIGHTWEIGHT_TERRAIN_INPUTS="${OUTPUT_DIR}/lightweight_frame_inputs" LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_frame_pipeline" \

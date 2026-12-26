@@ -16,6 +16,8 @@ async function main() {
   assert(!fs.existsSync(output)); fs.mkdirSync(output, {recursive: true})
   const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
   const wasm = fs.readFileSync(wasmPath)
+  const {instantiate} = require('../../../adapters/wasm/lightweight/terra_abi')
+  await assert.rejects(instantiate(wasm, {radius: 6378000, heightScale: .015625}), /Unsupported terrain batch ABI/)
   const fixture = path.join(root, 'testdata/miniprogram/navigation_terrain')
   const catalogue = JSON.parse(fs.readFileSync(path.join(fixture, 'terrain-records.json')))
   const payload = fs.readFileSync(path.join(fixture, 'terrain-records.bin'))

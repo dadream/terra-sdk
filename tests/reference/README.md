@@ -19,7 +19,8 @@ contracts while the public distribution stays independent.
 | --- | --- |
 | Frozen projection and region compaction | `scripts/verify_miniprogram_sdk.sh` verifies both independent golden sets |
 | Legacy camera, 2 MiB handoff, native measurement and renderer ownership | `scripts/verify_miniprogram_wasm.sh` checks source and staged reference packages |
-| Actual CBDAM geometry and GL handoff | `scripts/verify_lightweight_core.sh` compares old captures to the current Native and Wasm batch results |
+| Actual CBDAM geometry and GL handoff | `scripts/verify_lightweight_core.sh` and the GL replay use [frozen visible draws](../../testdata/miniprogram/lightweight_terrain/README.md) and current Native/Wasm byte checks |
+| Historical ABI rejection and visible draw recapture | `scripts/verify_miniprogram_wasm.sh` compares a new historical capture against the same frozen draws |
 | Pixel precision, cancellation, lifecycle, coverage and context loss | `scripts/verify_web_sdk.sh` runs the reference harness and separate lightweight fixtures |
 | Current package without these files | `scripts/verify_lightweight_source.sh` recompiles the published source archive offline |
 

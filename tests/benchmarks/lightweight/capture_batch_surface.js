@@ -16,11 +16,18 @@ const raw = array => Buffer.from(array.buffer, array.byteOffset, array.byteLengt
 const drawKey = draw => [draw.level, ...draw.id, draw.fragment].join('/')
 
 async function run(wasmPath, baselinePath, options = {}) {
-  const wasm = fs.readFileSync(wasmPath), baseline = JSON.parse(fs.readFileSync(baselinePath))
+  const wasm = fs.readFileSync(wasmPath), input = fs.readFileSync(baselinePath)
+  const baseline = JSON.parse(input)
+  if (path.resolve(baselinePath) === path.join(root, 'testdata/miniprogram/lightweight_terrain/surface-cuts.json')) {
+    assert.strictEqual(baseline.schema, 'terra.frozen-visible-cuts.v1')
+    assert.strictEqual(sha(input), 'e6d09db119d27bb3c93d5844f43e615185a887f9588b350b01d6f27cb38d2e66')
+  }
   const fixture = path.join(root, 'testdata/miniprogram/navigation_terrain')
   const catalogue = JSON.parse(fs.readFileSync(path.join(fixture, 'terrain-records.json')))
   const payload = fs.readFileSync(path.join(fixture, 'terrain-records.bin'))
   assert.strictEqual(sha(payload), catalogue.sha256)
+  assert.strictEqual(baseline.terrainSha256, catalogue.sha256, 'Reference terrain identity changed')
+  assert.deepStrictEqual(baseline.cuts.map(cut => cut.draws.length), [79, 110, 450])
   const records = new Map(catalogue.records.map(row => [row.key.join('/'), row]))
   const acquired = options.pack || options.upstream ? new Records(root, options.directory,
     {datasetId: 'globe', radiusMeters: baseline.manifest.radius, patchDimension: 64, heightScale: catalogue.heightScale},
