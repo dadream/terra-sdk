@@ -1,10 +1,10 @@
 # 轻量级多端三维数字地球 SDK 公开发布计划
 
-2026-12-26 · 工作树 `terra-sdk-public` · 分支 `feature/public-sdk` · 首轮实现与验收中
+2026-12-26 · 工作树 `terra-sdk-public` · 分支 `feature/public-sdk` · 公开预览验证中
 
 **交付目标**　外部开发者只安装一个自包含的 MIT 轻量 SDK 包，就能用自己的影像显示地球、操作相机、飞行和拾取地表。接入已有 Terra 地形服务后，同一个 Viewer 入口支持真实起伏、高程查询和近地保护。工作站以 **现有地形服务 + Bing Maps 航空影像** 为主测组合，在 R2 同期接入 **Esri World Imagery**，独立验证两种 EPSG:3857 寻址方式。
 
-本文安排 Web v1 后的工作。首轮代码、同包证据与待签收项见[执行记录](SDK_LIGHTWEIGHT_PUBLIC_EXECUTION_20261226.md)。勾选只表示对应工程项已验证，公开发布需要第 7、8 节的独立结论。
+本文安排 Web v1 后的工作。首轮代码与同包证据见[执行记录](SDK_LIGHTWEIGHT_PUBLIC_EXECUTION_20261226.md)。图源、性能、跨浏览器、测试迁移与交付状态见[第二轮 P0 / P1 记录](SDK_LIGHTWEIGHT_PUBLIC_P0_P1_20261226.md)。勾选只表示对应工程项已验证，公开发布需要第 7、8 节的独立结论。
 
 ## 1. 已定范围
 
@@ -75,10 +75,12 @@
 
 - [x] 以 `adapters/browser/lightweight_viewer.js`、`lightweight_worker.js` 和 `adapters/miniprogram/lightweight_viewer.js` 为正式入口。统一使用 FramePipeline、TerrainScene、ImageryResidencyPool、TileBindingResolver 和轻量 Wasm。平台对象经 HAL 注入。
 - [x] 先迁移 [小程序 Wasm 验证](../scripts/verify_miniprogram_wasm.sh) 的旧暂存入口和小程序正式归档来源。旧版 ABI 对照独立放在 `reference-miniprogram`。让正式包、Demo、Worker 和独立示例均消费同一轻量暂存清单，核对 Web 与小程序 Wasm 哈希。
-- [ ] 为旧测试逐项登记替代用例。保留几何金样、取消/销毁、资源交接、平面、故障及上下文恢复覆盖。将 [轻量核心核验](../scripts/verify_lightweight_core.sh) 等仍依赖旧参考 Wasm 的断言迁移到 Native 对照和固定可复现输入。分别跟踪既往 2 MiB 影像交接超时与固定 L0 GPU 准入失败。
+- [x] [轻量核心核验](../scripts/verify_lightweight_core.sh)与轻量 GL 回放改用 Native 对照和[冻结可见切片](../testdata/miniprogram/lightweight_terrain/README.md)。旧 ABI 拒绝与重新采集独立保留在参考验证。
+- [ ] 继续逐项核对[旧测试和替代用例](../tests/reference/README.md)。保留几何金样、取消/销毁、资源交接、平面、故障及上下文恢复覆盖。分别跟踪既往 2 MiB 影像交接超时与固定 L0 GPU 准入失败。
 - [x] 逐批移除无调用方的 `terra_globe_runtime`、`world_display_plan`、`resource_ledger`、`partition_groups` 和旧 Web `native_measurement_*`。检查测试、脚本、示例、动态加载与共享模块。保留 Native 公共契约、已有服务、构建器、viewer、nav3d 和序列化格式。每批可独立回退。
 - [x] 在 `docs/README.md` 区分当前方案、工程规则和历史证据。将已失效设计与排障记录按主题归入 `docs/archive/`，修复相对链接和脚本引用。五份对外文档见第 7 节。
-- [ ] 向 `main` 合流前重查分叉。建树时 `main...feature/lightweight-sdk` 为 1 / 383，单独检查 `aeb9d0f` 与轻量分支已有地形可用性实现，避免重复或丢失。先在集成候选上复验，再合流。逐树核实未提交文件、独有提交、挂载和服务依赖。保留有修改的 `terra-sdk-miniprogram`，不批量删除工作树、分支或构建数据。
+- [x] 对 `main` 独有的 `aeb9d0f` 逐文件核查，预演三方合并。其地形可用性实现已包含在 `bdcdb05`，保留 public 额外的测试夹具。
+- [ ] 实际合流前重查分叉，在最终集成候选上复验。逐树核实未提交文件、独有提交、挂载和服务依赖。保留有修改的 `terra-sdk-miniprogram`，不批量删除工作树、分支或构建数据。
 
 ## 4. R1 · 让外部项目独立运行
 
@@ -171,6 +173,8 @@ const viewer = await TerraViewer.create({
 
 **首轮实现**　`mercatorParentOptimization` 默认关闭。显式启用后仅在 WebGL2 反馈有效、跨行数超过 4 且最坏误差仍合格时尝试共享父级。3 行触发只用于比较。WebGL1 保留细级分段路径。首轮实测见[执行记录](SDK_LIGHTWEIGHT_PUBLIC_EXECUTION_20261226.md)。
 
+**第二轮复验**　按实际可见反馈缩小默认请求范围后，30 个高纬视角的 Chromium 请求数由 1,354 降至 764，Firefox 由 1,348 降至 779。两种浏览器的覆盖不变，最坏误差均在 1.25 px 内。三行与四行实验档各自的请求数相对上一版略增，暂不默认启用。见[墨卡托复验](SDK_LIGHTWEIGHT_PUBLIC_P0_P1_20261226.md#墨卡托复验)。
+
 **启用依据**　比较无额外退级、超过 4 行触发、超过 3 行触发三组。保持地形、合成影像、视口、相机轨迹、缓存与预算相同。覆盖南北 75°、80°、85°，近景与 78° 斜视、旋转、反向缩放及日界线。逐组记录终态最坏误差、可见行列、唯一瓦片数、父级命中、绘制调用 P95、CPU 提交与 GPU 帧时、纹理峰值和层级抖动。误差、无缝覆盖和第 8.1 节相对回归均通过，且实际绘制或帧时稳定改善后再启用。与 R3 放宽远景阈值的实验分开计分。
 
 ### 5.3 公开接口与两种实景源
@@ -227,6 +231,8 @@ viewer.imagery.setSource(await loadImagery('esri-world-imagery'))
 
 ### 5.5 R2 验收表与外部故障处理
 
+[第二轮实景结果](SDK_LIGHTWEIGHT_PUBLIC_P0_P1_20261226.md#18766-实景结果)已覆盖本机固定模板 Bing 与 Esri 各五个视角的终态精度、双向换源，以及天地图、Blue Marble 两个原有图源的往返切换。单源路线使用逐视角请求预算，换源沿用整场预算。仍待人工核对地标，Bing 官方在线发现另验。
+
 | 用例 | 输入与判据 |
 | --- | --- |
 | 编码 | `(z,x,y)=(3,3,5)` → `213`、分片 3、反向 y=2。`(10,843,388)` → `1321001211`、分片 1、反向 y=635。补前导零、最低/最高级、x 回绕和 y 越界 |
@@ -246,10 +252,14 @@ viewer.imagery.setSource(await loadImagery('esri-world-imagery'))
 
 ### 6.1 R3 · 性能与桌面兼容
 
+- [x] 用同一份候选和 Web v1 签发包完成 A/A 校准、三对 A/B、两套地形、快网与拟真网络、双端 B2、天地图实网和本机部署复验。原始门槛与相对判定均未通过，详见[第二轮门禁结论](SDK_LIGHTWEIGHT_PUBLIC_P0_P1_20261226.md#门禁结论)。
+- [ ] 修复已复现的 5 项相对回退。先检查抵达时的解码启动和任务调度，再分别处理两段缩近的输入派发与第一段末尾的画质改善间隔。改动后用新候选重新执行完整配对与严格检查。
+- [x] 在本机用独立影像端口比较 1、4、8 个端口的 GET 请求。并发提升后首次拉平仍未达到 3 秒，保留默认设置与原始失败。见[额外诊断](SDK_LIGHTWEIGHT_PUBLIC_P0_P1_20261226.md#额外诊断)。
 - [ ] 先以原单源 GET、固定视口和 1.25 px 终态重测。将地形、影像、排队、网络、解码、上传、提交和可见改善分开。记录冷启动、两段缩近、首次拉平、热回访、反向缩远、快速打断及北京斜视飞行。Bing、Esri、天地图分别报告，避免用不同内容、分辨率和缓存状态作等价性能对比。
 - [ ] 分别试验并发、HTTP/2、优先可见区域、有效瓦片数、重复传输和浅层已有信息的利用。按链路实测收益。只消费服务已经提供的可用性信息，L0–L4 掩码实验可用合成清单，不新增服务端要求或承诺固定降幅。
 - [ ] 在严格模式外试验倾角超过 60° 时按距离连续放宽远景误差，近景继续 1.25 px。记录环带误差、目标数、流量、稳定时间、回退闪烁和功耗，保持默认策略可回退。实验结果单列，不能替代严格基线。
-- [ ] 在真实 Firefox、Safari 上复验 R2 的两种寻址和高纬场景。天地图 `img_w` 可作为额外对照。新提供商通过扩展点接入，不增加核心硬依赖。
+- [x] Linux Firefox 161 软件渲染验证高纬、跨日界线、Viewer、表面像素和 Bing → Esri → Bing 实景切换。离线通过 88/88。
+- [ ] 按下表补齐 Firefox 硬件及 macOS Safari 验收。天地图 `img_w` 可作为额外对照。新提供商通过扩展点接入，不增加核心硬依赖。
 
 ### 6.2 R3 桌面与 R4a 移动端验收
 
