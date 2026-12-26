@@ -148,9 +148,10 @@ function computeSettledTarget(demands, o = {}) {
     // measured foreground level. A cold parent would take it down two
     // levels and then back up one. Preserve visible children at the
     // measured foreground level across a handoff, even on a warm stop.
-    // The usual cost and savings checks still apply.
+    // Beyond the two-level bridge, the new footprint needs its own
+    // measured scale. A cached child must not expand the distant band.
     const retain = new Set(), pool = o.residency, last = pool?.uniformViews?.[0]
-    if (uniform && hi && !o.adjacentOnly && last?.level >= hi) {
+    if (uniform && hi && !o.adjacentOnly && last?.level >= hi && hi >= last.level - 2) {
       for (const t of uniform.tiles.values()) if (!t.atlas && pool.hasResident(hi,t.row,t.column,false)) {
         const p = parentCell(t,hi-1)
         if (!pool.hasResident(p.level,p.row,p.column,false) || o.preview?.(t)?.level === hi)

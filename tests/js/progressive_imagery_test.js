@@ -69,6 +69,10 @@ const source = {id: 'test-source'}
   assert(computeSettledTarget(rows,{...opts,preview:c=>c}).tiles.has('14/0/2'))
   pool.uniformViews = [{camera,level:14}]
   assert(computeSettledTarget(rows,{...opts,preview:c=>c}).tiles.has('14/0/2'))
+  // Once the new foreground is beyond the prepared bridge, a stray
+  // cached L14 must not force its cold siblings into an L13 band.
+  pool.uniformViews = [{camera,level:17}]
+  assert(computeSettledTarget(rows,{...opts,preview:c=>c}).tiles.has('13/0/1'))
   for(const g of [...rows,{level:13,row:0,column:1}])pool.admitTile({...g,handle:{}})
   assert.equal(computeSettledTarget(rows,opts).coherence.uniformLevel,14)
   pool.destroy()
