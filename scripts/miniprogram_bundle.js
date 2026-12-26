@@ -1,14 +1,13 @@
 'use strict'
 
 const {minifyModule} = require('./minify_sdk_package')
-const {moduleGraph, requirePattern} = require('./sdk_modules')
 const acorn = require('acorn')
 
 // Pool repeated property names without changing the actual property of any
 // platform object, SDK option, message, or diagnostics record. Rewrites
 // cover member access, explicit keys and methods, and string operands in
 // expressions. Directive statements retain their original syntax.
-function poolPropertyNames(source) {
+function poolPropertyNames(source, {memberLimit, isolatedModules} = {}) {
   const tree = acorn.parse(source, {ecmaVersion: 2020}), names = new Set(), groups = new Map()
   function record(name, start, end, literal = false) {
     if (name.length < 4 || name === '__proto__') return
@@ -17,13 +16,16 @@ function poolPropertyNames(source) {
   }
   function visit(node) {
     if (!node || typeof node.type !== 'string') return
+    // Packaged projector tests evaluate these named factories in a separate
+    // VM. They must never close over the enclosing bundle's declarations.
+    if (node.type === 'Property' && isolatedModules?.has(node.key.value)) return
     if (node.type === 'Identifier') names.add(node.name)
     if (node.type === 'MemberExpression' && !node.computed && !node.optional && node.property.type === 'Identifier' &&
         source[node.property.start-1] === '.')
       record(node.property.name, node.property.start-1, node.property.end)
     const explicitKey = node.type === 'Property' && !node.shorthand ||
       node.type === 'MethodDefinition' && node.kind !== 'constructor'
-    if (explicitKey && !node.computed) {
+    if (!memberLimit && explicitKey && !node.computed) {
       if (node.key.type === 'Identifier') record(node.key.name, node.key.start, node.key.end)
       else if (node.key.type === 'Literal' && typeof node.key.value === 'string')
         record(node.key.value, node.key.start, node.key.end)
@@ -38,7 +40,7 @@ function poolPropertyNames(source) {
     else if (node.type === 'ReturnStatement') operands = [node.argument]
     else if (node.type === 'ConditionalExpression') operands = [node.consequent,node.alternate]
     else if (node.type === 'Property' && node.kind === 'init') operands = [node.value]
-    for (const operand of operands) if (operand && operand.type === 'Literal' && typeof operand.value === 'string')
+    if (!memberLimit) for (const operand of operands) if (operand && operand.type === 'Literal' && typeof operand.value === 'string')
       record(operand.value,operand.start,operand.end,true)
     for (const value of Object.values(node)) {
       if (Array.isArray(value)) value.forEach(visit)
@@ -66,6 +68,7 @@ function poolPropertyNames(source) {
 
   let symbol
   for (const [name, rows] of sorted) {
+    if (memberLimit && declarations.length >= memberLimit) break
     while (!symbol || names.has(symbol)) symbol = identifier(counter++)
     const declaration = symbol + '=' + JSON.stringify(name)
     const references = rows.map(row=>{
@@ -91,10 +94,12 @@ function poolPropertyNames(source) {
     parts.push(source.slice(cursor,edit.start),edit.replacement); cursor=edit.end
   }
   parts.push(source.slice(cursor))
-  return declarations.length ? "'use strict';\nconst " + declarations.join(',') + ';\n' + parts.join('') : source
+  const prefix = memberLimit ? 'const ' : "'use strict';\nconst "
+  return declarations.length ? prefix + declarations.join(',') + ';\n' + parts.join('') : source
 }
 
 async function miniProgramBundle(root, entries) {
+  const {moduleGraph, requirePattern} = require('./sdk_modules')
   const modules = [...moduleGraph(root,entries)].sort(([a],[b])=>a.localeCompare(b))
   const ids = new Map(modules.map(([path],i)=>[path,i]))
   const factories = modules.map(([,m])=>'function(require,module,exports){\n'+

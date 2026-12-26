@@ -2,6 +2,24 @@
 const assert=require('assert'),fs=require('fs'),path=require('path')
 const {stage,verifyRelease,webSizeReport,browser,worker}=require('../../scripts/stage_lightweight_sdk')
 const {moduleGraph}=require('../../scripts/sdk_modules')
+function checkMemberPooling() {
+  const {poolPropertyNames}=require('../../scripts/miniprogram_bundle')
+  const isolated='"probe": function (x) { return x.diagnosticValue }'
+  const source=`const modules={${isolated},read(A) {
+    const data={diagnosticValue:A,otherValue:2}
+    data.diagnosticValue+=data.otherValue
+    return [data.diagnosticValue,data.diagnosticValue,data?.diagnosticValue,data['diagnosticValue'],
+            'diagnosticValue',data.otherValue,data.otherValue,data.otherValue]
+  }}`
+  const pooled=poolPropertyNames(source,{memberLimit:1, isolatedModules:new Set(['probe'])})
+  assert(pooled.includes(isolated))
+  assert(pooled.includes('diagnosticValue:A'))
+  assert(pooled.includes('data?.diagnosticValue'))
+  assert(pooled.includes('data.otherValue'))
+  assert(!pooled.includes('data.diagnosticValue'))
+  const execute=code=>require('vm').runInNewContext(code+';JSON.stringify(modules.read(3))')
+  assert.strictEqual(execute(pooled),execute(source))
+}
 function section(id,data) {
   const header=[id]
   for(let length=data.length; ; length>>>=7) {
@@ -55,6 +73,7 @@ async function checkSizeAndExports(wasm,out) {
   await assert.rejects(stage(excessive,out),/fewer than 25 terra_ exports/)
 }
 async function main() {
+  checkMemberPooling()
   const [wasm,out]=process.argv.slice(2)
   const version=await stage(wasm,out,{withDemo:true}), current=path.join(out,'current'), manifest=verifyRelease(current)
   assert.strictEqual(fs.realpathSync(current),fs.realpathSync(version))

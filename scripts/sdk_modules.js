@@ -182,7 +182,16 @@ async function webFactory(root, entries, wasmBytes) {
       : `m${i}(${params}){${body}}`)
   }
   const ex = Object.entries(entries).map(([name, id]) => `${JSON.stringify(name)}:r(${ids.get(id)})`).join(',')
-  return `(function(global){'use strict';const modules={\n${wrapped.join(',\n')}\n};\nconst cache = {};\nconst k=Object.keys(modules);function r(i){const n=typeof i==='number'?k[i]:i;if(!Object.prototype.hasOwnProperty.call(modules,n))throw Error('Unknown Terra module: '+i);if(!cache[n]){const m={exports:{}};cache[n]=m;modules[n](r,m,m.exports)}return cache[n].exports}global.TerraWebSdk={${ex}};})`
+  let table = `const modules={\n${wrapped.join(',\n')}\n};`
+  if (projectorIdx >= 0 && entries.viewer) {
+    // The large browser graph benefits from pooling repeated property reads.
+    // Leave object creation, protocol field names and the small Worker alone.
+    // A longer dictionary increased gzip size on the desktop bundle.
+    const {poolPropertyNames} = require('./miniprogram_bundle')
+    const isolatedModules = new Set(modules.slice(projectorIdx, projectorIdx + 2).map(([id]) => id))
+    table = poolPropertyNames(table, {memberLimit: 256, isolatedModules})
+  }
+  return `(function(global){'use strict';${table}\nconst cache = {};\nconst k=Object.keys(modules);function r(i){const n=typeof i==='number'?k[i]:i;if(!Object.prototype.hasOwnProperty.call(modules,n))throw Error('Unknown Terra module: '+i);if(!cache[n]){const m={exports:{}};cache[n]=m;modules[n](r,m,m.exports)}return cache[n].exports}global.TerraWebSdk={${ex}};})`
 }
 
 function browserScript(factory) {
