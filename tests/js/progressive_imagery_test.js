@@ -67,6 +67,8 @@ const source = {id: 'test-source'}
   // Keep that already displayed measured detail across the handoff.
   pool.uniformViews = [{camera,level:15,lookup}]
   assert(computeSettledTarget(rows,{...opts,preview:c=>c}).tiles.has('14/0/2'))
+  pool.uniformViews = [{camera,level:14}]
+  assert(computeSettledTarget(rows,{...opts,preview:c=>c}).tiles.has('14/0/2'))
   for(const g of [...rows,{level:13,row:0,column:1}])pool.admitTile({...g,handle:{}})
   assert.equal(computeSettledTarget(rows,opts).coherence.uniformLevel,14)
   pool.destroy()

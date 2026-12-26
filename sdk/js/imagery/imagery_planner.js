@@ -146,14 +146,14 @@ function computeSettledTarget(demands, o = {}) {
   if (!uniform || (m && o.residency)) {
     // A later terrain cut can demote a band already visible at the
     // measured foreground level. A cold parent would take it down two
-    // levels and then back up one. After a mixed stop also preserve
-    // visible children at the new foreground level across the handoff.
+    // levels and then back up one. Preserve visible children at the
+    // measured foreground level across a handoff, even on a warm stop.
     // The usual cost and savings checks still apply.
     const retain = new Set(), pool = o.residency, last = pool?.uniformViews?.[0]
     if (uniform && hi && !o.adjacentOnly && last?.level >= hi) {
       for (const t of uniform.tiles.values()) if (!t.atlas && pool.hasResident(hi,t.row,t.column,false)) {
         const p = parentCell(t,hi-1)
-        if (!pool.hasResident(p.level,p.row,p.column,false) || last.lookup && o.preview?.(t)?.level === hi)
+        if (!pool.hasResident(p.level,p.row,p.column,false) || o.preview?.(t)?.level === hi)
           retain.add(tileKey(p))
       }
     }
