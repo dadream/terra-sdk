@@ -8,7 +8,10 @@ For application development, start with the [quickstart](public/QUICKSTART.md),
 
 For repository work, see the [implementation and acceptance plan](SDK_LIGHTWEIGHT_PUBLIC_RELEASE_PLAN.md),
 [initial execution record](SDK_LIGHTWEIGHT_PUBLIC_EXECUTION_20261226.md),
-[P0 and P1 measurements](SDK_LIGHTWEIGHT_PUBLIC_P0_P1_20261226.md) and
+[P0 and P1 measurements](SDK_LIGHTWEIGHT_PUBLIC_P0_P1_20261226.md),
+[gateway and deployment plan](SDK_TERRAIN_IMAGERY_GATEWAY_PLAN.md),
+[terrain storage regression](SDK_PUBLIC_TERRAIN_REGRESSION.md),
+[current release tasks](SDK_PUBLIC_RELEASE_REMAINING_20261227.md) and
 [workstation storage instructions](WORKSTATION_TEST_STORAGE.md).
 The [archive](archive/README.md) preserves earlier rendering designs and incident reports.
 The [comparison fixtures](../tests/reference/README.md) run separately from the shipped SDK.

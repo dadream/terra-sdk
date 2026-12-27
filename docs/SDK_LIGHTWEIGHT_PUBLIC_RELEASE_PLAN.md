@@ -2,7 +2,7 @@
 
 2026-12-26 · 工作树 `terra-sdk-public` · 分支 `feature/public-sdk` · 公开预览验证中
 
-2026-12-27 增补见[地形、影像代理与轻量 SDK 接入方案](SDK_TERRAIN_IMAGERY_GATEWAY_PLAN.md)。应用服务独立交付，SDK 只包含通用接入与传输能力。
+2026-12-27 当前执行顺序与退出条件见[剩余工作计划](SDK_PUBLIC_RELEASE_REMAINING_20261227.md)。本轮补充[地形和影像网关](SDK_TERRAIN_IMAGERY_GATEWAY_PLAN.md)及[Web v1 地形回归对照](SDK_PUBLIC_TERRAIN_REGRESSION.md)。应用服务独立交付，SDK 只包含通用接入与传输能力。
 
 **交付目标**　外部开发者只安装一个自包含的 MIT 轻量 SDK 包，就能用自己的影像显示地球、操作相机、飞行和拾取地表。接入已有 Terra 地形服务后，同一个 Viewer 入口支持真实起伏、高程查询和近地保护。工作站以 **现有地形服务 + Bing Maps 航空影像** 为主测组合，在 R2 同期接入 **Esri World Imagery**，独立验证两种 EPSG:3857 寻址方式。
 
@@ -215,6 +215,8 @@ viewer.imagery.setSource(await loadImagery('esri-world-imagery'))
 
 ### 5.4 PowerMap 本机配置与共同传输规则
 
+默认工作站接入已统一。18766 的全球地形和四套全球影像使用 49 数据服务。浏览器保持同源访问，工作站的缓存策略按响应头执行。下述 PowerMap 本机模板和本机网络出口仅供显式 `TERRA_AERIAL_MODE=local` 对照。详见[部署与回滚手册](../deploy/lighthouse/gateway/README.md)。
+
 **真实测试组合**　工作站 Globe + 已部署 CBDAM + `bing-aerial`。PowerMap 仅提供本机测试配置和寻址对照，SDK 的编译、安装与运行不依赖该目录。配置根为 `/mnt/1t/projects/powermap/`。
 
 | 本机已有来源 | 使用方式 |
@@ -320,7 +322,8 @@ GATES
 | 产品与渲染 | `verify_web_product.py --suite all`、`--suite modes` 及 `verify_lightweight_surface.sh` 默认像素模式。保留原 42、12、78 项和 1.25 px 终态画质、连续覆盖、无旧纹理闪回 |
 | UX | `verify_web_ux_benchmark.py --execution both` 分别跑 frozen / extended × fast / realistic。DOM 到提交 P95 ≤16.7 ms，端到端输入另记。原拟真冷启动、缩近、首次拉平目标分别为 4 s、2.5 s、3 s，最长无改善间隔 ≤500 ms。保留 M3 缓存命中率 ≥30%、淘汰 ≤60 的逐端检查 |
 | B2 | `verify_lightweight_surface.sh` 显式配置 `LIGHTWEIGHT_FROZEN_NAVIGATION`、`LIGHTWEIGHT_B2_RECORDS` 和硬件追踪。连续三轮、每轮双端。到站稳定 ≤1.5 s、后台单步 ≤2.5 ms、渲染主线程 P99 ≤12 ms |
-| 工作站 | `verify_web_product.py --deployed` 校验实装包和下载。`verify_web_ux_benchmark.py --live-18766 --execution both` 现有入口固定天地图，须另增 Bing、Esri 入口与联动用例，各有独立报告、实际源断言和清理证明 |
+| 影像缩放 | `verify_web_product.py --suite zoom --headed` 使用真实发布包，三源各跑 Direct 和 Worker，检查 4 km 时的相邻两级、画面颜色、资源 URL 去重计数和回访。单独计 6 项 |
+| 工作站 | `verify_web_product.py --deployed` 校验实装包和下载。`verify_gateway_demo.py --live-18766` 按各图源独立验收，`verify_workstation_aerial.py --live-loopback` 验证换源。保留原天地图 UX 和独立清理证明 |
 | 汇总 | `report_web_candidate.py --require-current` 关联同包报告。扩展检查 MIT 清单、新图源和新平台。保留原退出码、失败样本与人工结论。尚未接入脚本的新增用例单列，缺证据不得标通过 |
 
 #### 日常回归与严格发布分开判定
@@ -341,7 +344,7 @@ GATES
 
 ### 8.2 本机交付与回滚
 
-开发阶段使用有界临时站点复验，不占用 18766。到交付节点，先备份现行 unit、已验证包和服务配置，在数据盘保存回滚依据。确认新树同包构建、挂载与资产可读后，统一更新用户服务的工作目录、挂载检查、预构建、站点路径及启动入口。只切换本机 `terra-sdk-web-local.service`，保留后台独立运行方式。核对新服务 PID、清单、三件套、归档哈希和 Globe / Planar 出图，执行上表部署核验。若启动、身份或核心冒烟失败，恢复上一配置和已验证包，再做有界复核。整个过程禁止向 49 部署应用或服务。
+开发阶段使用有界临时站点复验，不占用 18766。到交付节点，确认工作树、已验证包、服务配置、数据盘挂载与回滚依据。更新本机 `terra-sdk-web-local.service`，保持后台独立运行。核对新服务 PID、清单、三件套、归档哈希和 Globe / Planar 出图，执行上表部署核验。若启动、身份或核心冒烟失败，恢复上一配置和已验证包，再做有界复核。部署至 49 按用户授权范围单独执行，遵守[候选验证、切换与回滚流程](../deploy/lighthouse/gateway/README.md)，不覆盖其他站点。
 
 ### 8.3 在线清理与阶段回执
 
