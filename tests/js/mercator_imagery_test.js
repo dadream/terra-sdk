@@ -3,12 +3,14 @@ const assert = require('node:assert/strict')
 const {ImageryGrid, tileKey, createXyzImagerySource} = require('../../sdk/js/imagery/terra_imagery_adapter')
 const {mercatorY, mercatorPatch, mercatorCoverage, tileRange, rowBoundary, parentCandidate, clipSourceBox,
   projectedRect, MERCATOR_MAX_LATITUDE} = require('../../sdk/js/imagery/mercator_projection')
-const {collectMercatorDemand} = require('../../sdk/js/terrain/mercator_imagery')
+const {collectMercatorDemand, rememberMercatorView} = require('../../sdk/js/terrain/mercator_imagery')
 const {geometryMetric} = require('../../sdk/js/terrain/imagery_error')
 const {getSubtileIndexTable} = require('../../sdk/js/terrain/subtile_index_table')
 const {ImageryResidencyPool} = require('../../sdk/js/imagery/imagery_residency_pool')
 const {TileBindingResolver} = require('../../sdk/js/imagery/tile_binding_resolver')
-const {computeSettledTarget, indexSettledTarget, planSourceCoverage} = require('../../sdk/js/imagery/imagery_planner')
+const {computeSettledTarget, indexSettledTarget, planSourceCoverage, auditCoherence, lastMeasuredView, inwardZoom,
+  outwardLevel, planProgressiveWaves} = require('../../sdk/js/imagery/imagery_planner')
+const {rgbaBytes} = require('../../sdk/js/imagery/texture_bytes')
 
 function finish(steps) {
   let r
@@ -198,6 +200,93 @@ function choose(draw,x,y) {
   assert.equal(hits.length,1,'A projected interval overlapped or left a gap at '+[x,y])
   return hits[0]
 }
+
+// Synthetic WebGL feedback around 36 N. The middle patch requires z16 at
+// 4 km, while the surrounding patches meet the same threshold at z15.
+// Both z0 and z1 starting matrices must give the same physical cut.
+for (const first of [0,1]) for (const start of [8000,2000]) {
+  const adapter=grid(first), rootTiles=adapter.rootTiles(), tileBytes=rgbaBytes(256,256,true)
+  const maximumTextureBytes=384*tileBytes
+  const pool=new ImageryResidencyPool({sourceToken:{},maximumTextureBytes,mipmaps:true})
+  const resolver=new TileBindingResolver({pool,adapter})
+  const admit=t=>pool.admitTile({...t,handle:{id:tileKey(t)}}).slot
+  for (const root of rootTiles) admit(root)
+  const patches=[], errors=[]
+  for (let y=-1;y<=1;++y) for (let x=-1;x<=1;++x) {
+    const anchor=[13,4915+y,26980+x]
+    patches.push({anchor,slot:patches.length,visible:true,worldOrigin:[0,0,0],count:3,indices:{},
+      mercator:mercatorPatch(anchor,first)})
+    errors.push(...Array(4).fill(x||y ? .55 : 1.15))
+  }
+  const cut={draws:patches}, camera={range:4000,tilt:0,yaw:0,width:1920,height:1080,verticalFov:.52}
+  const opts={maximumTiles:384,maximumTextureBytes,tileBytes,rootTiles,measured:true,
+    maximumLevel:adapter.source.maximum_level,targetPixelError:target}
+  function select(view, overrides={}) {
+    const last=lastMeasuredView(pool), out=outwardLevel(view,last,true)!==undefined
+    const {demands}=finish(collectMercatorDemand({...scene,adapter,maximumTiles:384},patches,
+      {...projection,camera:view},{errors:errors.map(v=>v*camera.range/view.range),pixels:Array(36).fill(100)}))
+    return computeSettledTarget(demands,{...opts,residency:(out||inwardZoom(view,last))&&pool,adjacentOnly:!out,...overrides})
+  }
+  function present(view, plan) {
+    for (const t of plan.targetTiles) if (!pool.hasResident(t.level,t.row,t.column)) admit(t)
+    const {doms,anc}=indexSettledTarget(plan,pool,opts.maximumLevel)
+    resolver.resolveCut(cut,{force:true,settledCoherent:true,settledTargets:doms,settledAncestors:anc})
+    const slices=patches.flatMap(p=>p.subtiles)
+    assert(slices.every(s=>s.target && s.mix===1 && !s.previousTexture))
+    const drawn=auditCoherence(slices.map(s=>s.textureKey),{measured:true})
+    assert.deepEqual(drawn,plan.coherence)
+    rememberMercatorView(pool,view,plan,drawn,target)
+  }
+  const cold=select(camera)
+  assert.equal(cold.targetTiles.length,48)
+  assert.equal(cold.coherence.uniformLevel,16-first)
+  const previous={...camera,range:start}
+  present(previous,select(previous))
+  assert.equal(lastMeasuredView(pool).level,(start===8000?15:17)-first)
+  assert(!pool.uniformViews,'A projected scale must not feed geographic preview prediction')
+  assert.equal(select({...camera,yaw:.2}).coherence.uniformLevel,16-first)
+  assert.equal(select(camera,{measured:false}).coherence.uniformLevel,16-first)
+  const warm=select(camera)
+  assert(warm.regionalSavings && warm.imageryError<=target && warm.coherence.coherent)
+  assert.equal(warm.targetTiles.filter(t=>t.level===16-first).length,8)
+  assert.equal(warm.targetTiles.filter(t=>t.level===15-first).length,10)
+  assert.equal(planProgressiveWaves(warm,pool).wave1.length,start===8000?8:18)
+  assert.equal(warm.estimatedBytes,(18+rootTiles.length)*tileBytes)
+  const limited=select(camera,{maximumTextureBytes:(rootTiles.length+1)*tileBytes})
+  assert(limited.tileLimited && limited.estimatedBytes<=(rootTiles.length+1)*tileBytes)
+  const missing=warm.targetTiles.find(t=>t.level===16-first)
+  const fallback=select(camera,{unavailable:new Set([missing.key])})
+  assert(fallback.imageryMissing && fallback.coherence.coherent && !fallback.targetKeys.has(missing.key))
+  present(camera,warm)
+  assert(lastMeasuredView(pool).mixed)
+  const next=new ImageryResidencyPool({sourceToken:{},maximumTextureBytes})
+  assert(!lastMeasuredView(next))
+  rememberMercatorView(next,camera,warm,warm.coherence,target)
+  next.retireAll('source_switch')
+  assert(!lastMeasuredView(next) && lastMeasuredView(pool).mixed)
+  next.destroy()
+  assert.deepEqual(select(camera).targetKeys,warm.targetKeys)
+  assert.equal(planProgressiveWaves(warm,pool).requests.length,0)
+  for (const d of patches) for (let i=0;i<12;++i) for (let j=0;j<12;++j) {
+    const u=(i+.5)/12,v=(j+.5)/12, s=choose(d,u,v), p=d.mercator
+    const n=2**(first+s.cell.level)
+    assert.equal(s.cell.row,Math.floor(mercatorY(p.north-p.span*v)*n))
+    assert.equal(s.cell.column,Math.floor((p.column+u)*n/p.n))
+    if (d.slot===4) assert.equal(s.cell.level,16-first)
+  }
+  for (const t of cold.targetTiles) if (!pool.hasResident(t.level,t.row,t.column)) admit(t)
+  assert.equal(select(camera).coherence.uniformLevel,16-first,'Never demote a fully resident view for marginal savings')
+  assert(pool.peakGpuTextureBytes<=maximumTextureBytes)
+  pool.setEpoch(1)
+  assert(!lastMeasuredView(pool))
+  rememberMercatorView(pool,camera,warm,{...warm.coherence,measured:false},target)
+  rememberMercatorView(pool,camera,warm,{...warm.coherence,coherent:false},target)
+  rememberMercatorView(pool,camera,fallback,fallback.coherence,target)
+  assert(!lastMeasuredView(pool))
+  assert.equal(select(camera).coherence.uniformLevel,16-first)
+  resolver.destroy();pool.destroy()
+}
+
 // Include more than 100 resident rows in a single column of one patch,
 // plus a polar cap and unrefined columns covered by a common ancestor.
 {

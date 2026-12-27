@@ -207,6 +207,12 @@ function _ac(gs, mz, tg, cc, u, pr, retain, rowExperiment) {
   return {assignments: as, tiles: ts, estimatedBytes: b, imageryFailure}
 }
 
+// Only the measured planner shares scale history. Gesture prediction and
+// geographic warming depend on the geodetic footprint in uniformViews.
+function lastMeasuredView(pool) {
+  return pool?.mercatorView || pool?.uniformViews?.[0]
+}
+
 function computeSettledTarget(demands, o = {}) {
   const {maximumLevel: mz = 17, targetPixelError: tp = 1.25, maximumTiles: mt = 96, maximumTextureBytes: mb = Infinity,
     tileBytes: tb = rgbaBytes(256, 256, false), composedTileBytes: cb = rgbaBytes(512, 512, false),
@@ -240,7 +246,7 @@ function computeSettledTarget(demands, o = {}) {
     // measured foreground level across a handoff, even on a warm stop.
     // Beyond the two-level bridge, the new footprint needs its own
     // measured scale. A cached child must not expand the distant band.
-    const retain = new Set(), pool = o.residency, last = pool?.uniformViews?.[0]
+    const retain = new Set(), pool = o.residency, last = lastMeasuredView(pool)
     if (uniform && hi && !o.adjacentOnly && last?.level >= hi && hi >= last.level - 2) {
       for (const t of uniform.tiles.values()) if (!t.atlas && pool.hasResident(hi,t.row,t.column,false)) {
         const p = parentCell(t,hi-1)
@@ -343,7 +349,7 @@ function parentRequests(tiles, level) {
 function outwardLevel(view, last, keepMixed = false) {
   const c = last?.camera
   if (c && view && !view.model && c.model === view.model &&
-      (view.range > c.range || keepMixed && last.lookup && view.range === c.range) &&
+      (view.range > c.range || keepMixed && (last.lookup || last.mixed) && view.range === c.range) &&
       c.tilt === view.tilt && c.yaw === view.yaw && c.width === view.width &&
       c.height === view.height && c.verticalFov === view.verticalFov) {
     const fraction = _mn(1,last.error / (last.target || 1.25) || 1)
@@ -802,4 +808,4 @@ class ImageryPlanner {
   audit(i, o) { return auditCoherence(i, o || {}) }
 }
 
-module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, previewLevel, outwardLevel, inwardZoom, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}
+module.exports = {ImageryPlanner, computeSettledTarget, indexSettledTarget, planProgressiveWaves, planRegionalWarming, planForegroundWarming, planSourceCoverage, lastMeasuredView, previewLevel, outwardLevel, inwardZoom, planPreview, gestureRequests, checkpointRequests, zoomFootprint, retainsZoom, withForegroundParents, auditCoherence, _dl}

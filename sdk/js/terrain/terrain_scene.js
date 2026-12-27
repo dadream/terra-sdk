@@ -6,7 +6,7 @@ const{ImageryGrid,tileKey:_tk}=require('../imagery/terra_imagery_adapter')
 const {ImageryStreamQueue,progressFrames}=require('../imagery/imagery_stream_queue')
 const{ImageryResidencyPool}=require('../imagery/imagery_residency_pool')
 const{TileBindingResolver,residentBinding}=require('../imagery/tile_binding_resolver')
-const{computeSettledTarget:_cst,indexSettledTarget,planProgressiveWaves:_ppw,planRegionalWarming,planForegroundWarming,planSourceCoverage,previewLevel,outwardLevel,inwardZoom,planPreview,gestureRequests,checkpointRequests,retainsZoom,auditCoherence:_ac}=require('../imagery/imagery_planner')
+const{computeSettledTarget:_cst,indexSettledTarget,planProgressiveWaves:_ppw,planRegionalWarming,planForegroundWarming,planSourceCoverage,lastMeasuredView,previewLevel,outwardLevel,inwardZoom,planPreview,gestureRequests,checkpointRequests,retainsZoom,auditCoherence:_ac}=require('../imagery/imagery_planner')
 const{cameraSnapshot:_cs}=require('../camera/terra_camera_snapshot')
 const{depthEncoding:_de,projectionMatrix:_pm}=require('../camera/depth_encoding')
 const{sharedTables,explicitUV,layoutKey,planLayout,buildLayout}=require('./layout_assets')
@@ -25,7 +25,7 @@ const{abortError:_ae}=require('../transport/hal_response')
 const {collectImageryDemand}=require('./imagery_demand')
 const {mercatorPatch}=require('../imagery/mercator_projection')
 const {mercatorRootSlice}=require('../imagery/mercator_binding')
-const {collectMercatorDemand,projectedGeometry}=require('./mercator_imagery')
+const {collectMercatorDemand,projectedGeometry,rememberMercatorView}=require('./mercator_imagery')
 const df=typeof TERRA_DESKTOP_WEB==='undefined'||TERRA_DESKTOP_WEB
 const SCAN=2,FADE=150,NAT_B=110376,ODD_B=220000
 const isOdd=p=>_ii(p)&&p>=4&&p<=7
@@ -637,7 +637,7 @@ class TerrainScene{
           }finally{gc.release()}
           w.check()
         }
-        const last=fb&&!t.flightActive&&a.global&&pool.uniformViews?.[0]
+        const last=fb&&!t.flightActive&&a.global&&lastMeasuredView(pool)
         const pullback=last&&outwardLevel(plan.spec.camera,last,true)!==undefined
         if(!settled){
           const pr=t.selectionProjection||_pip(t.snapshot,t.view)
@@ -837,7 +837,8 @@ class TerrainScene{
         const coh=_ac(ai,{measured:Boolean(fb)})
         if(t.previewVersion===ver&&t._zoom)t._stopZoom()
         if(coh.coherent)pool.markSettled(settled.targetKeys)
-        if(fb&&!a.mercator&&coh.coherent&&(coh.uniformLevel>0||settled.index)&&settled.coherence.uniformLevel===coh.uniformLevel){
+        if(fb&&a.mercator)rememberMercatorView(pool,plan.spec.camera,settled,coh,t.targetPixelError)
+        else if(fb&&coh.coherent&&(coh.uniformLevel>0||settled.index)&&settled.coherence.uniformLevel===coh.uniformLevel){
           const level=coh.maximumLevel
           pool.uniformViews=[{camera:plan.spec.camera,level,error:settled.peakError,target:t.targetPixelError,
             tiles:settled.targetTiles,lookup:settled.index?.lookup},

@@ -56,6 +56,11 @@ run_step "product site package gate" \
 run_step "recover a missing aerial root on the staged product site" \
   node "${ROOT_DIR}/tests/web_sdk/workstation_aerial_fixture.js" \
     "${TERRA_PRODUCT_SITE_OUTPUT:-${ROOT_DIR}/workspace_old/site}" --require-ready --recovery --only bing-aerial
+zoom_args=()
+if [ "${LIGHTWEIGHT_IMAGE_HEADED:-0}" = 1 ]; then zoom_args+=(--headed); fi
+run_step "measured zoom and mixed service levels on three imagery sources" \
+  python3 -B "${ROOT_DIR}/scripts/verify_web_product.py" --suite zoom "${zoom_args[@]}" \
+    --site "${TERRA_PRODUCT_SITE_OUTPUT:-${ROOT_DIR}/workspace_old/site}"
 run_step "desktop Web product and standalone download" \
   python3 -B "${ROOT_DIR}/scripts/verify_web_product.py" --site "${TERRA_PRODUCT_SITE_OUTPUT:-${ROOT_DIR}/workspace_old/site}"
 # Every code-producing gate validates its own compiler-only build log. The

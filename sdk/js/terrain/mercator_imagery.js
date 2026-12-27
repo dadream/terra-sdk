@@ -139,4 +139,16 @@ function* collectMercatorDemand(scene, draws, projection, feedback) {
   return (yield* collect(true)) || (yield* collect(false))
 }
 
-module.exports = {collectMercatorDemand, projectedGeometry}
+// Keep the measured scale on this source's pool only. Mercator draws walk
+// the source tree directly. Neither geographic row predictions nor an old
+// tile lookup are valid inputs to a new projected cut.
+function rememberMercatorView(pool, camera, settled, drawn, target) {
+  const plan = settled.coherence
+  if (!drawn.measured || !drawn.coherent || !plan.measured || !plan.coherent ||
+      !Number.isFinite(settled.imageryError) || settled.imageryError > target || !(drawn.maximumLevel > 0) ||
+      plan.minimumLevel !== drawn.minimumLevel || plan.maximumLevel !== drawn.maximumLevel) return
+  pool.mercatorView = {camera, level:drawn.maximumLevel, error:settled.peakError,
+    target, mixed:drawn.uniformLevel === null}
+}
+
+module.exports = {collectMercatorDemand, projectedGeometry, rememberMercatorView}

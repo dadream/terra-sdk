@@ -155,6 +155,17 @@ def interaction_records(manifest, known, *, extended=False):
     return actual, result, digest(document)
 
 
+ZOOM_COLORS = {16:(230,170,45), 17:(35,95,205)}
+OTHER_ZOOM = (182,40,205)
+
+
+@functools.lru_cache(maxsize=24)
+def zoom_tile(z):
+    out = io.BytesIO()
+    Image.new('RGB', (256,256), ZOOM_COLORS.get(z, OTHER_ZOOM)).save(out, format='PNG')
+    return out.getvalue()
+
+
 @functools.lru_cache(maxsize=128)
 def marker_tile(z, x, y, wheel_source=None, level_marker=False):
     # Render the fixed geographic destination rectangle in red. Its screen
@@ -183,7 +194,8 @@ def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False, he
     case.mkdir(parents=True,exist_ok=True)
     imagery_case = name.startswith(('wheel-', 'flight-'))
     sequence_case = name.startswith('interaction-')
-    driver = ('orbit_tilt_continuity_driver.js' if name.startswith('interaction-orbit-tilt-') else
+    driver = ('imagery_zoom_driver.js' if name.startswith('interaction-zoom-') else
+              'orbit_tilt_continuity_driver.js' if name.startswith('interaction-orbit-tilt-') else
               'orbit_resident_imagery_driver.js' if name.startswith('interaction-orbit-resident-') else
               'imagery_coherence_driver.js' if name.startswith('interaction-coherent-') else
               'ready_overview_orbit_driver.js' if name.startswith(('interaction-wide-ready-', 'interaction-cold-refining-')) else
@@ -285,7 +297,7 @@ def main():
                         help='Interaction terrain records (default extended, frozen for the original capture)')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--case', action='append', help='Run selected offline cases (repeat to select more)')
-    selection.add_argument('--suite', choices=('basic','continuity','interrupt','visual','pressure','modes','all'),
+    selection.add_argument('--suite', choices=('basic','continuity','interrupt','visual','pressure','modes','zoom','all'),
                            help='Run a product interaction group; default all')
     parser.add_argument('--headed', action='store_true', help='Use a headed browser for offline workstation timing')
     args = parser.parse_args()
@@ -355,7 +367,9 @@ def main():
     planar_responses = {}
     planar_imagery_levels = {}
     delayed_imagery_levels = []
-    mode_scripts = [] if args.suite == 'modes' else None
+    mode_scripts = [] if args.suite in ('modes','zoom') else None
+    zoom_sources = {'bing-aerial': (1, 19), 'esri-world-imagery': (0, 23)}
+    aerial = '/terra/v1/imagery/aerial/'
 
     def backend(dataset,route):
         with contextlib.closing(http.client.HTTPConnection('127.0.0.1',ports[dataset],timeout=5)) as conn:
@@ -433,9 +447,21 @@ def main():
                     return 500,'text/plain',b'Frozen repository response mismatch',None
                 counts[status] += 1
                 return response
+            if args.suite == 'zoom' and route.startswith(aerial):
+                name, *coords = route[len(aerial):].split('/')
+                first, last = zoom_sources[name]
+                if not coords:
+                    options = dict(id=name, minimumLevel=first, maximumLevel=last, tileSize=256,
+                                   projection='EPSG:3857', url=route+'/{z}/{x}/{y}', attribution='Fixture')
+                    return 200,'application/json',json.dumps(dict(kind='xyz',options=options)).encode(),None
+                z,x,y = map(int,coords)
+                assert first <= z <= last and 0 <= x < 2**z and 0 <= y < 2**z
+                return 200,'image/png',zoom_tile(z),None
             m = re.fullmatch(r'/terra/v1/imagery/(blue-marble|tianditu/img-c)/(\d+)/(\d+)/(\d+)\.jpg',route)
             if m:
                 z,x,y=map(int,m.groups()[1:])
+                if args.suite == 'zoom':
+                    return 200,'image/png',zoom_tile(z+1),None
                 if interrupt_case and delay_enabled:
                     delayed_imagery_levels.append(z)
                     # Fixed measured latency distribution, no actual upstream:
@@ -454,6 +480,9 @@ def main():
                 if not file.is_relative_to(folder):
                     return 404,'text/plain',b'',None
                 if file.is_dir(): file=file/'index.html'
+            if args.suite == 'zoom' and route == '/demo/globe/':
+                meta = f'<meta name="terra-local-imagery" data-root="{aerial}" content="{",".join(zoom_sources)}">'
+                return 200,'text/html',file.read_bytes().replace(b'</head>',meta.encode()+b'</head>'),None
             if file.is_file(): return 200,mimetypes.guess_type(str(file))[0] or 'application/octet-stream',file.read_bytes(),None
             return 404,'text/plain',b'',None
 
@@ -536,6 +565,11 @@ def main():
         cases = {f'mode-{source}-webgl{gl}-{execution}': 'downloads/'
                  for source in ('blue-marble', 'tianditu-img-c', 'ps-1k')
                  for gl in (1, 2) for execution in ('worker', 'direct')}
+    elif args.suite == 'zoom':
+        # Keep the historical 42 product cases and 12 mode cases comparable.
+        cases = {f'interaction-zoom-{source}-{execution}':
+                 f'demo/globe/?imagery={source}&profile=desktop&execution={execution}&terrainDataMaxLevel=21'
+                 for source in ('tianditu-img-c', *zoom_sources) for execution in ('direct','worker')}
     elif args.suite and args.suite != 'all':
         cases={name:route for name,route in cases.items() if suite_for(name)==args.suite}
     report['suite'] = args.suite or ('selected' if args.case else 'all')
@@ -667,6 +701,19 @@ def check_sequence_trace(case):
 def check_pixels(case,name):
     def read(label):
         with Image.open(case/(label+'.png')) as im: return im.convert('RGB')
+    if name.startswith('interaction-zoom-'):
+        # Independently verify that both measured levels reach the framebuffer.
+        # Terrain lighting scales all three channels. Compare chromaticity.
+        colors = read('mixed').getcolors(1 << 18)
+        for marker in (*ZOOM_COLORS.values(), OTHER_ZOOM):
+            red,green,blue = marker
+            count = sum(n for n,(r,g,b) in colors if max(r,b) > 100 and
+                        max(abs(red*b-blue*r),abs(red*g-green*r),abs(green*b-blue*g)) < 500)
+            if marker == OTHER_ZOOM:
+                assert count < 100, ('Unexpected level in mixed view', count)
+            else:
+                assert count > 1000, ('Missing service zoom color', marker, count)
+        return
     if name.startswith(('interaction-wide-ready-', 'interaction-cold-refining-', 'interaction-coherent-', 'interaction-orbit-resident-', 'interaction-orbit-tilt-')):
         record=json.loads((case/'case.json').read_text())
         assert record['cleanup']=={'cpu':0,'gpu':0,'requests':0,'core':True}
