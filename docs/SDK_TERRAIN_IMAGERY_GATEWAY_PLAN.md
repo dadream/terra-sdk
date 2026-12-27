@@ -2,6 +2,8 @@
 
 2026-12-27 · feature/public-sdk · 配套 [公开发布计划](SDK_LIGHTWEIGHT_PUBLIC_RELEASE_PLAN.md)
 
+本轮以天地图双矩阵验证端到端传输，Bing、Esri 只验证可用性与切换。G、H 节保留前两次部署时的服务范围、版本与数据。
+
 ## 边界和验收依据
 
 SDK 直接理解 Terra v1 地形、TMS、WMTS、XYZ 和 Bing 元数据。浏览器同源代理、凭据、缓存目录、数据打包和部署由宿主维护。公开 SDK 不绑定服务域名、测试地址和私有凭据。保持现有 CBDAM 字节、编解码器、地形数据库、1.25 CSS px 桌面目标、父级覆盖和资源上限。DEM 切图与重建全国 DEM 单独规划。
@@ -20,16 +22,17 @@ SDK 直接理解 Terra v1 地形、TMS、WMTS、XYZ 和 Bing 元数据。浏览�
 
 | 源 | 标准接入 | 代理策略 |
 |---|---|---|
-| Blue Marble | 经纬度 TMS，按源声明的行原点、矩阵及偏移换算 | 现有静态源 |
-| 天地图 | img_c 经纬度 WMTS，img_w 墨卡托 WMTS，显式矩阵参数 | 保留已部署 img_c 底层服务，密钥只在服务端 |
+| Blue Marble | EPSG:4326 经纬度 TMS，按源声明的行原点、矩阵及偏移换算 | 现有静态源 |
+| 天地图 img_c | EPSG:4490，WMTS 矩阵集 c，1 至 18 | 49 复用原影像服务，代理路径 img-c，v1 批流 |
+| 天地图 img_w | EPSG:3857，WMTS 矩阵集 w，1 至 18 | 49 通过 HTTPS 请求 WMTS，代理路径 img-w，v2 批流 |
 | Bing | EPSG:3857，XYZ QuadKey、官方 Imagery Metadata、动态署名 | 18766 默认转至 49。49 通过固定代号启用测试航拍，配置官方密钥时优先使用元数据与动态署名 |
 | Esri | EPSG:3857，MapServer/tile/{z}/{y}/{x} | 18766 默认转至 49，按服务元数据和空白响应识别缺图 |
 
-保留标准逐瓦片 GET。Demo 默认使用同源代理，服务器表明支持后协商批量流，按片回传，保留优先级、取消、背压、超时、根覆盖、单片错误和父级回退。普通 SDK 接入无网关依赖。四源启用统一的内存缓存、在途去重与可选磁盘缓存，来源、图层、版本、矩阵、坐标和授权域隔离。尊重各源响应头和允许的缓存边界，授权失败、限流、占位和传输错误不得写入有效影像缓存。限制上游域名和路径，不接受任意目标 URL。
+保留标准逐瓦片 GET。Demo 默认使用同源代理，服务器表明支持后协商批量流，按片回传，保留优先级、取消、背压、超时、根覆盖、单片错误和父级回退。普通 SDK 接入无网关依赖。五个图层分别启用统一的内存缓存、在途去重与可选磁盘缓存，来源、图层、版本、矩阵、坐标和授权域隔离。尊重各源响应头和允许的缓存边界，授权失败、限流、占位和传输错误不得写入有效影像缓存。限制上游域名和路径，不接受任意目标 URL。
 
 工作站网关将全球地形、天地图和 Blue Marble 的未命中请求交给 49，航拍图源默认从 49 发现并同步单片与 v2 批流。禁止将上游私有瓦片再次存入二级共享缓存。只有显式设置 `TERRA_AERIAL_MODE=local` 才启用本机独立航拍出口，详见[模式与回退](../deploy/lighthouse/gateway/README.md)。
 
-影像层级按实际服务矩阵 Z 比较。天地图 img_c 代理路径要加 1 才是 WMTS 的 Z，航拍 XYZ 代理路径直接使用 Z。SDK 内部的 L 与服务矩阵起点另行换算。成像范围仍由各自投影确定。相同的桌面 1.25 px 误差目标、纹理预算和已驻留层级共同决定局部细化。只有通过实测和绘制一致性检查的当前图源才能提供墨卡托历史。放大时最多混用相邻两级，区域方案须使待传输数比可行的统一方案减少超过 25%，且各可见区域都满足原有误差目标。缩小时保留可用的细节。未复用经纬度专用的行预测、手势中心预取和邻域预热。
+影像层级按实际服务矩阵 Z 比较。天地图 img_c 代理路径要加 1 才是 WMTS 的 Z，img_w 和航拍 XYZ 代理路径直接使用 Z。两种天地图的 SDK L0 分别对应 2×1 和 2×2 的矩阵 1。SDK 内部的 L 与服务矩阵起点另行换算。成像范围仍由各自投影确定。相同的桌面 1.25 px 误差目标、纹理预算和已驻留层级共同决定局部细化。只有通过实测和绘制一致性检查的当前图源才能提供墨卡托历史。放大时最多混用相邻两级，区域方案须使待传输数比可行的统一方案减少超过 25%，且各可见区域都满足原有误差目标。缩小时保留可用的细节。未复用经纬度专用的行预测、手势中心预取和邻域预热。
 
 ## B　地形消费与缓存
 
@@ -58,8 +61,8 @@ SDK 直接理解 Terra v1 地形、TMS、WMTS、XYZ 和 Bing 元数据。浏览�
 ## E　开发接口与部署约定
 
 - [SDK 数据接入](public/DATA_AND_IMAGERY.md)描述图层工厂、服务层级与缓存参数。[地形服务](../services/terrain/README.md)描述离线导出、校验与并发。[运维手册](../deploy/lighthouse/gateway/README.md)包含配置、发布、恢复和验收命令。
-- Web Demo 的 `imagery` 可选 `blue-marble`、`tianditu-img-c`、`bing-aerial` 或 `esri-world-imagery`。入口仅列出实际配置的源。默认使用代理。桌面端在根图声明支持时自动合批。指定 `transport=get` 固定逐片请求，`bootstrap=0` 关闭浅层包。浏览器 `cache=cold`、`cache=revalidate`、`cache=disabled` 分别对应 reload、no-cache、no-store，使用逐片路径。这些参数不清空共享代理缓存。
-- 支持批量的源在 GET 返回 `X-Terra-Imagery-Stream`。同源 POST 到该层的 `batch`，每批 1 至 512 个互异坐标，每个由小端 uint32 的 z、x、y 组成。仅接受服务端登记的层。v1 用于两套经纬度源，v2 用于航拍。响应可乱序，每片依次为 uint16 请求序号、uint16 状态、uint32 正文长度、两个 uint32 批内相对开始与结束微秒，v2 追加 uint32 Retry-After 秒数，缺省为 0xffffffff。正文紧随片头。服务端把影像占位标志归一为 410。批响应不作为图块缓存。SDK 仅对宿主明确提供单片状态的适配器开放航拍合批。
+- Web Demo 的 `imagery` 可选 `none`、`blue-marble`、`tianditu-img-c`、`tianditu-img-w`、`bing-aerial` 或 `esri-world-imagery`。入口仅列出实际配置的源。选择「无（仅地形）」将 `false` 交给 SDK，保留地形请求、光照与海拔分色，停止影像加载并释放旧图源的纹理和署名。其他选项默认使用代理，天地图密钥只配置在 49 服务器。桌面端在根图声明支持时自动合批。指定 `transport=get` 固定逐片请求，`bootstrap=0` 关闭浅层包。浏览器 `cache=cold`、`cache=revalidate`、`cache=disabled` 分别对应 reload、no-cache、no-store，使用逐片路径。这些参数不清空共享代理缓存。
+- 支持批量的源在 GET 返回 `X-Terra-Imagery-Stream`。同源 POST 到该层的 `batch`，每批 1 至 512 个互异坐标，每个由小端 uint32 的 z、x、y 组成。仅接受服务端登记的层。v1 用于两套经纬度源，v2 用于天地图 img_w 和航拍。响应可乱序，每片依次为 uint16 请求序号、uint16 状态、uint32 正文长度、两个 uint32 批内相对开始与结束微秒，v2 追加 uint32 Retry-After 秒数，缺省为 0xffffffff。正文紧随片头。服务端把影像占位标志归一为 410。批响应不作为图块缓存。SDK 仅对宿主明确提供单片状态的适配器开放航拍合批。
 - 地形根清单保持 `/terra/v1/datasets/globe/manifest`。版本标识由原始数据库文件哈希清单、可用性摘要、启动包共同计算。仅当数据完整校验且父级闭合时，版本化 DETAIL 缺失响应才增加 `X-Terra-No-Descendants: 1` 及 `error.descendants = "none"`。旧路径继续可读。清单声明的 `availability.url` 返回 JSON 统计摘要，启动包仍为独立二进制文件。
 
 ## F　启动包选型记录

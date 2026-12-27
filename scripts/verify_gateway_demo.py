@@ -83,7 +83,7 @@ def main():
     destination.add_argument('--fixture-port', type=int, help='Isolated loopback fixture only')
     parser.add_argument('--browser', default=os.getenv('WEB_SDK_BROWSER_BIN', str(OUTPUT / 'host_vulkan_chrome.sh')))
     parser.add_argument('--expect-release', help='Require this runtime SHA-256 before loading the demo')
-    parser.add_argument('--source', choices=(*GLOBE, 'blue-marble', 'tianditu-img-c'), required=True)
+    parser.add_argument('--source', choices=(*GLOBE, 'blue-marble', 'tianditu-img-c', 'tianditu-img-w', 'none'), required=True)
     parser.add_argument('--execution', choices=('direct', 'worker'), default='worker')
     parser.add_argument('--scenario', choices=('initial', 'repeat', 'zoom', 'tilt', 'revisit', 'all'), default='initial')
     parser.add_argument('--transport', choices=('auto', 'batch', 'get'), default='auto',
@@ -99,6 +99,8 @@ def main():
         parser.error('Invalid request or time budget')
     if args.transport == 'batch' and args.cache != 'default':
         parser.error('Only default browser caching negotiates batch transport')
+    if args.source == 'none' and args.transport == 'batch':
+        parser.error('No imagery is requested in terrain-only mode')
     subprocess.run(['mountpoint', '-q', str(OUTPUT)], check=True)
     next(OUTPUT.iterdir(), None)
     directory = Path(tempfile.mkdtemp(prefix='gateway-live-' if args.live_18766 else 'gateway-fixture-', dir=OUTPUT))

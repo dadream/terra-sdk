@@ -61,6 +61,42 @@ test('validates img-c tile coordinates', () => {
     '/terra/v1/imagery/tianditu/img-c/3/15/8.jpg'), null)
 })
 
+test('isolates C and W matrices for upstream coordinates, flights and cache paths', async () => {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'terra-tdt-grids-'))
+  const base = '/terra/v1/imagery/tianditu/'
+  const c = base + 'img-c/3/2/1.jpg', w = base + 'img-w/3/2/1.jpg'
+  for (const bad of ['0/0/0.jpg','1/2/0.jpg','1/0/2.jpg','19/0/0.jpg','01/0/0.jpg','1/1/1'])
+    assert.equal(parseTilePath(base + 'img-w/' + bad), null)
+  assert.deepEqual(parseTilePath(base + 'img-w/18/262143/262143.jpg'),
+    {level:18,column:262143,row:262143,matrixSet:'w'})
+  const keys = []
+  try {
+    await withProxy({cacheRoot:dir, fetch:async (value, options) => {
+      const url = new URL(value), query = url.searchParams
+      assert.equal(url.protocol,'https:')
+      assert.match(url.hostname,/^t[0-7]\.tianditu\.gov\.cn$/)
+      assert.equal(query.get('TILEROW'),'1')
+      assert.equal(query.get('TILECOL'),'2')
+      assert.equal(query.get('tk'),'test-token')
+      assert.equal(options.redirect,'error')
+      keys.push([url.pathname,query.get('TILEMATRIXSET'),query.get('TILEMATRIX')])
+      return jpegResponse()
+    }}, async port => {
+      const tiles = await Promise.all([c,w,c,w].map(route => request(port,route)))
+      assert(tiles.every(tile => tile.status === 200))
+      assert.deepEqual(keys.sort(),[['/img_c/wmts','c','4'],['/img_w/wmts','w','3']])
+      for (const route of [c,w])
+        assert.equal((await request(port,route)).headers['x-terra-cache'],'HIT-MEMORY')
+    })
+    const files = [c,w].map(route => cachePaths(dir,parseTilePath(route)))
+    assert.notEqual(files[0].image,files[1].image)
+    for (const file of files) {
+      assert.deepEqual(await fsp.readFile(file.image),JPEG)
+      assert(!(await fsp.readFile(file.metadata,'utf8')).includes('test-token'))
+    }
+  } finally { await fsp.rm(dir,{recursive:true,force:true}) }
+})
+
 test('maps public top-left tile rows to the VicTMS repository layout', () => {
   const tile = parseStaticTilePath(
     '/terra/v1/imagery/ps-1k/2/3/0.jpg')
@@ -108,6 +144,19 @@ test('serves manifests and becomes ready with both static collections',
         assert.equal(manifest.url_template,
           `http://127.0.0.1:${port}/terra/v1/imagery/blue-marble/` +
           '{z}/{x}/{y}.jpg')
+        for (const [grid, srs, rows] of [['c', 'EPSG:4490', 1], ['w', 'EPSG:3857', 2]]) {
+          const id = 'tianditu-img-' + grid
+          const reply = await request(port, '/terra/v1/imagery/' + id + '/manifest')
+          const layer = JSON.parse(reply.body)
+          assert.equal(reply.status, 200)
+          assert.equal(layer.id, id)
+          assert.equal(layer.srs, srs)
+          assert.equal(layer.matrix.level_zero_rows, rows)
+          assert.equal(layer.matrix.matrix_level_offset, 1)
+          assert.equal(layer.url_level_offset, grid === 'w' ? 1 : 0)
+          assert.equal(layer.url_template, `http://127.0.0.1:${port}/terra/v1/imagery/tianditu/img-${grid}/` +
+            '{z}/{x}/{y}.jpg')
+        }
       })
     } finally {
       await fsp.rm(root, { recursive: true, force: true })

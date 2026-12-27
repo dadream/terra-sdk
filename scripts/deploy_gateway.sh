@@ -13,7 +13,8 @@ pack() {
     mkdir -p "$dir"/{app,bin,site}
     cp -a "$site"/. "$dir/site/"
     cp deploy/lighthouse/gateway/{stage.sh,compose.yaml,verify.py,switch.py} scripts/benchmark_terrain_service.py "$dir/"
-    cp --parents scripts/{serve_workstation_web,terrain_gateway,workstation_imagery,workstation_aerial,workstation_aerial_sources,imagery_tile_cache}.js \
+    cp --parents deploy/cloudbase/imagery/server.js \
+      scripts/{serve_workstation_web,terrain_gateway,workstation_imagery,workstation_aerial,workstation_aerial_sources,imagery_tile_cache}.js \
       sdk/js/{imagery/{terra_imagery_adapter,bing_metadata,mercator_projection,encoded_image},core/viewer_common,resources/terrain_limits,transport/{hal_response,response_limits}}.js "$dir/app/"
     install -m 0755 workspace_old/build/cmake/terra_terrain_service "$dir/bin/"
     python3 -B - <<'PY' > "$dir/database.sha256"

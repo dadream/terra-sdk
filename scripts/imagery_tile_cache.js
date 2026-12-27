@@ -7,7 +7,7 @@ const path = require('node:path')
 const {createHash, randomUUID} = require('node:crypto')
 const {inspectEncodedImage} = require('../sdk/js/imagery/encoded_image')
 const tileLimit = 512 * 1024
-const sourceNames = {'blue-marble': 'BLUE_MARBLE', 'tianditu-img-c': 'TIANDITU',
+const sourceNames = {'blue-marble': 'BLUE_MARBLE', 'tianditu-img-c': 'TIANDITU', 'tianditu-img-w': 'TIANDITU_W',
   'esri-world-imagery': 'ESRI', 'bing-aerial': 'BING'}
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 

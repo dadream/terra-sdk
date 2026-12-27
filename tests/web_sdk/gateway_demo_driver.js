@@ -20,10 +20,122 @@ function instrument(config) {
       return Reflect.construct(target, args)
     }
   })
+  // Each phase owns its key index. Only scalar counts leave the page.
+  // Both Tianditu routes use z/x/y, but img-c offsets the WMTS matrix by one.
+  function traceTianditu(at, counts, geodetic) {
+    const root = '/terra/v1/imagery/tianditu/' + (geodetic ? 'img-c/' : 'img-w/')
+    const seen = new Map()
+    Object.assign(counts, {minLevel:null,maxLevel:null,minMatrix:null,maxMatrix:null,
+      uniqueKeys:0,duplicateKeys:0,withinBatchKeys:0,crossRequestKeys:0,
+      repeats:{withinBatch:0,batchToBatch:0,batchToGet:0,getToBatch:0,getToGet:0},
+      crossAfter:{pending:0,success:0,failed:0,aborted:0},successfulTiles:0,
+      duplicateSuccesses:0,duplicateBytes:0,firstTileMs:null,lastTileMs:null,traceErrors:0})
+    return (path, batch, options, task) => {
+      if (!path.startsWith(root)) return
+      const request = counts.requests, rows = []
+      function add(z,x,y) {
+        counts.minLevel = Math.min(counts.minLevel ?? z,z)
+        counts.maxLevel = Math.max(counts.maxLevel ?? z,z)
+        counts.minMatrix = counts.minLevel + Number(geodetic)
+        counts.maxMatrix = counts.maxLevel + Number(geodetic)
+        const key = z + '/' + x + '/' + y
+        let tile = seen.get(key)
+        if (!tile) {
+          seen.set(key, tile = {})
+          ++counts.uniqueKeys
+        } else {
+          const last = tile.last
+          if (!tile.repeated) {tile.repeated = true; ++counts.duplicateKeys}
+          if (last.request === request) {
+            if (!tile.within) {tile.within = true; ++counts.withinBatchKeys}
+            ++counts.repeats.withinBatch
+          } else {
+            if (!tile.cross) {tile.cross = true; ++counts.crossRequestKeys}
+            ++counts.repeats[(last.batch ? 'batch' : 'get') + (batch ? 'ToBatch' : 'ToGet')]
+            ++counts.crossAfter[last.state || (last.signal?.aborted ? 'aborted' : 'pending')]
+          }
+        }
+        rows.push(tile.last = {tile,request,batch,signal:options?.signal})
+      }
+      if (batch) {
+        const b = options.body
+        const view = ArrayBuffer.isView(b) ? new DataView(b.buffer,b.byteOffset,b.byteLength) : new DataView(b)
+        for (let i = 0; i < view.byteLength; i += 12)
+          add(view.getUint32(i,true),view.getUint32(i+4,true),view.getUint32(i+8,true))
+      } else {
+        const m = /^(\d+)\/(\d+)\/(\d+)(?:\.jpg)?$/.exec(path.slice(root.length))
+        if (!m) return
+        add(+m[1],+m[2],+m[3])
+      }
+      function finish(i,status,size) {
+        const row = rows[i]
+        if (!row || row.state) {++counts.traceErrors; return}
+        row.signal = null
+        if (status !== 200 || !size) {row.state = 'failed'; return}
+        row.state = 'success'
+        ++counts.successfulTiles
+        if (row.tile.received) {++counts.duplicateSuccesses; counts.duplicateBytes += size}
+        row.tile.received = true
+        counts.lastTileMs = Math.round(performance.now()-at)
+        counts.firstTileMs ??= counts.lastTileMs
+      }
+      function stop(error) {
+        for (const r of rows) {
+          r.state ||= error?.name === 'AbortError' || r.signal?.aborted ? 'aborted' : 'failed'
+          r.signal = null
+        }
+      }
+      // Observe only reads already issued by the SDK. A stream chunk may
+      // contain several tiles, or just part of a header. Skip all payload bytes.
+      task.then(response => {
+        if (response.status !== 200 || !response.body) return stop()
+        const stream = response.body, getReader = stream.getReader
+        const header = batch && new Uint8Array(geodetic ? 16 : 20)
+        const view = batch && new DataView(header.buffer)
+        let filled = 0, remaining = 0, bytes = 0
+        function observe({value,done}) {
+          if (!batch) {
+            if (done) finish(0,200,bytes)
+            else bytes += value.byteLength
+            return
+          }
+          if (done) return stop()
+          for (let p = 0; p < value.length;) {
+            if (filled < header.length) {
+              const n = Math.min(header.length-filled,value.length-p)
+              header.set(value.subarray(p,p+n),filled)
+              filled += n; p += n
+              if (filled < header.length) return
+              remaining = view.getUint32(4,true)
+            }
+            const n = Math.min(value.length-p,remaining)
+            remaining -= n; p += n
+            if (!remaining) {
+              finish(view.getUint16(0,true),view.getUint16(2,true),view.getUint32(4,true))
+              filled = 0
+            }
+          }
+        }
+        stream.getReader = function (...args) {
+          const reader = getReader.apply(this,args), read = reader.read
+          reader.read = function (...args) {
+            const result = read.apply(this,args)
+            result.then(part => {
+              try { observe(part) } catch { ++counts.traceErrors }
+            },stop)
+            return result
+          }
+          return reader
+        }
+      },stop).catch(() => ++counts.traceErrors)
+    }
+  }
   function start(at = performance.now()) {
     performance.clearResourceTimings()
     phase = {at, until: Date.now() + config.seconds * 1000, count:0,
       imagery:{...stats(), batches:0, tiles:0, v1:0, v2:0}, terrain:{...stats(), records:0, bootstrap:0, manifest:0}}
+    if (config.source === 'tianditu-img-c' || config.source === 'tianditu-img-w')
+      phase.trace = traceTianditu(at,phase.imagery,config.source === 'tianditu-img-c')
   }
   start(0)
   window.fetch = function (resource, options) {
@@ -46,6 +158,9 @@ function instrument(config) {
     if (type === 'terrain' && /\/(roots|patches)\//.test(url.pathname)) ++counters.records
     if (type === 'imagery' && /\/(?:batch|\d+(?:\.jpg)?)$/.test(url.pathname)) counters.tiles += cost
     const task = original(resource, options)
+    if (type === 'imagery' && phase.trace) {
+      try { phase.trace(url.pathname,batch,options,task) } catch { ++counters.traceErrors }
+    }
     task.then(response => {
       if (batch && response.ok) {
         const media = response.headers.get('content-type')
@@ -76,6 +191,7 @@ function instrument(config) {
       terrain:{...scene.terrain, targetPixels:status.budget.terrainPixelError, storage:diagnostics.navigation.storage,
         capacityStops:diagnostics.navigation.capacityStops},
       imagery:{targetMet:scene.imagery.targetMet, errorPixels:scene.imagery.errorPixels,
+        textureBytes:r.gpuTextureBytes, geometryBytes:r.gpuGeometryBytes,
         targetPixels:scene.imagery.targetPixels, resident:diagnostics.imagery.resident,
         cacheHits:diagnostics.imagery.cacheHits, targetTiles:diagnostics.imagery.targetTiles},
       terrainCache:r.terrainCache, bootstrap:r.terrainCache?.bootstrap?.state || 'off',
@@ -257,6 +373,9 @@ module.exports = async ({call, evaluate, deadline, browserPid}) => {
       save()
     }
     action = 'transport'
+    if (config.source === 'none' && report.steps.some(s => s.network.imagery.requests ||
+      s.network.imagery.completed || s.state.imagery.textureBytes !== 0 || !s.state.imagery.geometryBytes))
+      throw Error('Unexpected imagery or missing geometry')
     const version = ['blue-marble','tianditu-img-c'].includes(config.source) ? 'v1' : 'v2'
     if (config.transport === 'batch' && !report.steps.some(s => s.network.imagery[version]) ||
         config.transport === 'get' && report.steps.some(s => s.network.imagery.batches)) throw Error()

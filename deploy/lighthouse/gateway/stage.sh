@@ -34,7 +34,9 @@ umask 077
 if sudo -n test -f /opt/terra/gateway.env; then
   sudo -n awk '/^(BING_MAPS_KEY|TERRA_ESRI_TOKEN|TERRA_BING_AERIAL_GENERATION)=/ {print}' /opt/terra/gateway.env >> .env
 fi
-compose=(sudo -n docker compose --project-name "$name" --env-file .env -f compose.yaml)
+# Resolve Tianditu directly from the existing root-only host configuration.
+# Do not copy it into the candidate's files or pass its value on the CLI.
+compose=(sudo -n docker compose --project-name "$name" --env-file /opt/terra/.env --env-file .env -f compose.yaml)
 "${compose[@]}" config --quiet
 discard_candidate() {
   "${compose[@]}" down --timeout 8

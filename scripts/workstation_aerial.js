@@ -166,7 +166,7 @@ function responseTile({status, headers = {}, data}) {
   return {status:200, data, type, headers}
 }
 
-function sendTile(req, res, tile, version) {
+function sendTile(req, res, tile, version, shareable = version === '1') {
   const headers = {'X-Terra-Imagery-Stream': version}
   // Preserve the public geodetic service's existing cross-origin image
   // consumers. Its edge provides CORS. Aerial routes stay same-origin.
@@ -178,9 +178,9 @@ function sendTile(req, res, tile, version) {
   if (tile.expiry) {
     headers['X-Terra-Cache'] = tile.cache
     headers.ETag = '"' + tile.digest + '"'
-    // The two unauthenticated geodetic routes may feed a second gateway.
+    // Public image routes may feed a second gateway.
     // Aerial URLs are scoped to this deployment's authorization.
-    const scope = version === '1' ? 'public' : 'private'
+    const scope = shareable ? 'public' : 'private'
     headers['Cache-Control'] = scope + ', max-age=' + Math.max(0, Math.floor((tile.expiry - Date.now()) / 1000))
     if (req.headers['if-none-match'] === headers.ETag) return send(res,304,empty,headers)
   }

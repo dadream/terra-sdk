@@ -85,6 +85,18 @@ def verify(host, port, origin, candidate):
     assert tile.startswith(b'\xff\xd8') and headers['x-terra-imagery-stream'] == '1'
     stream, _ = fetch(layer + 'batch', body=struct.pack('<III', 0, 0, 0))
     assert struct.unpack_from('<HHI', stream) == (0, 200, len(tile)) and stream[16:] == tile
+    for grid, epsg, rows in (('c', 4490, 1), ('w', 3857, 2)):
+        layer_info = json.loads(fetch(f'/terra/v1/imagery/tianditu-img-{grid}/manifest')[0])
+        assert layer_info['srs'] == f'EPSG:{epsg}' and layer_info['matrix']['level_zero_rows'] == rows
+        assert layer_info['url_template'] == origin + '/terra/v1/imagery/tianditu/img-' + grid + '/{z}/{x}/{y}.jpg'
+    wmts = '/terra/v1/imagery/tianditu/img-w/'
+    fetch(wmts + '0/0/0.jpg', 400)
+    fetch(wmts + 'batch', 400, body=struct.pack('<III', 19, 0, 0), stream=2)
+    image, fields = fetch(wmts + '1/1/0.jpg')
+    assert image.startswith(b'\xff\xd8\xff') and fields['x-terra-imagery-stream'] == '2'
+    frames, fields = fetch(wmts + 'batch', body=struct.pack('<III', 1, 1, 0), stream=2)
+    assert fields['content-type'] == 'application/vnd.terra.tiles-v2'
+    assert struct.unpack_from('<HHI', frames) == (0, 200, len(image)) and frames[20:] == image
     bing = b'bing-aerial' in html
     with Path('.env').open() as settings:
         configured = {k for k, _, v in (line.partition('=') for line in settings)
@@ -103,7 +115,7 @@ def verify(host, port, origin, candidate):
         frames, fields = fetch(path + '/batch', body=struct.pack('<III', 1, 0, 0), stream=2)
         assert fields['content-type'] == 'application/vnd.terra.tiles-v2'
         assert struct.unpack_from('<HHI', frames) == (0, 200, len(image)) and frames[20:] == image
-    print(json.dumps(dict(passed=True, candidate=candidate, bing=bing, runtime=release['runtime']['id'],
+    print(json.dumps(dict(passed=True, candidate=candidate, bing=bing, tiandituW=True, runtime=release['runtime']['id'],
                           datasetRevision=value['content_revision'], bootstrapBytes=len(data),
                           records=len(deck), maximum=summary['max_reconstructable_level'])))
 

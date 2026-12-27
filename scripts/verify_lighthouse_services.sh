@@ -79,6 +79,7 @@ fetch_jpeg planar-tile /terra/v1/imagery/ps-1k/2/3/0.jpg
 fetch_jpeg blue-marble-tile /terra/v1/imagery/blue-marble/7/210/35.jpg
 fetch_jpeg tianditu-root-tile /terra/v1/imagery/tianditu/img-c/0/0/0.jpg
 fetch_jpeg tianditu-beijing-tile /terra/v1/imagery/tianditu/img-c/10/1686/285.jpg
+fetch_jpeg tianditu-w-beijing-tile /terra/v1/imagery/tianditu/img-w/11/1686/776.jpg
 
 grep -q '<h1 id="hero-title">Terra SDK</h1>' "${OUTPUT_DIR}/home.html"
 grep -q '<html lang="zh-CN">' "${OUTPUT_DIR}/home.html"

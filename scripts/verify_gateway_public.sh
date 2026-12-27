@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $# == 3 && $1 == --live-49 && $2 =~ ^tgw-[a-f0-9]{12}$ ]]
-case "$3" in blue-marble|tianditu-img-c|bing-aerial|esri-world-imagery) ;; *) exit 2 ;; esac
+case "$3" in blue-marble|tianditu-img-c|tianditu-img-w|bing-aerial|esri-world-imagery|none) ;; *) exit 2 ;; esac
 [[ $(ssh -G cloud-bj 2>/dev/null | awk '$1=="hostname" {print $2}') == 49.233.185.96 ]]
 remote=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 cloud-bj)
 project=$2
@@ -52,7 +52,7 @@ name, marker, source = sys.argv[1:]
 path = Path(tempfile.mkdtemp(prefix='gateway-public-', dir=OUTPUT))
 print(path, flush=True)
 config = dict(lighthouse=marker, source=source, execution='worker', steps=['initial'],
-              transport='batch', bootstrap='required', cache='default', limit=600, seconds=60)
+              transport='auto' if source == 'none' else 'batch', bootstrap='required', cache='default', limit=600, seconds=60)
 report = dict(project=name, config=config, browserPassed=False)
 try:
     run(config, path, os.getenv('WEB_SDK_BROWSER_BIN', str(OUTPUT/'host_vulkan_chrome.sh')), report)

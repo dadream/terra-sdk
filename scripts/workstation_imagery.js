@@ -4,8 +4,10 @@
 // can specify an origin, credentials, a redirect target or an upstream query.
 const http = require('node:http')
 const {tileCache, tileLimit} = require('./imagery_tile_cache')
-const {coordinates, responseTile, sendTile} = require('./workstation_aerial')
+const {coordinates, responseTile, sendTile, httpsClient} = require('./workstation_aerial')
+const {parseTilePath, upstreamUrl, TIANDITU_PROFILES, sendImageryManifest} = require('../deploy/cloudbase/imagery/server')
 const endpoint = '/terra/v1/imagery/tianditu/img-c/'
+const mercator = '/terra/v1/imagery/tianditu/img-w/'
 const blue = '/terra/v1/imagery/blue-marble/'
 const contentType = 'application/vnd.terra.tiles-v1'
 const providerType = 'application/vnd.terra.tiles-v2'
@@ -34,7 +36,7 @@ function pathsFor(body) {
   if (tiles?.every(t => geodetic(t.join('/') + '.jpg',17))) return tiles.map(t => endpoint + t.join('/') + '.jpg')
 }
 
-function readTile(url, agent, outstanding, signal) {
+function readTile(url, agent, outstanding, signal, timeout = idleMs) {
   return new Promise(resolve => {
     const request = http.get(url, {
       signal, agent, headers: {'user-agent': 'TerraWorkstationWeb/20261006', accept: 'image/jpeg'}
@@ -43,12 +45,12 @@ function readTile(url, agent, outstanding, signal) {
     let result
     // One attempt. The SDK owns retries and observes a per-tile status.
     const expire = () => { result = {status:504}; request.destroy() }
-    const connectDeadline = setTimeout(expire, idleMs)
+    const connectDeadline = setTimeout(expire, timeout)
     request.once('socket', socket => {
       if (socket.connecting) socket.once('connect', () => clearTimeout(connectDeadline))
       else clearTimeout(connectDeadline)
     })
-    request.setTimeout(idleMs, expire)
+    request.setTimeout(timeout, expire)
     request.on('response', response => {
       const status = response.statusCode, headers = response.headers
       response.on('error', () => request.destroy())
@@ -78,21 +80,27 @@ function readTile(url, agent, outstanding, signal) {
   })
 }
 
-function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}, onRequest} = {}) {
+function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}, onRequest, tiandituClient} = {}) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 64)
     throw Error('Invalid imagery concurrency')
   const cache = tileCache(env)
+  // Only the public deployment may contact WMTS. Workstations and isolated
+  // fixtures always use their fixed HTTP upstream, even with an inherited key.
+  const wmts = env.TERRA_IMAGERY_PUBLIC_ORIGIN && (tiandituClient || httpsClient(outstanding,new Set(),{}))
   const agent = new http.Agent({keepAlive:true, maxSockets:concurrency, maxFreeSockets:4})
   const sessions = new Set(), routes = []
   const stats = {active:0, batches:0, pending:0, perSource:cache.stats}
   function register(prefix, id, max) {
-    const provider = max === undefined
+    const provider = max === undefined, v2 = provider || prefix === mercator
     const counts = cache.stats[id]
     counts.batches = counts.tiles = counts.gets = 0
-    routes.push({prefix,id,max,provider,counts,active:0,estimate:0,samples:0,
-      type:provider ? providerType : contentType})
+    routes.push({prefix,id,max,provider,v2,counts,active:0,estimate:0,samples:0,
+      type:v2 ? providerType : contentType})
   }
   register(endpoint,'tianditu-img-c',17)
+  register(mercator,'tianditu-img-w',18)
+  Object.assign(cache.stats['tianditu-img-w'], {reused:0, reusedResets:0, timeouts:0,
+    connectTimeouts:0, headerTimeouts:0, bodyTimeouts:0})
   register(blue,'blue-marble',7)
   if (aerial) {
     for (const id of ['bing-aerial','esri-world-imagery']) register(aerial.root + id + '/',id)
@@ -100,20 +108,43 @@ function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}
   function routeFor(req) {
     return routes.find(route => req.url.startsWith(route.prefix))
   }
+  const manifestRoute = /^\/terra\/v1\/imagery\/(tianditu-img-[cw])\/manifest$/
   function accepts(req) {
+    if ((req.method === 'GET' || req.method === 'HEAD') && manifestRoute.test(req.url)) return true
+    if (req.method === 'HEAD') return req.url.startsWith(mercator)
     if (!['GET','POST'].includes(req.method)) return false
     const route = routeFor(req)
-    return !!route && (route.provider || req.url !== route.prefix + 'manifest')
+    return !!route && (route.v2 || req.url !== route.prefix + 'manifest')
   }
   function prepare(route, tile, quad) {
     if (!tile) return {status:400}
     if (route.provider) return aerial.prepare(route.id,tile,quad)
-    const path = tile.join('/') + '.jpg'
-    if (!geodetic(path,route.max)) return {status:400}
+    const path = typeof tile === 'string' ? tile : tile.join('/') + '.jpg'
+    const w = route.prefix === mercator
+    if (w) {
+      const address = parseTilePath(mercator + path)
+      if (!address) return {status:400}
+      if (wmts) {
+        if (!env.TIANDITU_TOKEN) return {status:503}
+        const target = new URL(upstreamUrl(address, env.TIANDITU_TOKEN))
+        const load = async signal => {
+          try {
+            const reply = await wmts.request(target,tileLimit,signal,route.id,route.counts)
+            if (/^image\/jpg(?:\s*;|$)/i.test(reply.headers['content-type']))
+              return responseTile({...reply, headers:{...reply.headers,'content-type':'image/jpeg'}})
+            return responseTile(reply)
+          } catch (error) { return {status:error?.code === 'ETIMEDOUT' ? 504 : 502} }
+        }
+        return {run(signal,bypass) {
+          onRequest?.()
+          return cache.read(route.id,target.href,load,signal,bypass)
+        }}
+      }
+    } else if (!geodetic(path,route.max)) return {status:400}
     const url = new URL(route.prefix + path, origin)
     return {run(signal,bypass) {
       onRequest?.()
-      return cache.read(route.id,url.href,s => readTile(url,agent,outstanding,s),signal,bypass)
+      return cache.read(route.id,url.href,s => readTile(url,agent,outstanding,s,w ? 15000 : idleMs),signal,bypass)
     }}
   }
 
@@ -121,16 +152,16 @@ function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}
     if (!sessions.has(batch)) return
     const {status, data} = tile, {route,res} = batch
     if (data) route.estimate += (data.length - route.estimate) / Math.min(8, ++route.samples)
-    if (!batch.post) return sendTile(batch.req,res,tile,route.provider ? '2' : '1')
+    if (!batch.post) return sendTile(batch.req,res,tile,route.v2 ? '2' : '1',!route.provider)
     // v2 keeps the v1 status framing and adds Retry-After in seconds. A
     // provider's no-tile/blank-tile was already converted into a 410.
-    const header = Buffer.alloc(route.provider ? 20 : 16)
+    const header = Buffer.alloc(route.v2 ? 20 : 16)
     header.writeUInt16LE(i)
     header.writeUInt16LE(status, 2)
     header.writeUInt32LE(data?.length || 0, 4)
     header.writeUInt32LE(Math.round((started - batch.start) * 1000), 8)
     header.writeUInt32LE(Math.round((performance.now() - batch.start) * 1000), 12)
-    if (route.provider) header.writeUInt32LE(tile.retry ?? 0xffffffff, 16)
+    if (route.v2) header.writeUInt32LE(tile.retry ?? 0xffffffff, 16)
     res.cork()
     if (!res.write(header)) batch.paused = true
     if (data && !res.write(data)) batch.paused = true
@@ -146,7 +177,7 @@ function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}
     const r = b.route
     // Keep the adaptive window independent across sources. Large transfers
     // from one view must not stall another provider or a root GET.
-    if (r.provider && r.active >= 12) return false
+    if (r.v2 && r.active >= 12) return false
     const slots = r.samples >= 4 ? Math.max(1, Math.floor(windowBytes / r.estimate)) : 8
     return !b.post || r.active < slots
   }
@@ -176,6 +207,11 @@ function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}
   }
 
   function handle(req, res) {
+    const manifest = manifestRoute.exec(req.url)
+    if (manifest && accepts(req)) {
+      const base = env.TERRA_IMAGERY_PUBLIC_ORIGIN || 'http://' + req.headers.host
+      return sendImageryManifest(res, TIANDITU_PROFILES[manifest[1]], base, req.method === 'HEAD')
+    }
     const route = routeFor(req), post = req.method === 'POST'
     const reject = code => { req.resume(); res.writeHead(code, {'Cache-Control':'no-store'}); res.end() }
     if (!route || !accepts(req)) return reject(404)
@@ -215,7 +251,7 @@ function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}
       // img-c historically accepts both forms. Normalize before building
       // the upstream URL so equivalent requests share a single cache key.
       const tilePath = route.prefix === endpoint && !path.endsWith('.jpg') ? path + '.jpg' : path
-      const coords = route.provider ? coordinates(tilePath) : geodetic(tilePath,route.max)
+      const coords = route.provider ? coordinates(tilePath) : route.prefix === mercator ? tilePath : geodetic(tilePath,route.max)
       const job = prepare(route, coords, !tilePath.includes('/'))
       if (job.status) return reject(job.status)
       b.jobs = [job]
@@ -258,6 +294,7 @@ function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}
       b.res.destroy()
     }
     agent.destroy()
+    if (wmts) wmts.close()
     return cache.close()
   }}
 }
