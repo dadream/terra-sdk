@@ -194,18 +194,21 @@ function workstationAerial(env, upstream, tools = {}) {
   if (origin) {
     const url = new URL(origin)
     if (url.origin !== origin || !['https:','http:'].includes(url.protocol)) throw Error('Invalid public origin')
-    // Only official HTTPS providers can join a public instance. Ignore all
-    // workstation-only settings, including CONNECT and the local Bing template.
+    // Prefer authenticated discovery when configured. Never fall back to
+    // another provider mode on authentication failure. Omit local settings,
+    // including CONNECT and the workstation template.
     env = {TERRA_LOCAL_BING:env.BING_MAPS_KEY ? 'metadata' : undefined,
       BING_MAPS_KEY:env.BING_MAPS_KEY, TERRA_BING_LABELS:env.TERRA_BING_LABELS,
+      TERRA_BING_AERIAL_GENERATION:env.BING_MAPS_KEY ? undefined : env.TERRA_BING_AERIAL_GENERATION,
       TERRA_ESRI_MAPSERVER:env.TERRA_ESRI_MAPSERVER, TERRA_ESRI_TOKEN:env.TERRA_ESRI_TOKEN}
   }
   const sources = aerialSources(env, tools.read, root)
   const active = new Set(), sockets = new Set(), ready = new Map(), pending = new Map()
   const client = tools.client || httpsClient(upstream, sockets, env)
   const enabled = Array.from(sources.keys())
-  const modes = Object.fromEntries(enabled.map(id => [id, id === 'bing-aerial'
-    ? (env.TERRA_LOCAL_BING === 'powermap' ? 'local-template' : 'metadata') : 'xyz']))
+  const bingMode = env.TERRA_LOCAL_BING === 'powermap' ? 'local-template' :
+    origin && env.TERRA_BING_AERIAL_GENERATION ? 'fixed-aerial' : 'metadata'
+  const modes = Object.fromEntries(enabled.map(id => [id, id === 'bing-aerial' ? bingMode : 'xyz']))
   const started = Date.now()
   const perSource = Object.fromEntries(enabled.map(id => [id, {discovery: 0, tiles: 0,
     images: 0, bytes: 0, missing: 0, denied: 0, rateLimited: 0, cancelled: 0, errors: 0,
@@ -261,14 +264,16 @@ function workstationAerial(env, upstream, tools = {}) {
     finally { signal.removeEventListener('abort', cancel) }
   }
 
-  // Numeric coordinates are validated and resolved against the current
-  // metadata on the server. Only the provider's fixed target reaches HTTPS.
+  // The SDK allows wrapping longitudes. The wire format requires canonical
+  // coordinates for both individual requests and binary batch records.
   function prepare(id, tile, quad) {
     const provider = ready.get(id)
     if (!sources.has(id)) return {status:404}
     if (!provider) return {status:409}
     if (!tile || quad !== undefined && (provider.description.kind === 'metadata') !== quad)
       return {status:400}
+    const n = 2 ** tile[0]
+    if (tile[1] >= n || tile[2] >= n) return {status:400}
     let target
     try { target = provider.resolve(...tile) } catch { return {status:400} }
     const counts = perSource[id]

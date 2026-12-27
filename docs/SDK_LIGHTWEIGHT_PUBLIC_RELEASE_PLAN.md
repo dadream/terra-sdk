@@ -187,6 +187,7 @@ const viewer = await TerraViewer.create({
 | `createBingMapsImagerySource({ id, metadata, culture })` | 接收宿主提供的官方 [Imagery Metadata JSON](https://learn.microsoft.com/en-us/bingmaps/rest-services/imagery/imagery-metadata) 或支持取消的异步加载器，返回 `Promise<ImagerySource>` | 这是 Terra 的适配接口。按 `resourceSets[].resources[]` 解析有效瓦片模板、子域、尺寸、`zoomMin/zoomMax`、版权和提供商覆盖区。拒绝无模板、无效层级和未解析占位符。宿主负责获授权的元数据请求 |
 | Esri World Imagery | 复用 XYZ 工厂和 `MapServer/tile/{z}/{y}/{x}`。从服务描述确定投影、瓦片尺寸、有效层级和署名 | 认证按实际端点和宿主配置。[Esri 开发者示例](https://developers.arcgis.com/openlayers/maps/raster-tile-basemaps/display-multiple-basemap-layers/)使用访问令牌，不能预设任何环境下均可匿名使用。无需新增专属核心类 |
 | 本机 PowerMap 联调 | 本地代理输出同源模板和可公开的署名信息，走通用工厂。只有符合官方格式的元数据才走 Bing 工厂 | PowerMap 的历史主机、地区配置、分片规则、`it`、`shading` 等改写仅在本机测试代理处理。不得进入 `sdk/js`、通用平台适配器、公开示例或发行包 |
+| 49 同源测试 | [网关配置](../deploy/lighthouse/gateway/README.md) 可显式固定无标注 Aerial 数字代号，浏览器按 EPSG:3857 XYZ 消费 | 仅服务端将坐标转为 QuadKey 并选择 HTTPS 分片。无本机应用文件、任意上游地址或客户端密钥。此模式单独标记为 `fixed-aerial` |
 
 **分别验证两条 Bing 路径。** 离线用合成的官方结构 JSON 验证工厂、错误分类和动态署名。本机用已配置的 PowerMap Aerial 路由验证真实图像。固定模板实测不能证明已通过官方元数据在线发现，报告单列 `metadata` 或 `local-template`。对外提供的示例只使用宿主授权配置。以下接口让两个源共用同一套切换流程，宿主负责元数据和瓦片服务访问。
 

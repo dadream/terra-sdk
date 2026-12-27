@@ -32,7 +32,7 @@ umask 077
 } > .env
 # Optional credentials are supplied only on the server.
 if sudo -n test -f /opt/terra/gateway.env; then
-  sudo -n grep -E '^(BING_MAPS_KEY|TERRA_ESRI_TOKEN)=' /opt/terra/gateway.env >> .env || true
+  sudo -n awk '/^(BING_MAPS_KEY|TERRA_ESRI_TOKEN|TERRA_BING_AERIAL_GENERATION)=/ {print}' /opt/terra/gateway.env >> .env
 fi
 compose=(sudo -n docker compose --project-name "$name" --env-file .env -f compose.yaml)
 "${compose[@]}" config --quiet

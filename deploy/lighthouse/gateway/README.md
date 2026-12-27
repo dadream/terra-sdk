@@ -19,7 +19,11 @@
 
 ## 代理配置
 
-公网入口沿用当前 `TERRA_PUBLIC_ORIGIN` 的 HTTP IP，同源航拍只在该入口启用。天地图密钥仍由既有影像容器管理。Esri 使用 `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}` 并请求 `blankTile=false`。如有正式授权，部署管理员可在服务器私有文件 `/opt/terra/gateway.env` 配置 `BING_MAPS_KEY` 或 `TERRA_ESRI_TOKEN`，新候选自动读取。没有正式密钥时公开站点隐藏 Bing。模板文件不入包。
+公网入口沿用当前 `TERRA_PUBLIC_ORIGIN` 的 HTTP IP，同源航拍只在该入口启用。天地图密钥仍由既有影像容器管理。Esri 使用 `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}` 并请求 `blankTile=false`。可在服务器私有文件 `/opt/terra/gateway.env` 配置 `TERRA_ESRI_TOKEN` 和以下 Bing 选项。每项单行赋值一次，省略未启用的变量。文件由 root 持有，权限 0600。新候选读取该文件，回滚只恢复路由和站点，持久配置需独立维护。
+
+1. 设置 `BING_MAPS_KEY` 时优先通过官方元数据发现图层。认证失败直接报告，不切换到其他来源。
+2. 49 的测试方式为单独指定 `TERRA_BING_AERIAL_GENERATION`，取与本机无标注 Aerial 一致的正整数版本号（1 到 9 位）。仅网关拼接 HTTPS 四分片 QuadKey 请求，范围为 1 到 19 级。此方式不需要额外令牌，版本过期时需重查并重新发布。它使用固定署名，不提供官方元数据的动态提供商列表。
+3. 两项均省略时隐藏 Bing。启用时可打开 `/demo/globe/?imagery=bing-aerial`。浏览器只访问同源描述、单片和 v2 批流。候选和切换后均验证配置、菜单、描述、首片 JPEG 与批流一致性。切换版本后建议用新浏览器配置核验，避免已有浏览器私有缓存干扰结果。
 
 工作站保留 `terra-sdk-web-local.service` 及既有 `public-sdk.conf`。将本目录 `18766-cache.conf` 安装到用户服务同名的 `.service.d/`，执行 `systemctl --user daemon-reload` 和 `systemctl --user restart terra-sdk-web-local.service`。服务在私有挂载中构建站点。保留原本机专用 Bing 适配器与 Esri 网络策略。回退前保留旧站点及对应的已验证 SDK 快照。查看 `/__local/imagery/status` 仅能使用本机回环地址。
 
@@ -46,4 +50,4 @@ scripts/with_public_output.sh python3 -B scripts/verify_gateway_demo.py --live-1
   --source blue-marble --execution direct --scenario initial --transport get --bootstrap off
 ```
 
-分别替换为 `bing-aerial` 和 `esri-world-imagery` 核对 v2。检查浏览器退出、临时目录删除、资源归还、上游连接为零及控制面连续 3 秒无新增请求。保留失败样本，分别报告功能、真实耗时和固定回放结果。
+分别替换为 `bing-aerial` 和 `esri-world-imagery` 核对 v2。使用 `--scenario revisit` 验证同一 Viewer 先进入青海上空的远景，再前往泰安 45 km、6 km，最后返回原视角。每一步均校验地形与影像精度、独立存储上限、待重建高度数和容量停止计数。长路径与取消压力由离线 `tests/js/terrain_storage_navigation_test.js` 承担。检查浏览器退出、临时目录删除、资源归还、上游连接为零及控制面连续 3 秒无新增请求。保留失败样本，分别报告功能、真实耗时和固定回放结果。

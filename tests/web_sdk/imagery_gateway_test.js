@@ -6,7 +6,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const http = require('node:http')
-const {once} = require('node:events')
+const {EventEmitter, once} = require('node:events')
 const {execFileSync} = require('node:child_process')
 const {setTimeout: wait} = require('node:timers/promises')
 const {workstationAerial} = require('../../scripts/workstation_aerial')
@@ -105,6 +105,114 @@ async function cacheBehavior(dir) {
   await memory.close()
 }
 
+async function bingModeIsolation() {
+  const cache = tileCache(), host = 'gateway.example.invalid', id = 'bing-aerial'
+  let requests = 0
+  const client = {close() {}, async request(target) {
+    ++requests
+    if (target.pathname.includes('/Metadata/')) return {status:403, data:Buffer.from(secret)}
+    return tile
+  }}
+  // Share one cache across independent deployments and a rollback.
+  async function open(generation, key) {
+    const api = workstationAerial({TERRA_IMAGERY_PUBLIC_ORIGIN:'https://' + host,
+      TERRA_BING_AERIAL_GENERATION:generation, BING_MAPS_KEY:key}, new Set(), {client,read:assert.fail})
+    try {
+      const req = Object.assign(new EventEmitter(), {method:'GET',headers:{host},url:api.root + id})
+      const res = Object.assign(new EventEmitter(), {
+        writeHead(status) { this.status = status }, end(body) { this.body = body }
+      })
+      await api.handle(req,res)
+      assert(!res.body.includes(secret))
+      const job = api.prepare(id,[1,0,0])
+      if (key) {
+        assert.equal(res.status,403)
+        assert.equal(job.status,409)
+        return
+      }
+      assert.equal(res.status,200)
+      return (await job.run(new AbortController().signal,cache)).cache
+    } finally { api.close() }
+  }
+  try {
+    assert.equal(await open('1'),'miss')
+    assert.equal(await open('2'),'miss')
+    assert.equal(await open('1'),'memory')
+    await open('1',secret)
+    assert.equal(requests,3)
+  } finally { await cache.close() }
+}
+
+async function fixedAerialBehavior() {
+  const id = 'bing-aerial', generation = '987654321', pending = new Set(), calls = []
+  const tools = {read:assert.fail, client:{close() {}, async request(target) {
+    calls.push(target)
+    return tile
+  }}}
+  let gateway, aerial
+  const server = http.createServer((req,res) => gateway.accepts(req)
+    ? gateway.handle(req,res) : aerial.handle(req,res))
+  try {
+    const origin = await listen(server)
+    const env = {TERRA_IMAGERY_PUBLIC_ORIGIN:origin, TERRA_BING_AERIAL_GENERATION:generation,
+      TERRA_LOCAL_BING:'powermap', TERRA_BING_HTTPS_PROXY:'invalid', TERRA_BING_LABELS:'1',
+      TERRA_BING_MAX_LEVEL:'4', TERRA_BING_ATTRIBUTION:secret, TERRA_ESRI_TOKEN:secret}
+    for (const invalid of ['0','012','-1','1.2',' 2','3\n','1234567890','123&token=' + secret,'https://example.invalid'])
+      assert.throws(() => workstationAerial({...env, TERRA_BING_AERIAL_GENERATION:invalid}, pending, tools),
+        {message:'Invalid Bing Aerial generation'})
+    const local = workstationAerial({TERRA_BING_AERIAL_GENERATION:generation}, pending, tools)
+    assert.equal(local.prepare(id,[1,0,0]).status,404)
+    local.close()
+    aerial = workstationAerial(env, pending, tools)
+    gateway = imageryGateway(origin,pending,8,{aerial,env})
+    const base = origin + aerial.root + id
+    const descriptor = await fetch(base)
+    assert.equal(descriptor.status,200)
+    assert.equal(descriptor.headers.get('cache-control'),'no-store')
+    assert.deepEqual(await descriptor.json(), {kind:'xyz', options:{id, projection:'EPSG:3857',
+      url:aerial.root + id + '/{z}/{x}/{y}', minimumLevel:1, maximumLevel:19, tileSize:256,
+      attribution:'© Microsoft Bing'}})
+    assert.equal(calls.length,0)
+    const headers = {origin, 'content-type':providerType}
+    const post = body => fetch(base + '/batch',{method:'POST',headers,body})
+    for (const suffix of ['/0','/0/0/0','/20/1/2','/1/0/0?src=bad'])
+      assert.equal((await fetch(base + suffix)).status,400)
+    for (const values of [[0,0,0],[1,2,0],[1,0,2],[20,0,0]]) {
+      const record = Buffer.alloc(12)
+      values.forEach((v,i) => record.writeUInt32LE(v,i * 4))
+      assert.equal((await post(record)).status,400)
+    }
+    assert.equal(calls.length,0)
+    const root = await fetch(base + '/1/0/0')
+    assert.equal(root.headers.get('x-terra-imagery-stream'),'2')
+    assert.equal(root.headers.get('x-terra-cache'),'miss')
+    assert.equal((await root.arrayBuffer()).byteLength,image.length)
+    const body = Buffer.alloc(12 * 6)
+    const tiles = [[1,0,0],[1,1,0],[1,0,1],[1,1,1],[3,3,5],[19,524287,0]]
+    tiles.flat().forEach((v,i) => body.writeUInt32LE(v,i * 4))
+    const stream = await post(body)
+    assert.equal(stream.status,200)
+    assert.equal(stream.headers.get('content-type'),providerType)
+    assert.equal((await stream.arrayBuffer()).byteLength,tiles.length * (20 + image.length))
+    assert.equal(gateway.stats.perSource[id].memoryHits,1)
+    assert.equal(calls.length,tiles.length)
+    const expected = new Set(['0','1','2','3','213','1'.repeat(19)])
+    for (const target of calls) {
+      const key = /^\/tiles\/a([0-3]+)\.jpeg$/.exec(target.pathname)?.[1]
+      assert(expected.delete(key))
+      assert(target.protocol === 'https:' && target.hostname === 'ecn.t' + key.at(-1) + '.tiles.virtualearth.net')
+      assert(!target.username && !target.password && !target.port && !target.hash)
+      assert(target.search === '?g=' + generation)
+    }
+    assert(!expected.size)
+  } finally {
+    await gateway?.close()
+    aerial?.close()
+    await close(server)
+    assert.equal(pending.size,0)
+  }
+}
+
 async function gatewayBehavior() {
   const calls = [], json = body => ({status:200,data:Buffer.from(JSON.stringify(body))})
   const client = {close() {}, async request(url) {
@@ -139,7 +247,7 @@ async function gatewayBehavior() {
     const disallowed = workstationAerial({...env,BING_MAPS_KEY:''},pending,{client,read:assert.fail})
     assert.deepEqual(disallowed.options({headers:{host:new URL(origin).host}}),['esri-world-imagery'])
     disallowed.close()
-    aerial = workstationAerial(env,pending,{client,read:assert.fail})
+    aerial = workstationAerial({...env,TERRA_BING_AERIAL_GENERATION:'1'},pending,{client,read:assert.fail})
     gateway = imageryGateway(src,pending,16,{aerial})
     assert.equal((await fetch(origin + '/__local/imagery/status')).status,404)
     assert.equal((await fetch(origin + aerial.root + 'status')).status,404)
@@ -257,10 +365,12 @@ async function main() {
   const dir = await fs.mkdtemp(path.join(output,'imagery-gateway-'))
   try {
     await cacheBehavior(dir)
+    await bingModeIsolation()
+    await fixedAerialBehavior()
     await gatewayBehavior()
   } finally {
     await fs.rm(dir,{recursive:true,force:true})
   }
-  console.log('Four-source stream negotiation, cache isolation, disk integrity, dedup, placeholders and retry passed')
+  console.log('Four-source streaming, Bing discovery and fixed generation, cache isolation, disk integrity, dedup, placeholders and retry passed')
 }
 main().catch(e => { console.error(e); process.exitCode = 1 })

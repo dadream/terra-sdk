@@ -18,13 +18,13 @@ def verify(host, port, origin, candidate):
     parsed = urlsplit(origin)
     assert parsed.scheme == 'http' and parsed.netloc == '49.233.185.96'
 
-    def fetch(route, status=200, *, tag=None, body=None):
+    def fetch(route, status=200, *, tag=None, body=None, stream=1):
         headers = {'Host': parsed.netloc, 'Connection': 'close', 'Accept-Encoding': 'identity'}
         if tag:
             headers['If-None-Match'] = tag
         if body:
-            headers.update({'Origin': origin, 'Content-Type': 'application/vnd.terra.tiles-v1'})
-        conn = http.client.HTTPConnection(host, port, timeout=8)
+            headers.update({'Origin': origin, 'Content-Type': f'application/vnd.terra.tiles-v{stream}'})
+        conn = http.client.HTTPConnection(host, port, timeout=15)
         try:
             conn.request('POST' if body else 'GET', route, body=body, headers=headers)
             with conn.getresponse() as response:
@@ -36,7 +36,8 @@ def verify(host, port, origin, candidate):
             conn.close()
 
     for asset in ('/assets/release.json', '/assets/terra_sdk.wasm', '/assets/terra_worker.js',
-                  '/assets/terra_browser_bundle.js', '/demo/app.js', '/demo/imagery_stream.js'):
+                  '/assets/terra_browser_bundle.js', '/site.js', '/demo/app.js', '/demo/viewer_status.js',
+                  '/demo/imagery_stream.js'):
         assert fetch(asset)[0] == Path('site' + asset).read_bytes(), asset
     release = json.loads(Path('site/assets/release.json').read_bytes())
     for key in ('web', 'source', 'npm'):
@@ -84,7 +85,25 @@ def verify(host, port, origin, candidate):
     assert tile.startswith(b'\xff\xd8') and headers['x-terra-imagery-stream'] == '1'
     stream, _ = fetch(layer + 'batch', body=struct.pack('<III', 0, 0, 0))
     assert struct.unpack_from('<HHI', stream) == (0, 200, len(tile)) and stream[16:] == tile
-    print(json.dumps(dict(passed=True, candidate=candidate, runtime=release['runtime']['id'],
+    bing = b'bing-aerial' in html
+    with Path('.env').open() as settings:
+        configured = {k for k, _, v in (line.partition('=') for line in settings)
+                      if k in ('BING_MAPS_KEY', 'TERRA_BING_AERIAL_GENERATION') and v.strip()}
+    assert bing == bool(configured), 'Bing configuration does not match the demo'
+    if bing:
+        path = '/terra/v1/imagery/aerial/bing-aerial'
+        description = json.loads(fetch(path)[0])
+        assert description['options']['id'] == 'bing-aerial'
+        assert description['kind'] == ('metadata' if 'BING_MAPS_KEY' in configured else 'xyz')
+        if description['kind'] == 'xyz':
+            assert description['options']['url'] == path + '/{z}/{x}/{y}'
+        address = '/0' if description['kind'] == 'metadata' else '/1/0/0'
+        image, fields = fetch(path + address)
+        assert fields['x-terra-imagery-stream'] == '2' and image.startswith(b'\xff\xd8')
+        frames, fields = fetch(path + '/batch', body=struct.pack('<III', 1, 0, 0), stream=2)
+        assert fields['content-type'] == 'application/vnd.terra.tiles-v2'
+        assert struct.unpack_from('<HHI', frames) == (0, 200, len(image)) and frames[20:] == image
+    print(json.dumps(dict(passed=True, candidate=candidate, bing=bing, runtime=release['runtime']['id'],
                           datasetRevision=value['content_revision'], bootstrapBytes=len(data),
                           records=len(deck), maximum=summary['max_reconstructable_level'])))
 

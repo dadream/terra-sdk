@@ -1,8 +1,7 @@
 'use strict'
 
-// Private workstation providers. Never execute an application script or send
-// its contents, raw metadata, authenticated URLs or exceptions to a browser.
-const fs = require('fs')
+// Only sanitized provider descriptors reach the browser. The workstation
+// template reader is never loaded by the public gateway.
 const {createXyzImagerySource, createBingMapsImagerySource} = require('../sdk/js/imagery/terra_imagery_adapter')
 
 const root = '/__local/imagery/'
@@ -28,6 +27,23 @@ function publicXyz(id, minimumLevel, maximumLevel, tileSize, attribution, prefix
     minimumLevel, maximumLevel, tileSize, attribution: credit(attribution)}
   createXyzImagerySource(options)
   return options
+}
+
+// A deployment can pin a generation of the unlabeled Aerial layer. Only
+// the number is configurable. No upstream URL, credentials or proxy are
+// supplied by the browser or inherited from the workstation profile.
+function fixedAerial(generation, prefix) {
+  if (typeof generation !== 'string' || !/^[1-9]\d{0,8}$/.test(generation))
+    throw Error('Invalid Bing Aerial generation')
+  const options = publicXyz(bing, 1, 19, 256, '© Microsoft Bing', prefix)
+  const source = createXyzImagerySource({...options, url:'/tiles/a{quadkey}.jpeg'})
+  return {description:{kind:'xyz', options}, resolve(z, x, y) {
+    const path = source.resolveTile({level:z - 1, matrix:z, column:x, row:y})
+    const shard = (x & 1) + ((y & 1) << 1)
+    const target = bingUrl('https://ecn.t' + shard + '.tiles.virtualearth.net' + path)
+    target.searchParams.set('g', generation)
+    return target
+  }}
 }
 
 async function metadata(env, discover, prefix) {
@@ -89,11 +105,15 @@ async function worldImagery(env, discover, prefix) {
   }}
 }
 
-function aerialSources(env, read = fs.readFileSync, prefix = root) {
+function aerialSources(env, read, prefix = root) {
   const sources = new Map()
   if (prefix === root && env.TERRA_LOCAL_BING === 'powermap') sources.set(bing, () =>
-    require('./workstation_bing_local')(env, read, {bingUrl, publicXyz, invalid}))
+    require('./workstation_bing_local')(env, read || require('node:fs').readFileSync, {bingUrl, publicXyz, invalid}))
   if (env.TERRA_LOCAL_BING === 'metadata') sources.set(bing, discover => metadata(env, discover, prefix))
+  else if (prefix !== root && env.TERRA_BING_AERIAL_GENERATION) {
+    const provider = fixedAerial(env.TERRA_BING_AERIAL_GENERATION, prefix)
+    sources.set(bing, () => provider)
+  }
   if (env.TERRA_ESRI_MAPSERVER) sources.set(esri, discover => worldImagery(env, discover, prefix))
   return sources
 }
