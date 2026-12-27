@@ -209,6 +209,7 @@ async function webEntries(root, entries, wasmBytes) {
   const esm = `const scope = {};
 ${factory}(scope);
 const api = scope.TerraWebSdk.viewer
+export const {resolveImageryProfile} = scope.TerraWebSdk.imagery
 export const {TerraViewerError, bindInteraction, createTmsImagerySource, createWmtsImagerySource,
   createXyzImagerySource, createBingMapsImagerySource} = api
 export class TerraViewer extends api.TerraViewer {

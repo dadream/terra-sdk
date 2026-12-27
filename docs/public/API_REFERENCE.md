@@ -35,10 +35,11 @@ canvas.addEventListener('click', onClick)
 
 | 入口 | 用途 |
 | --- | --- |
-| `TerraViewer.create(options)` | 异步初始化。必填画布、模式与视口。选择已有地形，或 Globe 下显式传 `terrain: false` 和影像 |
+| `TerraViewer.create(options)` | 异步初始化。必填画布、模式与视口。Globe 下可传 `terrain: false` 使用参考球面，传 `imagery: false` 关闭影像 |
 | `bindInteraction(viewer, canvas)` | 绑定浏览器输入。自定义控制器可投递 `interaction.begin/update/end/cancel`，避免重复绑定 |
 | `viewer.camera` | `getView/setView`、`flyTo/showGlobe`、`zoomBy/panBy/orbitBy`、`setTilt/topDown/northUp`、`playRoute`、`stopMotion` |
-| `viewer.imagery.setSource(source)` | 切换已初始化的图源。实际生效与请求状态分别见 `getStatus().imageryId`、`requestedImageryId` |
+| `resolveImageryProfile(name, credential, textureId, proxyOrigin)` | 内置 `tianditu-img-c`、`tianditu-img-w` 和 `blue-marble`。参见[矩阵与服务路径](DATA_AND_IMAGERY.md) |
+| `viewer.imagery.setSource(source)` | 切换图源。Globe 传 `false` 切至仅地形，状态 ID 为 `none`。实际生效与请求状态分别见 `getStatus().imageryId`、`requestedImageryId` |
 | `viewer.setPois / clearPois / pickPoi` | 更新、清空与拾取兴趣点 |
 | `viewer.setRoute / getRouteView / clearRoute` | 显示、取景与清除路线 |
 | `viewer.pause / resume / resize` | 处理后台、恢复、尺寸及 DPR 变化 |

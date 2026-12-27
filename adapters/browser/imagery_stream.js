@@ -9,6 +9,7 @@
   const media = 'application/vnd.terra.tiles-v1'
   const providerMedia = 'application/vnd.terra.tiles-v2'
   const route = '/terra/v1/imagery/tianditu/img-c/'
+  const mercator = '/terra/v1/imagery/tianditu/img-w/'
   const blue = '/terra/v1/imagery/blue-marble/'
 
   function enableImageryStream(transport, platform, origin, options) {
@@ -17,7 +18,7 @@
     // The browser also enforces same-origin on the actual POST.
     if (!origin || !(service === origin || options.fetchTextures && service === 'http://127.0.0.1') ||
         options.maximumTextureRequests !== undefined || options.cacheMode && options.cacheMode !== 'default') return
-    const paths = [route, blue]
+    const paths = [route, blue, mercator]
     for (const prefix of ['/__local/imagery/', '/terra/v1/imagery/aerial/'])
       for (const id of ['bing-aerial','esri-world-imagery']) paths.push(prefix + id + '/')
     const roots = paths.flatMap(path => [service + path,path])
@@ -59,10 +60,13 @@
       for (const c of rest) { x = 2 * x + (c & 1); y = 2 * y + (c >> 1) }
       return [rest.length,x,y]
     }
-    if (!aerial && !rest.endsWith('.jpg')) return
-    const path = aerial ? rest : rest.slice(0,-4)
+    const wmts = root.endsWith(mercator)
+    const jpeg = !aerial || wmts
+    if (jpeg && !rest.endsWith('.jpg')) return
+    const path = jpeg ? rest.slice(0,-4) : rest
     if (!/^(0|[1-9]\d?)\/(0|[1-9]\d{0,8})\/(0|[1-9]\d{0,8})$/.test(path)) return
     const [z,x,y] = path.split('/').map(Number)
+    if (wmts && (z < 1 || z > 18)) return
     if (z <= (aerial ? 28 : root.endsWith(blue) ? 7 : 17) &&
         x < 2 ** (z + (aerial ? 0 : 1)) && y < 2 ** z) return [z,x,y]
   }

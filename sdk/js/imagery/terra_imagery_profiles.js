@@ -5,6 +5,7 @@ const common = require('../core/viewer_common')
 const PLANAR_1K_PROFILE = 'ps-1k'
 const BLUE_MARBLE_PROFILE = 'blue-marble'
 const TIANDITU_IMG_C_PROFILE = 'tianditu-img-c'
+const TIANDITU_IMG_W_PROFILE = 'tianditu-img-w'
 const TIANDITU_PROFILE_STORAGE_KEY = 'terra.imageryProfile'
 const TIANDITU_TOKEN_STORAGE_KEY = 'terra.tiandituToken'
 const BLUE_MARBLE_ATTRIBUTION = 'Imagery: NASA Blue Marble'
@@ -26,6 +27,7 @@ const PLANAR_1K_TEXTURE = {
 
 const BLUE_MARBLE_TEXTURE = {
   id: BLUE_MARBLE_PROFILE,
+  crs: 'EPSG:4326',
   kind: 'global-geodetic',
   url_template: 'https://invalid.example/terra/v1/imagery/blue-marble/{z}/{x}/{y}.jpg',
   minimum_level: 0,
@@ -40,6 +42,7 @@ const BLUE_MARBLE_TEXTURE = {
 
 const TIANDITU_TEXTURE = {
   id: TIANDITU_IMG_C_PROFILE,
+  crs: 'EPSG:4490',
   kind: 'global-geodetic',
   url_template: 'https://t{s}.tianditu.gov.cn/img_c/wmts',
   minimum_level: 0,
@@ -190,6 +193,24 @@ function resolveImageryProfile(
       urlForTile: null
     }
   }
+  if (name === TIANDITU_IMG_W_PROFILE) {
+    // Both Tianditu grids start at matrix 1. The Mercator route uses
+    // the service matrix directly, with four tiles at the first level.
+    const grid = {id: name, attribution: TIANDITU_ATTRIBUTION,
+      minimumLevel: 1, maximumLevel: 18, projection: 'EPSG:3857'}
+    const source = proxyOrigin ? createXyzImagerySource({...grid,
+      url: validateImageryOrigin(proxyOrigin) + '/terra/v1/imagery/tianditu/img-w/{z}/{x}/{y}.jpg'
+    }) : createWmtsImagerySource({...grid, layer: 'img', matrixSet: 'w', format: 'tiles',
+      url: 'https://t{s}.tianditu.gov.cn/img_w/wmts',
+      subdomains: ['0','1','2','3','4','5','6','7'], parameters: {tk: validateTiandituToken(credential)}})
+    // A generic XYZ source wraps longitudes. The WMTS proxy accepts only
+    // canonical TileCol values, exactly like the direct service.
+    const resolveTile = tile => {
+      common.invariant(tile.column >= 0 && tile.column < 2 ** tile.matrix, 'Invalid WMTS tile column')
+      return source.resolveTile(tile)
+    }
+    return {...source, textureId: name, resolveTile, urlForTile: resolveTile}
+  }
   if (name === TIANDITU_IMG_C_PROFILE) {
     let tileResolver
     if (proxyOrigin) {
@@ -225,6 +246,7 @@ module.exports = {
   PLANAR_1K_TEXTURE,
   TIANDITU_ATTRIBUTION,
   TIANDITU_IMG_C_PROFILE,
+  TIANDITU_IMG_W_PROFILE,
   TIANDITU_PROFILE_STORAGE_KEY,
   TIANDITU_TEXTURE,
   TIANDITU_TOKEN_STORAGE_KEY,

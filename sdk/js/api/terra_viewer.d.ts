@@ -295,11 +295,12 @@ export interface ViewerCreateOptions {
   mercatorParentOptimization?: boolean
   planarLevel?: number
   mode: ViewerMode
-  /** Globe only. Requires an explicit imagery source and no terrain manifest. */
+  /** Globe only. Requires an explicit imagery source or imagery: false and no terrain manifest. */
   terrain?: false
   dataset?: object
   manifest?: object
-  imagery?: ImagerySource
+  /** Omit for the manifest default. In globe mode, false renders shaded terrain without image tiles. */
+  imagery?: ImagerySource | false
   /** Browser only. A dedicated text node for visible imagery credits.
    * Defaults to a bottom-right overlay in the canvas's positioned parent. */
   attributionContainer?: {textContent: string | null}
@@ -476,7 +477,9 @@ export class TerraViewer {
   }
   readonly camera: CameraApi
   readonly interaction: InteractionApi
-  readonly imagery: { setSource(source: ImagerySource): void }
+  /** Pass false in globe mode to switch to shaded terrain without image tiles. */
+  readonly imagery: { setSource(source: ImagerySource | false): void }
+  setImagerySource(source: ImagerySource | false): void
   readonly environment: {
     getAtmosphere(): Required<AtmosphereOptions>
     setAtmosphere(options: AtmosphereOptions): Required<AtmosphereOptions>
@@ -527,6 +530,11 @@ export interface ImagerySourceOptions {
 }
 
 export function createTmsImagerySource(options: ImagerySourceOptions): ImagerySource
+/** Use a same-origin proxy for a built-in imagery source, or supply a client key for Tianditu WMTS. */
+export function resolveImageryProfile(name: 'tianditu-img-c' | 'tianditu-img-w', credential: string,
+  textureId?: string, proxyOrigin?: string): ImagerySource
+export function resolveImageryProfile(name: 'blue-marble' | 'tianditu-img-c' | 'tianditu-img-w', credential: string,
+  textureId: string, proxyOrigin: string): ImagerySource
 export interface XyzImagerySourceOptions {
   id: string
   /** HTTPS, loopback HTTP or root-relative. Use {z}, {x}, {y} in any order, or {quadkey}. */
@@ -657,7 +665,7 @@ export interface ViewerStatus {
   scene: SceneState
   cameraMotion: CameraMotionState | null
   cameraGround?: CameraTerrainState | null
-  /** The displayed imagery can lag behind a requested source switch. */
+  /** The displayed imagery can lag behind a requested source switch. 'none' identifies terrain-only rendering. */
   imageryId: string
   requestedImageryId?: string
   /** Plain text for the imagery on screen, including visible provider credits. */
@@ -693,8 +701,7 @@ declare global {
     imagery: {
       createXyzImagerySource: typeof createXyzImagerySource
       createBingMapsImagerySource: typeof createBingMapsImagerySource
-      resolveImageryProfile(name: 'blue-marble' | 'tianditu-img-c', credential: string,
-        textureId: string, proxyOrigin: string): ImagerySource
+      resolveImageryProfile: typeof resolveImageryProfile
       resolvePlanarImageryProfile(imageryOrigin: string): ImagerySource
     }
   }

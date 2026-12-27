@@ -14,6 +14,33 @@ Globe 会自动尝试加载清单中可选的 `bootstrap` 浅层包。服务需�
 
 ## 选择图源
 
+### 仅显示地形与内置的天地图
+
+Globe 在创建时传 `imagery: false` 可直接按高程和光照显示地表，保留地形加载、拾取与相机交互。此模式不请求、解码或上传影像瓦片。省略 `imagery` 时仍使用原默认图源。同时传入 `terrain: false` 和 `imagery: false` 可离线显示参考球面。零高度的参考球面或地形库无起伏的区域没有卫星影像所显示的地物和海岸线。
+
+| 内置名称 | 坐标系与首级矩阵 | SDK 级别 L 和服务级别 Z | 同源代理路径 |
+|---|---|---|---|
+| `tianditu-img-c` | EPSG:4490，CGCS2000 经纬度，2 × 1 | L0–17，Z = L + 1 | `/terra/v1/imagery/tianditu/img-c/{L}/{x}/{y}.jpg` |
+| `tianditu-img-w` | EPSG:3857，Web Mercator，2 × 2 | L0–17，Z = L + 1 | `/terra/v1/imagery/tianditu/img-w/{Z}/{x}/{y}.jpg` |
+| `blue-marble` | EPSG:4326，经纬度，2 × 1 | L0–7，Z = L | `/terra/v1/imagery/blue-marble/{L}/{x}/{y}.jpg` |
+
+两套天地图均以左上为原点。服务端将 `img_c` 的代理级别加 1 后请求 WMTS 矩阵集 `c`，将 `img_w` 的代理级别原样交给矩阵集 `w`。同一个 L 下，两套天地图的行号和地面范围不同，缓存键要包含图源。地形与拾取 API 一直使用经纬度。
+
+```js
+import {resolveImageryProfile} from '@terra/sdk'
+
+const geodetic = resolveImageryProfile('tianditu-img-c', '', '', location.origin)
+const mercator = resolveImageryProfile('tianditu-img-w', '', '', location.origin)
+// 在相应的用户操作中调用其中一项
+function setBasemap(name) {
+  viewer.imagery.setSource(name === 'none' ? false : name === 'img_w' ? mercator : geodetic)
+}
+```
+
+代理地址使用 HTTPS 或本机回环 HTTP。由代理保存访问凭据。如果应用获准直接访问 WMTS，可调用 `resolveImageryProfile('tianditu-img-w', clientKey)`，经纬度图源使用 `'tianditu-img-c'`。此时请求里的前端密钥对用户可见，不能传入服务端密钥。IIFE 对应入口是 `TerraWebSdk.imagery.resolveImageryProfile`。
+
+### 通用图源
+
 | 数据网格 | 配置 |
 | --- | --- |
 | 经纬度 | 沿用清单中匹配的 `EPSG:4326`、`EPSG:4490` 或 `CRS:84` 描述，可使用 `createTmsImagerySource` 或 `createWmtsImagerySource`。检查原点、层级偏移、矩阵标识和范围 |

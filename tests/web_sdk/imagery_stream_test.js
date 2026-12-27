@@ -80,6 +80,16 @@ async function negotiation() {
   assert.equal((await probe({}, advertised, root + '4/1/2.jpg')).fetchBatch, undefined)
   const t = await probe()
   assert(t.canBatch(root + '4/1/2.jpg'))
+  const w = origin + '/terra/v1/imagery/tianditu/img-w/'
+  const v2 = {status:200, headers:{'x-terra-imagery-stream':'2'}}
+  for (const bad of ['0/0/0.jpg','1/0/2.jpg','1/2/0.jpg','2/2/2.jpg','1/0/0'])
+    assert.equal((await probe({},v2,w+bad)).fetchBatch, undefined)
+  assert.equal((await probe({},advertised,w+'1/1/1.jpg')).fetchBatch, undefined)
+  const stream = await probe({},v2,w+'1/1/1.jpg')
+  assert(stream.providerBatches && stream.canBatch(w+'18/262143/262143.jpg'))
+  for (const bad of ['19/0/0.jpg','18/262144/0.jpg','18/0/262144.jpg','01/0/0.jpg','1/0/0.jpg?tk=x'])
+    assert(!stream.canBatch(w+bad))
+  assert(!stream.canBatch(root+'1/0/0.jpg'))
   for (const path of [root + '4/1/2.jpg?x', root + '18/1/2.jpg', origin + '/other/4/1/2.jpg'])
     assert(!t.canBatch(path))
 }

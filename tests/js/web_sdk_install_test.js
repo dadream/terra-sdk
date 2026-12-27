@@ -39,6 +39,14 @@ async function consume() {
   vm.runInNewContext(fs.readFileSync(new URL(defaults.workerUrl), 'utf8'), {self:worker})
   const self = {}
   vm.runInNewContext(fs.readFileSync(path.join(base,'terra_browser_bundle.js'), 'utf8'), {self})
+  for (const api of [sdk, self.TerraWebSdk.imagery]) {
+    const tile = {level:0,matrix:1,column:1,row:0}
+    for (const [id,crs,z] of [['tianditu-img-c','EPSG:4490',0],['tianditu-img-w','EPSG:3857',1]]) {
+      const source = api.resolveImageryProfile(id,'','','https://example.com')
+      assert.equal(source.texture.crs,crs)
+      assert.equal(source.resolveTile(tile),'https://example.com/terra/v1/imagery/tianditu/'+id.slice(9)+'/'+z+'/1/0.jpg')
+    }
+  }
   for (const name of ['TerraViewer', 'TerraViewerError', 'bindInteraction',
     'createTmsImagerySource', 'createWmtsImagerySource', 'createXyzImagerySource', 'createBingMapsImagerySource']) {
     assert.equal(typeof sdk[name], 'function', name)
@@ -55,7 +63,7 @@ function typecheck(cwd, required) {
   }
   const file = path.join(cwd, 'consumer.mts')
   fs.writeFileSync(file, [
-    "import { TerraViewer, bindInteraction, createXyzImagerySource, createBingMapsImagerySource, type ViewerCreateOptions } from '@terra/sdk'",
+    "import { TerraViewer, bindInteraction, createXyzImagerySource, createBingMapsImagerySource, resolveImageryProfile, type ViewerCreateOptions } from '@terra/sdk'",
     "const controller = new AbortController()",
     "await createBingMapsImagerySource({id:'sat', signal:controller.signal,",
     "  metadata:async ({signal}) => (await fetch('/metadata', {signal})).json()})",
@@ -63,6 +71,11 @@ function typecheck(cwd, required) {
     "const imagery = createXyzImagerySource({id:'satellite', url:'/tiles/{z}/{x}/{y}.png'})",
     "const options: ViewerCreateOptions = {canvas, mode:'globe', viewport:{width:800,height:600}, imagery}",
     'const viewer = await TerraViewer.create(options)',
+    "viewer.imagery.setSource(resolveImageryProfile('tianditu-img-c', '', '', location.origin))",
+    "viewer.imagery.setSource(resolveImageryProfile('tianditu-img-w', '', '', location.origin))",
+    "viewer.imagery.setSource(false)",
+    "// @ts-expect-error Only false disables imagery.",
+    "viewer.imagery.setSource(true)",
     'const binding = bindInteraction(viewer, canvas)',
     'binding.destroy()',
     'await viewer.destroy()',
