@@ -162,3 +162,22 @@ SDK 直接理解 Terra v1 地形、TMS、WMTS、XYZ 和 Bing 元数据。浏览�
 ### 49 影像接入
 
 49 增加 `fixed-aerial` 模式，配置与 [部署手册](../deploy/lighthouse/gateway/README.md) 一致。使用 1 至 19 级、四分片、矩阵边缘坐标共 304 组样本，本机与服务器实现生成的上游请求地址完全相同。四个分片从 49 均可取回 JPEG。本次验证固定代号测试源。官方元数据模式单独保留，其服务端授权优先级、拒绝认证和缓存隔离由离线测试覆盖。
+
+### 部署与验证记录
+
+2026-12-27，地形修复 `1c9baa3`、网关接入 `c74e586` 已部署。49 发布目录为 `/srv/terra/gateways/tgw-a1336ff1b33b`，上一版 `tgw-0e66ea020a61` 保留供回滚。18766 继续由 `terra-sdk-web-local.service` 托管。两端的运行时标识均为 `fd67924c5440d404ed7bff5de23f7e89dfce37f5ba6bdde27f63b7941dc69909`，ABI 55，Worker 协议 9，数据版本 `globe-57549e79cf5a5cc4`。未更改站点的 0.1.0 版本号，未推送 npm。
+
+| 49 公网图源 | 首屏达到目标 | 影像请求 / 瓦片 | 最终最大影像误差 | 本机验收目录 |
+|---|---:|---:|---:|---|
+| [Bing Aerial](http://49.233.185.96/demo/globe/?imagery=bing-aerial) | 13.387 s | 6 / 130 | 0.831 px | `gateway-public-68xmgl2r` |
+| 天地图 img_c | 6.199 s | 3 / 65 | 0.886 px | `gateway-public-kwu2jfo2` |
+| Esri World Imagery | 9.843 s | 3 / 138 | 0.831 px | `gateway-public-bbimeqvg` |
+| Blue Marble | 4.258 s | 3 / 65 | 0.886 px | `gateway-public-5lnye86y` |
+
+四例均为桌面 Worker、1919 × 936、独立浏览器配置，各发 95 次地形请求。影像失败、地形容量停止和就绪时待重建高度均为零。每例验证浏览器与配置清理，并用带测试标记的边缘日志确认连续 3 秒无新增测试请求。49 仍使用 HTTP IP，测试启动器关闭自动升级 HTTPS。表中为本次单次测量，代理缓存状态与请求集合不同，不能用于承诺冷启动耗时。
+
+18766 的 6 项部署检查通过，证据在 `web-deployment-d3jy_b25`。天地图 `revisit` 在初始、指定远景、泰安 45 km、泰安 6 km 和回访五个状态均达到 1.25 px 目标。回访用时 0.655 s，1756 个节点，地形容量停止和待重建高度均为零。Bing 本机模板首屏用时 1.586 s。详见 `gateway-live-aga6pknm` 与 `gateway-live-_29ytgti`。49 及工作站控制面最终均无上游连接。49 的 1k 路径、站点下载、地形和影像接口复核通过。
+
+**构建记录**　工作树挂载的 `viewer_verify_output/bing-49-20261227/` 保留基线、发布和复跑日志。更新后的 CMake、Native、Wasm、Viewer、Nav3D 和轻量 Web 8 组共 111 项通过。编译器零警告。轻量 Wasm 133599 B，Web 运行时 667229 B，比参考值多 1629 B。小程序轻量核心 525951 B，比参考值多 1663 B。提交后重建的发布清单与受测站点一致，源码包断网重建逐文件一致，证据在 `lightweight-source.R1uP3GeP`。
+
+**失败与复跑**　分开执行的影像参考检查曾在参考包重建窗口遇到缺少 Wasm 文件。文件就绪并确认字节一致后独立复跑通过。SDK 发布脚本的最后一步首次在 `web-product-5cddj9_h` 的 `interaction-coherent-worker` 遇到[已知的两个未录制 L20 键](../testdata/benchmarks/taian-interaction-20261226/README.md)，离线服务各返回三次 503。独立诊断通过，保留原来的 9462 条回放记录和全部断言，对同一产物完整重跑该桌面产品阶段，`web-product-2bnp4yr1` 为 42/42 通过，零记录失配。时序变化仍可能触达原回放库未覆盖的记录。
