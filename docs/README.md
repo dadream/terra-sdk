@@ -11,6 +11,8 @@ For repository work, see the [implementation and acceptance plan](SDK_LIGHTWEIGH
 [P0 and P1 measurements](SDK_LIGHTWEIGHT_PUBLIC_P0_P1_20261226.md),
 [gateway and deployment plan](SDK_TERRAIN_IMAGERY_GATEWAY_PLAN.md),
 [terrain storage regression](SDK_PUBLIC_TERRAIN_REGRESSION.md),
+[fixed-view GPU handoff](SDK_LIGHTWEIGHT_GPU_HANDOFF_20261227.md),
+[Tianditu grids, terrain-only mode and P0 verification](SDK_PUBLIC_GLOBE_P04_20261227.md),
 [current release tasks](SDK_PUBLIC_RELEASE_REMAINING_20261227.md) and
 [workstation storage instructions](WORKSTATION_TEST_STORAGE.md).
 The [archive](archive/README.md) preserves earlier rendering designs and incident reports.
