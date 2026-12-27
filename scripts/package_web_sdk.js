@@ -83,7 +83,7 @@ if (require.main === module) {
     const tmp = fs.mkdtempSync(path.join(output, '.sources-'))
     try {
       artifacts.source = archive('terra-sdk-' + version + '-source.tar.gz', tmp,
-        stageSources(tmp, version), output)
+        stageSources(tmp, version, {withMini, withNative:false}), output)
     } finally {
       fs.rmSync(tmp, {recursive:true, force:true})
     }

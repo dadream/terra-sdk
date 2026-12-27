@@ -51,6 +51,13 @@ if [ "${1:-}" != --reference ]; then
   run_step "Reproduce release files from the isolated lightweight source archive" \
     bash "${ROOT_DIR}/scripts/verify_lightweight_source.sh"
 fi
+if [ "${1:---lightweight}" != --lightweight ]; then
+  # Keep internal platform regressions out of the desktop download directory.
+  site_packages=$(mktemp -d "${ROOT_DIR}/workspace_old/package/web-site.XXXXXXXX")
+  export TERRA_SDK_RELEASE_DIR="${site_packages}/release"
+  run_step "Prepare desktop Web downloads separately" \
+    bash "${ROOT_DIR}/scripts/package_sdk_release.sh" --lightweight
+fi
 run_step "product site package gate" \
   bash "${ROOT_DIR}/scripts/verify_product_site.sh"
 run_step "recover a missing aerial root on the staged product site" \

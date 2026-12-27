@@ -1,32 +1,34 @@
 # Terra SDK Release And Product Site
 
-## Purpose
+## Desktop Web v0.2.0
 
-Terra SDK publishes its reusable package boundary before promoting the public
-website. The website then presents a real released version instead of an
-unversioned source snapshot. Version `v0.1.0` is a Developer Preview.
+The desktop Web release uses the two approved sites, 49 and the workstation
+service on port 18766. Keep the annotated tag local. Pushing a version tag
+can trigger the separate GitHub release workflow. No npm registry publication
+is part of this batch.
 
 ## Release Contract
 
-Pushing an exact `vMAJOR.MINOR.PATCH` tag runs the complete SDK release gate.
-The tag must match `project(TerraSdk VERSION ...)`. A successful run publishes
-an immutable GitHub prerelease containing:
+Use the release commit to generate the archives and SPDX inventory. The local
+tag and CMake version must agree. The download directory includes the following
+files.
 
-- `terra-sdk-<version>-native.tar.gz`
-- `terra-sdk-<version>-miniprogram.tar.gz`
+- `terra-sdk-0.2.0-web.tar.gz`
+- `terra-sdk-0.2.0-npm.tgz`
+- `terra-sdk-0.2.0-source.tar.gz`
 - `SHA256SUMS`
 - `release_manifest.json`
-- `terra-sdk-<version>.spdx.json`
+- `terra-sdk-0.2.0.spdx.json`
 
-The packages exclude viewer, nav3d, builders, hosted services, Docker images,
-and datasets. Release notes live at `docs/releases/<tag>.md`.
-
-Before tagging, run:
+The source archive builds the desktop Web package independently. The release
+excludes native and mobile products, viewers, builders, hosted services and
+datasets. See the [release notes](releases/v0.2.0.md). Before tagging, use
+the mounted [workstation environment](SDK_RELEASE.md).
 
 ```bash
-bash scripts/verify_sdk_release.sh
-python3 scripts/verify_sdk_release_metadata.py \
-  --tag v0.1.0 --release-dir workspace_old/package/release
+bash scripts/verify_sdk_release.sh --lightweight
+python3 -B scripts/verify_sdk_release_metadata.py \
+  --tag v0.2.0 --release-dir workspace_old/package/release --lightweight
 ```
 
 ## Product Site
@@ -40,7 +42,7 @@ bash scripts/verify_product_site.sh
 Output is written to `workspace_old/site/`. It includes the home page,
 interactive Globe and Planar demos, service reference, quickstart, downloads,
 licensing page, browser SDK bundle, and verified Wasm artifact. Download links
-are generated from the SDK release manifest and point to GitHub Releases.
+are generated from the SDK release manifest and use same-origin files under `/downloads/`. The five public Markdown guides are under `/docs/public/`.
 
 The globe demo provides an interactive flight to a choice of destinations, with
 stop control and the current camera-motion phase. Long flights use the SDK's
@@ -65,18 +67,11 @@ Programs must use the HTTPS domain and cannot use the temporary public HTTP IP.
 
 ## Lighthouse Deployment
 
-The Caddy edge serves both origins, the static site, and the existing API
-routes. Static output is uploaded to a versioned directory and mounted read-only.
-
-```bash
-bash scripts/prepare_lighthouse_images.sh
-TERRA_TIANDITU_TOKEN='<server-token>' \
-TERRA_LIGHTHOUSE_PUBLIC_ORIGIN=http://49.233.185.96 \
-  bash scripts/deploy_lighthouse.sh
-TERRA_LIGHTHOUSE_ORIGIN=http://49.233.185.96 \
-  bash scripts/verify_lighthouse_services.sh
-```
-After filing, deploy with `TERRA_LIGHTHOUSE_PUBLIC_ORIGIN=https://terra.tapirs.top`.
+Use the [gateway stage, activate and rollback commands](../deploy/lighthouse/gateway/README.md).
+Stage into a new directory, validate the archive hashes and data snapshot,
+then activate the previously verified identifier. Retain the previous site.
+Rebuild the workstation site using its persistent user service. Compare the
+release ID and all archive hashes from both deployments.
 
 Verification performs bounded one-shot requests for the pages, Wasm, manifests,
 terrain records, and image tiles. It does not open a persistent browser or leave

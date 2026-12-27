@@ -7,25 +7,62 @@
   <title data-i18n="downloads.title">下载 | Terra SDK</title><link rel="stylesheet" href="/styles.css?rev=__TERRA_ASSET_REVISION__">
 </head>
 <body>
-  <header class="site-header"><a class="brand" href="/">Terra SDK</a><nav data-i18n-aria-label="nav.primary" aria-label="主导航"><a data-i18n="nav.quickstart" href="/docs/quickstart/">快速开始</a><a data-i18n="nav.services" href="/services/">服务</a><a data-i18n="nav.license" href="/license/">协议</a><a class="nav-command" href="https://github.com/dadream/terra-sdk">GitHub</a></nav></header>
+  <header class="site-header"><a class="brand" href="/">Terra SDK</a><nav data-i18n-aria-label="nav.primary" aria-label="主导航"><a data-i18n="nav.globe" href="/demo/globe/">球面演示</a><a data-i18n="nav.services" href="/services/">服务</a><a data-i18n="nav.license" href="/license/">协议</a><a class="nav-command" data-i18n="nav.quickstart" href="/docs/quickstart/">快速开始</a></nav></header>
   <main class="page-main">
-    <section class="page-hero"><p class="eyebrow"><span data-i18n="common.developerPreview">开发者预览版</span> <span data-release-version>0.1.0</span></p><h1 data-i18n="downloads.heading">经过验证的 Release 软件包</h1><p data-i18n="downloads.intro">下载本页演示使用的轻量 SDK，并核对对应的 SHA-256。</p></section>
+    <section class="page-hero">
+      <p class="eyebrow"><span data-i18n="common.desktop">桌面 Web</span> <span data-release-version>v__TERRA_VERSION__</span><!-- release-only --> · <span data-i18n="common.release">正式版</span><!-- /release-only --></p>
+      <h1 data-i18n="downloads.heading">下载 Terra SDK</h1>
+      <p data-i18n="downloads.intro">本版适用于桌面浏览器。移动 Web、微信小程序和 Native 尚未发布。下载后请核对每个文件的 SHA-256。</p>
+    </section>
     <section class="content-band">
-      <div class="package-grid">
-        <article class="package-card" data-package="npm"><p class="package-kind" data-i18n="downloads.npm.kind">npm 安装包</p><h2>ESM + TypeScript</h2><p data-i18n="downloads.npm.body">可直接安装的 .tgz，包含与浏览器独立包相同的文件。</p><a data-release-asset="npm" data-i18n="downloads.archive" href="__TERRA_ARCHIVE__">下载归档</a><code class="checksum" data-checksum="npm">校验和随 Release 一同发布。</code></article>
-        <article class="package-card" data-package="source"><p class="package-kind" data-i18n="downloads.source.kind">轻量源码</p><h2>C++14 + JavaScript</h2><p data-i18n="downloads.source.body">包含独立构建所需的 C++、JavaScript、CMake 配置和文件清单。</p><a data-release-asset="source" data-i18n="downloads.archive" href="__TERRA_ARCHIVE__">下载归档</a><code class="checksum" data-checksum="source">校验和随 Release 一同发布。</code></article>
-        <article class="package-card" data-package="mini"><p class="package-kind" data-i18n="downloads.mini.kind">轻量小程序</p><h2>WXWebAssembly</h2><p data-i18n="downloads.mini.body">适合微信小程序的运行时、Wasm 和类型声明。</p><a data-release-asset="mini" data-i18n="downloads.archive" href="__TERRA_ARCHIVE__">下载归档</a><code class="checksum" data-checksum="mini">校验和随 Release 一同发布。</code></article>
-        <article class="package-card"><p class="package-kind" data-i18n="downloads.web.kind">桌面 Web</p><h2 data-i18n="downloads.web.title">Wasm 与宿主运行时</h2><p data-i18n="downloads.web.body">Wasm 模块、浏览器和 Worker 运行时、类型声明、接入示例、清单和许可声明。</p><a data-release-asset="web" data-i18n="downloads.archive" href="terra-sdk-__TERRA_VERSION__-web.tar.gz">下载归档</a><code class="checksum" data-checksum="web">校验和随 Release 一同发布。</code></article>
+      <div class="package-grid download-grid">
+        <article class="package-card">
+          <p class="package-kind" data-i18n="downloads.web.kind">桌面 Web</p>
+          <h2 data-i18n="downloads.web.title">Wasm 与宿主运行时</h2>
+          <p data-i18n="downloads.web.body">Wasm 模块、浏览器和 Worker 运行时、类型声明、接入示例、清单和许可声明。</p>
+          <a download data-release-asset="web" data-i18n="downloads.archive" href="terra-sdk-__TERRA_VERSION__-web.tar.gz">下载归档</a>
+          <code class="checksum" data-checksum="web">__TERRA_WEB_SHA256__</code>
+        </article>
+        <!-- release-only -->
+        <article class="package-card">
+          <p class="package-kind" data-i18n="downloads.npm.kind">npm 安装包</p>
+          <h2>ESM + TypeScript</h2>
+          <p data-i18n="downloads.npm.body">下载 .tgz 后用 npm 从本地安装 @terra/sdk，使用 ES 模块和配套的类型声明。</p>
+          <a download data-release-asset="npm" data-i18n="downloads.archive" href="terra-sdk-__TERRA_VERSION__-npm.tgz">下载归档</a>
+          <code class="checksum" data-checksum="npm">__TERRA_NPM_SHA256__</code>
+        </article>
+        <article class="package-card">
+          <p class="package-kind" data-i18n="downloads.source.kind">轻量源码</p>
+          <h2>C++14 + JavaScript</h2>
+          <p data-i18n="downloads.source.body">包含独立构建所需的 C++、JavaScript、CMake 配置和文件清单。</p>
+          <a download data-release-asset="source" data-i18n="downloads.archive" href="terra-sdk-__TERRA_VERSION__-source.tar.gz">下载归档</a>
+          <code class="checksum" data-checksum="source">__TERRA_SOURCE_SHA256__</code>
+        </article>
+        <!-- /release-only -->
       </div>
-      <div class="prose">
-        <h2 data-i18n="downloads.metadata.title">Release 元数据</h2>
-        <p data-runtime-version></p>
-        <p data-i18n="downloads.metadata.body">Web 归档内的 manifest.json 列出版本、Wasm ABI、Worker 协议和逐文件 SHA-256。各发行包的校验和与 SPDX 清单随对应版本提供。</p>
-        <div class="inline-actions"><a class="primary-command" data-release-url data-i18n="downloads.release" href="https://github.com/dadream/terra-sdk/releases">打开 GitHub Release</a><a class="text-command" data-i18n="downloads.guide" href="/docs/quickstart/">集成指南 →</a></div>
+      <div class="prose download-details">
+        <h2 data-i18n="downloads.metadata.title">校验与发行清单</h2>
+        <p data-runtime-version>__TERRA_RUNTIME__</p>
+        <!-- release-only -->
+        <p data-i18n="downloads.metadata.body">SHA256SUMS 列出三份归档的 SHA-256。发行清单记录版本与文件名，SPDX 清单记录各包的许可与校验值。</p>
+        <div class="inline-actions">
+          <a class="text-command" download href="SHA256SUMS">SHA256SUMS</a>
+          <a class="text-command" download href="release_manifest.json">release_manifest.json</a>
+          <a class="text-command" download href="terra-sdk-__TERRA_VERSION__.spdx.json">terra-sdk-__TERRA_VERSION__.spdx.json</a>
+        </div>
+        <!-- /release-only -->
+        <h2 data-i18n="downloads.docs.title">开发文档（中文 Markdown）</h2>
+        <div class="inline-actions">
+          <a class="text-command" download href="/docs/public/QUICKSTART.md" data-i18n="nav.quickstart">快速开始</a>
+          <a class="text-command" download href="/docs/public/API_REFERENCE.md" data-i18n="downloads.docs.api">API 手册</a>
+          <a class="text-command" download href="/docs/public/DATA_AND_IMAGERY.md" data-i18n="downloads.docs.data">地形与影像接入</a>
+          <a class="text-command" download href="/docs/public/ARCHITECTURE.md" data-i18n="downloads.docs.architecture">架构说明</a>
+          <a class="text-command" download href="/docs/public/RELEASE_NOTES.md" data-i18n="downloads.docs.notes">发行说明</a>
+        </div>
       </div>
     </section>
   </main>
-  <footer><a class="brand" href="/">Terra SDK</a><p data-i18n="downloads.footer">带校验和与清单的确定性软件包。</p><div><a data-i18n="nav.license" href="/license/">协议</a><a href="https://github.com/dadream/terra-sdk">GitHub</a></div></footer>
+  <footer><a class="brand" href="/">Terra SDK</a><p data-i18n="downloads.footer">本站提供桌面 Web SDK 发行包。</p><div><a data-i18n="nav.license" href="/license/">协议</a></div></footer>
   <script src="/site.js?rev=__TERRA_ASSET_REVISION__"></script>
 </body>
 </html>

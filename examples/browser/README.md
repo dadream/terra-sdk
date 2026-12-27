@@ -1,12 +1,20 @@
-# Terra Web SDK
+# Terra SDK 0.2.0 · 桌面 Web
+
+在产品站的 `/downloads/` 下载 Web 静态包、npm 安装包或 MIT 源码包。下载后先核对归档的 SHA-256。文档位于站点 `/docs/public/` 和源码包的 `docs/public/`。手机 H5、微信小程序和 Native 未在本版发布。
 
 ## 离线查看第一帧
 
-在解压后的 Web 包根目录执行 `python3 -m http.server 8000 --bind 127.0.0.1`，打开 [本地示例](http://127.0.0.1:8000/example.html?sample=grid)。页面从同目录加载 SDK，在本地生成带有 z/x/y 编号的彩色方格，支持拖动和缩放。此模式不需要图源账号或地形服务。关掉页面后按 Ctrl+C 停止临时服务器。
+在解压后的 Web 包根目录执行 `python3 -m http.server 8000 --bind localhost`，打开[本地示例](http://localhost:8000/example.html?sample=grid)。页面从同目录加载 SDK，在本地生成带有 z/x/y 编号的彩色方格，支持拖动和缩放。此模式不需要图源账号或地形服务。关掉页面后按 Ctrl+C 停止临时服务器。
 
 ## npm 与浏览器 ES 模块
 
-下载本版 npm 归档，在应用目录执行 `npm install ./terra-sdk-0.1.0-npm.tgz`。应用可直接导入 `@terra/sdk`。浏览器原生模块可把下面的模块名换成解压后的 `./terra.mjs`。在页面挂载并且画布有实际宽高后调用 `openMap(canvas)`，在卸载时调用并等待返回的清理函数。
+将站点下载的 npm 归档放在应用目录并执行以下命令。安装后用 `@terra/sdk` 导入，无需从公共 npm 仓库查找此版本。
+
+```sh
+npm install ./terra-sdk-0.2.0-npm.tgz
+```
+
+浏览器原生模块可把下面的模块名换成解压后的 `./terra.mjs`。在页面挂载并且画布有实际宽高后调用 `openMap(canvas)`，在卸载时调用并等待返回的清理函数。
 
 ```js
 import { TerraViewer, bindInteraction, createXyzImagerySource } from '@terra/sdk'
@@ -30,6 +38,8 @@ export async function openMap(canvas) {
 
 上例需要将 `/tiles/` 配成自己获准使用的 EPSG:3857 XYZ 服务。`terrain: false` 采用参考球面，不会请求地形。要加载真实地形，将该选项换为 `serviceOrigin: location.origin` 和 `manifestPath: '/terra/v1/datasets/globe/manifest'`。
 
+仅查看地形时改用 `imagery: false`，运行中也可调用 `viewer.imagery.setSource(false)`。若同时设置 `terrain: false`，就能在没有数据服务的情况下查看参考球面。内置天地图经纬度和墨卡托图源分别使用 `resolveImageryProfile('tianditu-img-c', '', '', location.origin)` 和 `resolveImageryProfile('tianditu-img-w', '', '', location.origin)`，需在同源部署相应代理。ESM 从 `@terra/sdk` 导入该函数，全局脚本从 `TerraWebSdk.imagery` 获取。
+
 模块默认使用相对于 `terra.mjs` 的 `terra_worker.js` 和 `terra_sdk.wasm`，通过静态 `new URL(..., import.meta.url)` 定位。生产构建后请核对这两个文件的输出路径与哈希。若应用需要独立托管资源，可在 `TerraViewer.create` 中同时传入 `workerUrl: '/assets/terra_worker.js'` 与 `wasmUrl: 'https://cdn.example.org/sdk/terra_sdk.wasm'`。保持 Worker 与页面同源，Wasm 服务器需允许页面源的 CORS 请求。脚本及模块请使用 JavaScript MIME 类型，Wasm 使用 `application/wasm`。页面 CSP 需允许对应的 `worker-src`、`connect-src` 和 Wasm 执行。传入 `workerUrl: null` 启用 Direct 模式。
 
 ## 全局脚本与 HTML 示例
@@ -40,7 +50,7 @@ export async function openMap(canvas) {
 
 示例用 `ResizeObserver` 同步画布的 CSS 尺寸，监听窗口变化更新像素比，并在画布上设置 `touch-action: none`。切到后台或进入浏览器的往返缓存时暂停，返回页面时恢复。初始化成功后仍可能出现数据加载错误，可监听 `statechange` 并通过 `viewer.getSceneState()` 查看进度与错误。
 
-地形服务可在清单的 `availability.data_max_level` 或 `availability.max_data_level` 声明实际数据最高层级。已知最高为 20 级时，可打开 `example.html?terrainDataMaxLevel=20`。该选项接受 0 到 39 的整数，与清单中的上限取较小值。未知时省略，避免截断可用地形。影像层级由图源单独声明。
+地形清单用 `availability.max_reconstructable_level` 声明能重建的最高地形层级，旧清单还可读取 `data_max_level` 或 `max_data_level`。已知最高可重建到 20 级时，可打开 `example.html?terrainDataMaxLevel=20`。该选项接受 0 到 39 的整数，与清单中的上限取较小值。未知时省略，避免截断可用地形。影像层级由图源单独声明。
 
 ## 接入 TMS 或 WMTS
 
@@ -65,3 +75,7 @@ const wmts = createWmtsImagerySource({
 桌面 Web 默认最多并发 8 个影像请求，每片响应体上限 `maximumTileBytes` 为 512 KiB。服务支持时可在创建选项中设置 `maximumTextureRequests`，桌面上限为 48。输入缓冲额度和浏览器连接数还会限制实际并发。只有在所有使用和切换的图源都保证每片至多 128 KiB 时，才可设置 `maximumTileBytes: 128 * 1024`。超限响应会被拒绝，平均大小和抽样峰值都不能作为保证。
 
 以上图源使用标准 GET。应用卸载时断开观察器和事件监听，执行 `binding.destroy()` 解除输入绑定，再等待 `viewer.destroy()` 释放资源。示例可通过 `await mapReady.then(map => map.destroy())` 完成清理。
+
+## 范围与使用条件
+
+本版主要在 Linux Chromium 验证，Firefox 仅有前期软件渲染验证。网络加载时间和连续交互的性能目标尚未全部通过，请在目标设备上复测。SDK 使用包内 `LICENSE` 的 MIT 许可。宿主负责取得数据访问、展示、缓存和分发授权，按服务要求保留署名。服务端凭据保留在代理端，分享日志和截图前移除密钥、请求头、完整请求地址和敏感位置。

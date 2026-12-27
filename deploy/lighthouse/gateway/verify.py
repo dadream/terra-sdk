@@ -40,7 +40,18 @@ def verify(host, port, origin, candidate):
                   '/demo/imagery_stream.js'):
         assert fetch(asset)[0] == Path('site' + asset).read_bytes(), asset
     release = json.loads(Path('site/assets/release.json').read_bytes())
+    version = release['version']
+    assert release['tag'] == 'v' + version
+    for name in ['SHA256SUMS', 'release_manifest.json', f'terra-sdk-{version}.spdx.json']:
+        assert fetch('/downloads/' + name)[0] == (Path('site/downloads') / name).read_bytes()
+    inventory = json.loads(Path('site/downloads/release_manifest.json').read_bytes())
+    assert inventory['targets'] == ['web', 'npm', 'source']
+    assert inventory['web_release_id'] == release['runtime']['id']
+    for name in ('QUICKSTART', 'API_REFERENCE', 'DATA_AND_IMAGERY', 'ARCHITECTURE', 'RELEASE_NOTES'):
+        route = '/docs/public/' + name + '.md'
+        assert fetch(route)[0] == Path('site' + route).read_bytes()
     for key in ('web', 'source', 'npm'):
+        assert release[key] == '/downloads/' + inventory[key + '_archive']
         assert hashlib.sha256(fetch(release[key])[0]).hexdigest() == release[key+'Sha256']
     html = fetch('/demo/globe/')[0]
     assert b'data-root="/terra/v1/imagery/aerial/"' in html and b'esri-world-imagery' in html

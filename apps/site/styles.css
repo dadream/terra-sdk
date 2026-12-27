@@ -113,7 +113,13 @@ button, a { letter-spacing: 0; }
 .packages { background: #eff2ed; color: #111512; }
 .packages .eyebrow { color: #08724c; }
 .package-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-.package-card { padding: 34px; border: 1px solid #bcc5be; border-radius: 6px; background: #fff; }
+.package-card { padding: 34px; border: 1px solid #bcc5be; border-radius: 6px; background: #fff; color: #111512; }
+.package-card p { color: #445349; }
+.download-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.download-grid .package-card { display: flex; flex-direction: column; }
+.download-grid .package-card > a { margin-top: auto; padding-top: 28px; }
+.download-details { margin-top: 48px; }
+.download-details .inline-actions { gap: 18px; margin-top: 16px; overflow-wrap: anywhere; }
 .package-card h3 { margin: 9px 0 16px; font-size: 28px; }
 .package-card .package-kind { color: #08724c; font: 700 12px ui-monospace, SFMono-Regular, Consolas, monospace; text-transform: uppercase; }
 .package-card > a { display: inline-block; margin-top: 28px; color: #075f43; font-weight: 720; }

@@ -43,9 +43,11 @@ for (const relativePath of required) {
 
 const release = JSON.parse(fs.readFileSync(
   path.join(output, 'assets/release.json'), 'utf8'))
+const project = fs.readFileSync(path.join(__dirname, '../CMakeLists.txt'), 'utf8')
 if (release.schema !== 'terra.product-site-release.v1' ||
     !/^\d+\.\d+\.\d+$/.test(release.version) ||
-    release.tag !== `v${release.version}`) {
+    release.version !== /project\(TerraSdk VERSION ([^ )]+)/.exec(project)?.[1] ||
+    release.tag !== `v${release.version}` || release.releaseUrl !== '/downloads/') {
   throw new Error('Product site release metadata is invalid')
 }
 // Check bytes in the archive users actually download against the served
@@ -63,12 +65,44 @@ if (JSON.stringify(Object.keys(web.files).sort()) !== JSON.stringify([...webFile
     hash(unpack('LICENSE', 8192)) !== web.files.LICENSE)
   throw Error('Incorrect Web inventory or license')
 const downloads = fs.readFileSync(path.join(output, 'downloads/index.html'), 'utf8')
-for (const kind of ['npm', 'source', 'mini', 'native', 'miniprogram']) {
-  const visible = downloads.includes('data-release-asset="' + kind + '"')
-  if (visible !== !!release[kind]) throw Error('Incorrect release links for ' + kind)
-  if (visible && (!downloads.includes('href="' + path.basename(release[kind]) + '"') ||
-      hash(fs.readFileSync(path.join(output, release[kind]))) !== release[kind + 'Sha256']))
+const targets = ['web', 'npm', 'source']
+const links = Array.from(downloads.matchAll(/<a\s+[^>]*data-release-asset="([^"]+)"[^>]*href="([^"]+)"/g))
+if (links.length !== targets.length || ['mini', 'native', 'miniprogram', 'mobile'].some(key => key in release))
+  throw Error('Expected only desktop Web downloads. Run package_sdk_release.sh --lightweight before building the site.')
+const metadata = ['SHA256SUMS', 'release_manifest.json', `terra-sdk-${release.version}.spdx.json`]
+const readDownload = name => fs.readFileSync(path.join(output, 'downloads', name), 'utf8')
+for (const name of metadata) {
+  if (!downloads.includes(`href="${name}"`)) throw Error('Missing metadata link for ' + name)
+}
+const inventory = JSON.parse(readDownload('release_manifest.json'))
+const spdx = JSON.parse(readDownload(metadata[2]))
+if (inventory.schema !== 'terra.sdk-release.v1' || inventory.sdk_version !== release.version ||
+    inventory.targets.join(',') !== targets.join(',') || inventory.web_release_id !== release.runtime.id ||
+    inventory.web_abi !== release.runtime.abi || inventory.web_worker_protocol !== release.runtime.workerProtocol ||
+    spdx.spdxVersion !== 'SPDX-2.3' || spdx.packages.length !== targets.length)
+  throw Error('Download metadata differs from the desktop Web release')
+const sums = []
+for (const kind of targets) {
+  const name = `terra-sdk-${release.version}-${kind}${kind === 'npm' ? '.tgz' : '.tar.gz'}`
+  const digest = release[kind + 'Sha256']
+  if (release[kind] !== '/downloads/' + name || inventory[kind + '_archive'] !== name ||
+      inventory[kind + '_sha256'] !== digest || !links.some(([, key, file]) => key === kind && file === name) ||
+      !downloads.includes(`data-checksum="${kind}">${digest}</code>`) ||
+      hash(fs.readFileSync(path.join(output, 'downloads', name))) !== digest)
     throw Error('Download archive mismatch for ' + kind)
+  const pkg = spdx.packages.find(item => item.packageFileName === name)
+  if (!pkg || pkg.versionInfo !== release.version || pkg.downloadLocation !== 'NOASSERTION' ||
+      !pkg.checksums.some(item => item.algorithm === 'SHA256' && item.checksumValue === digest))
+    throw Error('SPDX package mismatch for ' + kind)
+  sums.push(`${digest}  ${name}`)
+}
+if (readDownload('SHA256SUMS').trim().split('\n').sort().join('\n') !== sums.sort().join('\n'))
+  throw Error('SHA256SUMS differs from the published downloads')
+for (const doc of ['QUICKSTART', 'API_REFERENCE', 'DATA_AND_IMAGERY', 'ARCHITECTURE', 'RELEASE_NOTES']) {
+  const file = 'docs/public/' + doc + '.md'
+  if (!downloads.includes(`href="/${file}"`) ||
+      !fs.readFileSync(path.join(output, file)).equals(fs.readFileSync(path.join(__dirname, '..', file))))
+    throw Error('Public documentation is missing or stale: ' + file)
 }
 if (web.schema !== 'terra.web-release.v1' || web.version !== release.version ||
     web.abi !== release.runtime.abi || web.protocol !== release.runtime.workerProtocol ||
@@ -92,7 +126,7 @@ for (const file of ['terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.was
 }
 const home = fs.readFileSync(path.join(output, 'index.html'), 'utf8')
 for (const href of ['/demo/globe/', '/demo/planar/', '/docs/quickstart/',
-  '/services/', '/license/']) {
+  '/services/', '/license/', '/downloads/']) {
   if (!home.includes(`href="${href}"`)) {
     throw new Error(`Home page is missing ${href}`)
   }
@@ -107,6 +141,10 @@ const localizedPages = [
   'downloads/index.html'
 ]
 const siteScript = fs.readFileSync(path.join(output, 'site.js'), 'utf8')
+if ([home, downloads].some(page => !page.includes('data-i18n="common.release"') ||
+      !page.includes('data-release-version>' + release.tag)) ||
+    /开发者预览|Developer Preview|github\.com\/.*\/releases/i.test(siteScript))
+  throw Error('Missing desktop release label or stale release copy')
 const catalogKeys = new Set(Array.from(
   siteScript.matchAll(/^    '([^']+)': \[/gm), (match) => match[1]))
 if (!siteScript.includes("const storageKey = 'terra.siteLanguage'") ||
@@ -116,6 +154,13 @@ if (!siteScript.includes("const storageKey = 'terra.siteLanguage'") ||
 const localizedRevisions = []
 for (const relativePath of localizedPages) {
   const html = fs.readFileSync(path.join(output, relativePath), 'utf8')
+  for (const [, link] of html.matchAll(/\s(?:href|src)="([^"]+)"/g)) {
+    const url = new URL(link, 'https://site.invalid/' + relativePath)
+    const file = path.join(output, url.pathname, url.pathname.endsWith('/') ? 'index.html' : '')
+    if (url.origin !== 'https://site.invalid' || !fs.existsSync(file) || !fs.statSync(file).isFile() ||
+        (url.hash && !fs.readFileSync(file, 'utf8').includes(`id="${url.hash.slice(1)}"`)))
+      throw Error(`Broken or external site link in ${relativePath}: ${link}`)
+  }
   if (!html.includes('<html lang="zh-CN"') ||
       !html.includes('src="/site.js')) {
     throw new Error(`${relativePath} is missing Chinese-first localization`)

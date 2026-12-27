@@ -63,6 +63,10 @@ const copies = [
   ['apps/site/downloads/index.html', 'downloads/index.html']
 ]
 copies.forEach(([source, destination]) => copyFile(source, destination))
+for (const name of ['QUICKSTART', 'API_REFERENCE', 'DATA_AND_IMAGERY', 'ARCHITECTURE', 'RELEASE_NOTES']) {
+  const file = 'docs/public/' + name + '.md'
+  copyFile(file, file)
+}
 
 for (const name of ['terra_browser_bundle.js', 'terra_worker.js', 'terra_sdk.wasm']) {
   fs.copyFileSync(path.join(candidate, 'web', name), path.join(output, 'assets', name))
@@ -83,21 +87,6 @@ const assetRevision = crypto.createHash('sha256').update(workerSource).update(fs
   .digest('hex').slice(0, 12)
 
 const version = cmakeVersion()
-const localizedPages = [
-  'index.html',
-  'services/index.html',
-  'docs/quickstart/index.html',
-  'license/index.html',
-  'downloads/index.html'
-]
-for (const relativePath of localizedPages) {
-  const destination = path.join(output, relativePath)
-  const rendered = fs.readFileSync(destination, 'utf8')
-    .split('__TERRA_ASSET_REVISION__').join(assetRevision)
-    .split('__TERRA_VERSION__').join(version)
-  fs.writeFileSync(destination, rendered, 'utf8')
-}
-
 const template = fs.readFileSync(
   path.join(root, 'apps/site/demo/index.html'), 'utf8')
 for (const mode of ['globe', 'planar']) {
@@ -120,24 +109,25 @@ if (releaseManifest.sdk_version && releaseManifest.sdk_version !== version) {
   throw new Error('SDK release manifest does not match the CMake version')
 }
 const tag = `v${version}`
-const releaseUrl = `https://github.com/dadream/terra-sdk/releases/tag/${tag}`
 const release = {
   schema: 'terra.product-site-release.v1',
   version,
   tag,
-  releaseUrl
+  releaseUrl: '/downloads/'
 }
 const webArchive = require('./package_web_sdk').archiveWeb(candidate, path.join(output, 'downloads'), version)
 release.web = '/downloads/' + webArchive.name
 release.webSha256 = webArchive.sha256
 // A standalone site may be built before the other release packages. Never
 // pair it with an older SDK just because the project version is unchanged.
+// The internal --with-mini set has different sources and metadata. Keep it
+// out of the desktop site even if its browser files happen to match.
 const matchingSet = releaseManifest.web_release_id === candidateManifest.id &&
-  releaseManifest.targets?.includes('source')
+  releaseManifest.targets?.join(',') === 'web,npm,source'
 if (matchingSet) {
-  if (releaseManifest.web_sha256 !== release.webSha256) throw Error('Stale Web release archive')
-  for (const kind of ['npm', 'source', 'mini']) {
-    if (!releaseManifest.targets.includes(kind)) continue
+  if (releaseManifest.web_archive !== webArchive.name || releaseManifest.web_sha256 !== release.webSha256)
+    throw Error('Stale Web release archive')
+  for (const kind of ['npm', 'source']) {
     const name = 'terra-sdk-' + version + '-' + kind + (kind === 'npm' ? '.tgz' : '.tar.gz')
     if (releaseManifest[kind + '_archive'] !== name) throw Error('Invalid release archive: ' + kind)
     const bytes = fs.readFileSync(path.join(releaseDir, name))
@@ -147,15 +137,32 @@ if (matchingSet) {
     release[kind + 'Sha256'] = hash
     fs.writeFileSync(path.join(output, release[kind]), bytes)
   }
+  for (const name of ['SHA256SUMS', 'release_manifest.json', `terra-sdk-${version}.spdx.json`]) {
+    fs.copyFileSync(path.join(releaseDir, name), path.join(output, 'downloads', name))
+  }
 }
-const downloads = path.join(output, 'downloads/index.html')
-const cards = fs.readFileSync(downloads, 'utf8').replace(
-  /<article class="package-card" data-package="(npm|source|mini)">[\s\S]*?<\/article>/g,
-  (card, kind) => release[kind] ? card.replace('__TERRA_ARCHIVE__', path.basename(release[kind])) : '')
-fs.writeFileSync(downloads, cards)
 release.runtime = {id: candidateManifest.id, abi: candidateManifest.abi,
   workerProtocol: candidateManifest.protocol, wasmSha256: candidateManifest.files['web/terra_sdk.wasm']}
 fs.writeFileSync(path.join(output, 'assets', 'release.json'),
   JSON.stringify(release, null, 2) + '\n', 'utf8')
+
+// Keep downloads, checksums and the displayed version consistent without a runtime metadata fetch.
+const localizedPages = [
+  'index.html',
+  'services/index.html',
+  'docs/quickstart/index.html',
+  'license/index.html',
+  'downloads/index.html'
+]
+for (const relativePath of localizedPages) {
+  const destination = path.join(output, relativePath)
+  const rendered = fs.readFileSync(destination, 'utf8')
+    .replace(/<!-- release-only -->([\s\S]*?)<!-- \/release-only -->/g, matchingSet ? '$1' : '')
+    .replace(/__TERRA_(WEB|NPM|SOURCE)_SHA256__/g, (_, kind) => release[kind.toLowerCase() + 'Sha256'])
+    .replace('__TERRA_RUNTIME__', `WebAssembly ABI ${release.runtime.abi} · Worker ${release.runtime.workerProtocol}`)
+    .split('__TERRA_ASSET_REVISION__').join(assetRevision)
+    .split('__TERRA_VERSION__').join(version)
+  fs.writeFileSync(destination, rendered, 'utf8')
+}
 
 console.log(`Terra SDK product site staged at ${output}`)

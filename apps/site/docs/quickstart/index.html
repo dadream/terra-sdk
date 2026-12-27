@@ -7,9 +7,9 @@
   <title data-i18n="quickstart.title">快速开始 | Terra SDK</title><link rel="stylesheet" href="/styles.css?rev=__TERRA_ASSET_REVISION__">
 </head>
 <body>
-  <header class="site-header"><a class="brand" href="/">Terra SDK</a><nav data-i18n-aria-label="nav.primary" aria-label="主导航"><a data-i18n="nav.globe" href="/demo/globe/">球面演示</a><a data-i18n="nav.planar" href="/demo/planar/">平面演示</a><a data-i18n="nav.services" href="/services/">服务</a><a class="nav-command" href="https://github.com/dadream/terra-sdk">GitHub</a></nav></header>
+  <header class="site-header"><a class="brand" href="/">Terra SDK</a><nav data-i18n-aria-label="nav.primary" aria-label="主导航"><a data-i18n="nav.globe" href="/demo/globe/">球面演示</a><a data-i18n="nav.planar" href="/demo/planar/">平面演示</a><a data-i18n="nav.services" href="/services/">服务</a><a class="nav-command" data-i18n="nav.downloads" href="/downloads/">下载</a></nav></header>
   <main class="page-main">
-    <section class="page-hero"><p class="eyebrow" data-i18n="quickstart.eyebrow">快速开始</p><h1 data-i18n="quickstart.heading">接入轻量 Web SDK</h1><p data-i18n="quickstart.intro">从同一版本的归档加载脚本、Worker 和 Wasm。选择 ES 模块或全局脚本入口。</p></section>
+    <section class="page-hero"><p class="eyebrow" data-i18n="quickstart.eyebrow">快速开始</p><h1 data-i18n="quickstart.heading">接入桌面 Web SDK</h1><p data-i18n="quickstart.intro">在桌面浏览器中使用 ES 模块或全局脚本。脚本、Worker 和 Wasm 必须来自同一版本。</p></section>
     <section class="content-band prose quickstart-content">
       <h2>ESM + TypeScript</h2>
       <p data-i18n="quickstart.esm.intro">安装下载的 npm 归档，或从 Web 包直接导入 terra.mjs。</p>
@@ -18,7 +18,7 @@
       <p data-i18n="quickstart.esm.body">模块会自动加载对应 Worker 和 Wasm。应用也可以显式传入 workerUrl 和 wasmUrl。</p>
 
       <h2 data-i18n="quickstart.web.title">桌面 Web</h2>
-      <p data-runtime-version></p>
+      <p data-runtime-version>__TERRA_RUNTIME__</p>
       <p data-i18n="quickstart.web.intro">解压 Web 发行包，通过 HTTPS 或本机回环 HTTP 打开 example.html。下例使用同源数据服务和同包的 terra_browser_bundle.js、Worker 与 Wasm。传入 workerUrl 为 null 可使用 Direct。</p>
       <pre><code>const sdk = window.TerraWebSdk
 const canvas = document.querySelector('canvas')
@@ -42,12 +42,12 @@ async function closeMap() {
       <p data-i18n="quickstart.web.body">使用 viewer.camera 控制相机。将 viewer.resize、pause、resume 接入宿主生命周期，卸载时调用并等待 closeMap()。</p>
 
       <h2 data-i18n="quickstart.verify.title">验证下载内容</h2>
-      <p data-i18n="quickstart.verify.body">Web 包内的 manifest.json 可逐文件校验。下载全部发行归档后，可用 SHA256SUMS 一次性检查。</p>
+      <p data-i18n="quickstart.verify.body">从下载页获取 SHA256SUMS，与三份归档放在同一目录后执行以下命令。单独下载时，也可将文件的 SHA-256 与下载页中的值比对。</p>
       <pre><code>sha256sum -c SHA256SUMS</code></pre>
-      <a class="primary-command" data-i18n="quickstart.download" href="/downloads/">下载 v0.1.0</a>
+      <a class="primary-command" data-i18n="quickstart.download" href="/downloads/">下载桌面 Web SDK</a>
     </section>
   </main>
-  <footer><a class="brand" href="/">Terra SDK</a><p data-i18n="quickstart.footer">以软件包为起点，通过可观测运行时状态完成集成。</p><div><a data-i18n="nav.license" href="/license/">协议</a><a href="https://github.com/dadream/terra-sdk">GitHub</a></div></footer>
+  <footer><a class="brand" href="/">Terra SDK</a><p data-i18n="quickstart.footer">以软件包为起点，通过可观测运行时状态完成集成。</p><div><a data-i18n="nav.license" href="/license/">协议</a></div></footer>
   <script src="/site.js?rev=__TERRA_ASSET_REVISION__"></script>
 </body>
 </html>

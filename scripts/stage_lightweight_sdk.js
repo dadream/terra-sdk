@@ -9,6 +9,8 @@ if (VERSION !== 55 || WORKER_PROTOCOL !== 9)
 const {lightweightProfile} = require('../sdk/js/runtime/lightweight_profile')
 const root = path.resolve(__dirname, '..')
 const standalone = fs.existsSync(path.join(root, 'sources.json'))
+// Only an isolated, explicitly Web-only source tree omits Mini Program files.
+const includeMini = !standalone || Object.hasOwn(require('../sources.json').groups, 'mini')
 const privateInputs = standalone ? null : require('./workstation_package_rules')
 const browser = {viewer: 'adapters/browser/lightweight_viewer.js', transport: 'adapters/browser/browser_request.js',
   imagery: 'sdk/js/imagery/terra_imagery_profiles.js', common: 'sdk/js/core/viewer_common.js'}
@@ -85,26 +87,28 @@ function verifyRelease(dir) {
   const doc = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json')))
   if (doc.schema !== 'terra.lightweight-release.v1' || doc.abi !== VERSION || doc.protocol !== WORKER_PROTOCOL ||
       !doc.files || !doc.files['web/terra_sdk.wasm'] || !doc.files['web/terra_worker.js'] ||
-      !doc.files['web/terra_browser_bundle.js'] || !doc.files['miniprogram/wasm/terra_sdk.wasm'] ||
-      doc.files['web/terra_sdk.wasm'] !== doc.files['miniprogram/wasm/terra_sdk.wasm']) throw Error('Incomplete SDK release manifest')
+      !doc.files['web/terra_browser_bundle.js'] ||
+      (includeMini && doc.files['web/terra_sdk.wasm'] !== doc.files['miniprogram/wasm/terra_sdk.wasm']))
+    throw Error('Incomplete SDK release manifest')
   const web = JSON.parse(fs.readFileSync(path.join(dir, 'web/manifest.json')))
   if (web.schema !== 'terra.web-release.v1' || web.abi !== doc.abi || web.protocol !== doc.protocol ||
       !/^\d+\.\d+\.\d+$/.test(web.version) || !web.files || Object.keys(web.files).length !== webFiles.length ||
       !webFiles.every(name => web.files[name] && web.files[name] === doc.files['web/' + name]))
     throw Error('Incomplete standalone Web SDK')
   verifyContents(path.join(dir, 'web'), [...webFiles, 'manifest.json'])
-  verifyContents(path.join(dir, 'miniprogram'), miniFiles)
+  if (includeMini) verifyContents(path.join(dir, 'miniprogram'), miniFiles)
   const licenseHash = sha(licenseText())
   for (const [target, info] of [['web', packageInfo], ['miniprogram', miniPackageInfo]]) {
+    if (!includeMini && target === 'miniprogram') continue
     if (doc.files[target + '/LICENSE'] !== licenseHash ||
         doc.files[target + '/package.json'] !== sha(json(info(web.version))))
       throw Error('Invalid ' + target + ' license or package metadata')
   }
   const expected = new Set([...webFiles, 'manifest.json'].map(n => 'web/' + n)
-    .concat(miniFiles.map(n => 'miniprogram/' + n)))
+    .concat(includeMini ? miniFiles.map(n => 'miniprogram/' + n) : []))
   for (const [name, digest] of Object.entries(doc.files)) {
     const file = path.resolve(dir, name)
-    const demo = name.startsWith('miniprogram-demo/')
+    const demo = includeMini && name.startsWith('miniprogram-demo/')
     if ((!demo && !expected.delete(name)) || !file.startsWith(dir + path.sep) ||
         fs.realpathSync(file) !== file || path.relative(dir, file) !== name)
       throw Error('Invalid SDK release path: ' + name)
@@ -136,6 +140,7 @@ function stageDemo(write, dir, files) {
 }
 
 async function stage(wasmPath, destination, {withDemo = false} = {}) {
+  if (withDemo && !includeMini) throw Error('This source package only builds desktop Web')
   if (!wasmPath || !destination) throw Error('Expected built terra_batch.wasm and output directory')
   const {miniProgramBundle} = require('./miniprogram_bundle')
   const wasm = fs.readFileSync(wasmPath)
@@ -169,21 +174,23 @@ async function stage(wasmPath, destination, {withDemo = false} = {}) {
     const desktopBudgetBytes = {cpu: pipeline.maximumCpuBytes, gpu: pipeline.maximumGpuBytes, framebuffer: framebufferBytes}
     write('web/manifest.json', JSON.stringify({schema: 'terra.web-release.v1', version, abi: VERSION,
       protocol: WORKER_PROTOCOL, desktopBudgetBytes, files: webHashes}, null, 2) + '\n')
-    write('miniprogram/wasm/terra_sdk.wasm', wasm)
-    const bundle = await miniProgramBundle(root, mini)
-    write('miniprogram/terra_modules.js', bundle.code)
-    // Only entry points are public paths. All internal implementations remain
-    // in the distributed module bundle, with one instance per module.
-    for (const name of miniEntries) {
-      const id = bundle.ids.get(name)
-      if (id === undefined) throw Error('Missing Mini Program entry ' + name)
-      const relative = path.posix.relative(path.posix.dirname(name), 'terra_modules')
-      write('miniprogram/' + name, 'module.exports=require(' + JSON.stringify(relative) + ')(' + id + ')\n')
+    if (includeMini) {
+      write('miniprogram/wasm/terra_sdk.wasm', wasm)
+      const bundle = await miniProgramBundle(root, mini)
+      write('miniprogram/terra_modules.js', bundle.code)
+      // Only entry points are public paths. All internal implementations remain
+      // in the distributed module bundle, with one instance per module.
+      for (const name of miniEntries) {
+        const id = bundle.ids.get(name)
+        if (id === undefined) throw Error('Missing Mini Program entry ' + name)
+        const relative = path.posix.relative(path.posix.dirname(name), 'terra_modules')
+        write('miniprogram/' + name, 'module.exports=require(' + JSON.stringify(relative) + ')(' + id + ')\n')
+      }
+      write('miniprogram/sdk/js/api/terra_viewer.d.ts', types)
+      write('miniprogram/adapters/miniprogram/terra_viewer.js', "module.exports = require('./lightweight_viewer')\n")
+      write('miniprogram/package.json', json(miniPackageInfo(version)))
+      write('miniprogram/LICENSE', license)
     }
-    write('miniprogram/sdk/js/api/terra_viewer.d.ts', types)
-    write('miniprogram/adapters/miniprogram/terra_viewer.js', "module.exports = require('./lightweight_viewer')\n")
-    write('miniprogram/package.json', json(miniPackageInfo(version)))
-    write('miniprogram/LICENSE', license)
     if (withDemo) stageDemo(write, tmp, files)
     const id = sha(JSON.stringify(files)), versionDir = path.join(destination, id)
     fs.writeFileSync(path.join(tmp, 'manifest.json'), JSON.stringify({schema: 'terra.lightweight-release.v1', id, abi: VERSION,

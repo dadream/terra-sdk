@@ -68,7 +68,9 @@ def main():
                 "SPDXID": identifier,
                 "name": archive.name.removesuffix(".tar.gz").removesuffix(".tgz"),
                 "versionInfo": args.version,
-                "downloadLocation": (
+                "packageFileName": archive.name,
+                # A portable site release may be mirrored without a GitHub release.
+                "downloadLocation": "NOASSERTION" if args.lightweight else (
                     "https://github.com/dadream/terra-sdk/releases/download/"
                     f"v{args.version}/{archive.name}"
                 ),

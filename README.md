@@ -5,7 +5,7 @@ Ratman/CBDAM terrain stack. This repository owns all source, build definitions,
 tests, fixtures, and regression tooling used by subsequent development. Do not
 depend on the former adjacent repositories.
 
-## Lightweight SDK preview
+## Desktop Web SDK v0.2.0
 
 For the standalone Web or npm archive, see the [quickstart](docs/public/QUICKSTART.md),
 [public API](docs/public/API_REFERENCE.md) and [release notes](docs/public/RELEASE_NOTES.md).

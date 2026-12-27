@@ -7,7 +7,7 @@
   <title data-i18n="services.title">评估服务 | Terra SDK</title><link rel="stylesheet" href="/styles.css?rev=__TERRA_ASSET_REVISION__">
 </head>
 <body>
-  <header class="site-header"><a class="brand" href="/">Terra SDK</a><nav data-i18n-aria-label="nav.primary" aria-label="主导航"><a data-i18n="nav.globe" href="/demo/globe/">球面演示</a><a data-i18n="nav.planar" href="/demo/planar/">平面演示</a><a data-i18n="nav.quickstart" href="/docs/quickstart/">快速开始</a><a class="nav-command" href="https://github.com/dadream/terra-sdk">GitHub</a></nav></header>
+  <header class="site-header"><a class="brand" href="/">Terra SDK</a><nav data-i18n-aria-label="nav.primary" aria-label="主导航"><a data-i18n="nav.globe" href="/demo/globe/">球面演示</a><a data-i18n="nav.planar" href="/demo/planar/">平面演示</a><a data-i18n="nav.quickstart" href="/docs/quickstart/">快速开始</a><a class="nav-command" data-i18n="nav.downloads" href="/downloads/">下载</a></nav></header>
   <main class="page-main">
     <section class="page-hero"><p class="eyebrow" data-i18n="services.eyebrow">公开评估基础设施</p><h1 data-i18n="services.heading">地形与影像服务</h1><p data-i18n="services.intro">使用这些端点即可评估 Terra SDK，无需自行部署数据仓库。服务为尽力而为的测试基础设施，不提供生产可用性或数据保留 SLA。</p></section>
     <section class="content-band">
@@ -19,14 +19,14 @@
         <article class="content-card"><p class="package-kind" data-i18n="services.proxy.kind">代理影像</p><h2>Tianditu img_w · EPSG:3857</h2><p data-i18n="services.tianditu.body">服务端保护访问凭据并缓存成功瓦片。应用必须保留可见的天地图版权标识，并遵守服务商条款。</p><p class="endpoint">/terra/v1/imagery/tianditu/img-w/{z}/{x}/{y}.jpg</p><p data-i18n="services.attribution.tianditu">版权标识：© 天地图。</p><a class="text-command" data-i18n="services.tiandituW.action" href="/demo/globe/?imagery=tianditu-img-w">使用 img_w 打开球面演示 →</a></article>
       </div>
       <div class="prose">
-        <h2 data-i18n="services.origins.title">备案期间的访问地址</h2>
-        <p data-i18n="services.origins.body">备案完成前使用临时地址 http://49.233.185.96；域名解除拦截后使用 https://terra.tapirs.top。浏览器演示采用同源 URL，不会为临时 HTTP 访问降低 SDK 安全策略。</p>
+        <h2 data-i18n="services.origins.title">同源访问</h2>
+        <p data-i18n="services.origins.body">本页路径相对于当前站点。演示通过同源代理请求地形与影像。自行部署时，请将这些路由指向自己的数据服务。</p>
         <h2 data-i18n="services.use.title">合理使用</h2>
         <p data-i18n="services.use.body">请勿批量下载公开测试数据、将端点作为 CDN 使用或嵌入服务商凭据。生产环境应部署独立的地形服务和影像策略。自动化测试结束时必须停止轮询并关闭浏览器上下文。</p>
       </div>
     </section>
   </main>
-  <footer><a class="brand" href="/">Terra SDK</a><p data-i18n="services.footer">用于 SDK 评估的参考基础设施。</p><div><a data-i18n="nav.license" href="/license/">协议</a><a href="https://github.com/dadream/terra-sdk">GitHub</a></div></footer>
+  <footer><a class="brand" href="/">Terra SDK</a><p data-i18n="services.footer">用于 SDK 评估的参考基础设施。</p><div><a data-i18n="nav.license" href="/license/">协议</a></div></footer>
   <script src="/site.js?rev=__TERRA_ASSET_REVISION__"></script>
 </body>
 </html>

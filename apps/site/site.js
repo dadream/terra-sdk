@@ -13,28 +13,28 @@
     'nav.license': ['协议', 'License'],
     'nav.globe': ['球面演示', 'Globe Demo'],
     'nav.planar': ['平面演示', 'Planar Demo'],
-    'common.developerPreview': ['开发者预览版', 'Developer Preview'],
-    'common.checksumPending': ['校验和随 Release 一同发布。', 'Checksum is published with the release.'],
-    'common.footer': ['面向原生、Web 和微信小程序的轻量级地形可视化。', 'Lightweight terrain visualization for native, Web, and Mini Program hosts.'],
+    'common.desktop': ['桌面 Web', 'Desktop Web'],
+    'common.release': ['正式版', 'Stable release'],
+    'common.footer': ['面向桌面浏览器的轻量三维地形可视化。', 'Lightweight 3D terrain for desktop browsers.'],
 
-    'home.title': ['Terra SDK | 轻量级地形可视化', 'Terra SDK | Lightweight terrain visualization'],
-    'home.description': ['Terra SDK 是面向原生、Web 和微信小程序的轻量级 C++14 与 WebAssembly 地形可视化运行时。', 'Terra SDK is a lightweight C++14 and WebAssembly terrain visualization runtime for native, Web, and WeChat Mini Program applications.'],
+    'home.title': ['Terra SDK | 桌面 Web 三维地形', 'Terra SDK | 3D terrain for desktop browsers'],
+    'home.description': ['Terra SDK 为桌面浏览器提供三维地球与平面地形、渐进式影像和交互工具，支持 JavaScript 与 TypeScript。', 'Build interactive globes and planar terrain with progressive imagery in desktop browsers using JavaScript or TypeScript.'],
     'home.hero.frameTitle': ['Terra SDK 交互式地球', 'Interactive Terra SDK globe'],
-    'home.hero.summary': ['紧凑的地形运行时，让同一套 CBDAM 核心从原生应用运行到 Web 与微信小程序。', 'A compact terrain runtime that carries one CBDAM core from native applications to the Web and WeChat Mini Programs.'],
+    'home.hero.summary': ['在桌面浏览器中浏览三维地球与平面地形，按视野加载地形和卫星影像。', 'Explore a 3D globe or planar terrain in a desktop browser. Terrain and satellite imagery load as the view changes.'],
     'home.hero.globe': ['体验球面地形', 'Explore globe'],
     'home.hero.planar': ['打开平面演示', 'Open planar demo'],
-    'home.cap.eyebrow': ['一套运行时，三类终端', 'One runtime, three surfaces'],
+    'home.cap.eyebrow': ['桌面 Web 功能', 'Desktop Web features'],
     'home.cap.title': ['只在视口需要的位置呈现地形细节', 'Terrain detail where the viewport needs it'],
-    'home.cap.body': ['CBDAM 细化、层级影像和确定性相机状态保持平台无关；应用只需提供渲染、传输和交互适配器。', 'CBDAM refinement, hierarchical imagery, and deterministic camera state remain platform-neutral. Applications supply only rendering, transport, and interaction adapters.'],
+    'home.cap.body': ['缩放或移动相机时，SDK 根据屏幕上的地形误差选择细节层级，逐步加载可见区域的影像。', 'As the camera moves or zooms, the SDK selects terrain detail from screen-space error and progressively loads imagery for visible areas.'],
     'home.cap.planar.title': ['平面与球面', 'Planar and globe'],
-    'home.cap.planar.body': ['使用同一套公开 Viewer 门面加载本地地形仓库与全球大地坐标数据集。', 'Use the same public viewer facade for local terrain repositories and global geodetic datasets.'],
+    'home.cap.planar.body': ['同一套 Viewer API 支持局部平面地形和全球地形。', 'Use one Viewer API for local planar terrain and global datasets.'],
     'home.cap.imagery.title': ['渐进式影像', 'Progressive imagery'],
     'home.cap.imagery.body': ['根节点优先覆盖和有界细化，让更清晰的瓦片到达前地表始终可见。', 'Root-first coverage and bounded refinement keep the surface visible while sharper tiles arrive.'],
-    'home.cap.core.title': ['可移植核心', 'Portable core'],
-    'home.cap.core.body': ['C++14 库与版本化 C ABI 不依赖 Qt、OpenGL、网络和操作系统。', 'C++14 libraries and a versioned C ABI avoid Qt, OpenGL, network, and operating-system dependencies.'],
+    'home.cap.core.title': ['WebAssembly 核心', 'WebAssembly core'],
+    'home.cap.core.body': ['Worker 在后台解码地形。宿主应用也可以在主线程运行同一份 Wasm。', 'A Worker decodes terrain in the background. Your app can also run the same Wasm module on the main thread.'],
     'home.cap.observe.title': ['可观测行为', 'Observable behavior'],
     'home.cap.observe.body': ['结构化相机、地形、纹理、缓存和帧状态，让集成问题可诊断。', 'Structured camera, terrain, texture, cache, and frame state make integration failures diagnosable.'],
-    'home.packages.eyebrow': ['Release 产物', 'Release artifacts'],
+    'home.packages.eyebrow': ['桌面 Web 发行包', 'Desktop Web packages'],
     'home.packages.title': ['选择 Web 接入方式', 'Choose a Web integration'],
     'home.packages.esm.kind': ['JavaScript 模块', 'JavaScript modules'],
     'home.packages.esm.title': ['ESM 与 TypeScript', 'ESM and TypeScript'],
@@ -49,11 +49,11 @@
     'home.workflow.load': ['加载', 'Load'],
     'home.workflow.load.body': ['选择数据集清单和影像配置。', 'Choose a dataset manifest and an imagery profile.'],
     'home.workflow.create': ['创建', 'Create'],
-    'home.workflow.create.body': ['实例化 ABI，并传入宿主 Canvas 与请求适配器。', 'Instantiate the ABI and pass the host canvas and request adapter.'],
+    'home.workflow.create.body': ['传入画布与服务地址，创建 TerraViewer。', 'Create a TerraViewer with your canvas and service URL.'],
     'home.workflow.control': ['控制', 'Control'],
     'home.workflow.control.body': ['使用相机、交互、POI、路线和生命周期 API。', 'Use camera, interaction, POI, route, and lifecycle APIs.'],
     'home.workflow.observe': ['观测', 'Observe'],
-    'home.workflow.observe.body': ['通过结构化状态判断就绪，而不是猜测等待时间。', 'Gate readiness with structured state instead of timing guesses.'],
+    'home.workflow.observe.body': ['通过场景状态判断画面和地形精度是否就绪。', 'Check scene state to see when the view and terrain detail are ready.'],
     'home.workflow.action': ['阅读快速开始 →', 'Read the quickstart →'],
     'home.services.eyebrow': ['评估基础设施', 'Evaluation infrastructure'],
     'home.services.title': ['公开地形与影像端点', 'Public terrain and imagery endpoints'],
@@ -65,10 +65,10 @@
     'home.services.imagery.value': ['PS 分块 + NASA Blue Marble', 'PS tiles + NASA Blue Marble'],
     'home.services.proxy': ['代理', 'Proxy'],
     'home.services.proxy.value': ['带版权标识的天地图影像瓦片', 'Tianditu image tiles with attribution'],
-    'home.open.eyebrow': ['开源方向', 'Open source direction'],
-    'home.open.title': ['采用之前，先检查软件包边界。', 'Inspect the package boundary before you adopt it.'],
-    'home.open.body': ['Terra SDK 是多协议代码库。每个 Release 都包含上游声明、包清单、校验和与 SPDX 2.3 发布记录。', 'Terra SDK is a multi-license codebase. Every release includes upstream notices, package inventories, checksums, and an SPDX 2.3 release record.'],
-    'home.open.get': ['获取 v0.1.0', 'Get v0.1.0'],
+    'home.open.eyebrow': ['发行与许可', 'Distribution and licensing'],
+    'home.open.title': ['桌面 Web SDK 采用 MIT 许可', 'Desktop Web SDK under the MIT license'],
+    'home.open.body': ['本站提供浏览器独立包、可用 npm 安装的 .tgz 和轻量源码。移动 Web、微信小程序和 Native 尚未发布。', 'Download the browser bundle, an npm-installable .tgz and lightweight source code from this site. Mobile Web, WeChat Mini Program and Native editions have not been released.'],
+    'home.open.get': ['进入下载页', 'View downloads'],
     'home.open.license': ['查看许可协议 →', 'Review licensing →'],
 
     'services.title': ['评估服务 | Terra SDK', 'Evaluation Services | Terra SDK'],
@@ -90,35 +90,37 @@
     'services.attribution.tianditu': ['版权标识：© 天地图。', 'Attribution: © 天地图.'],
     'services.tianditu.action': ['使用 img_c 打开球面演示 →', 'Open globe with img_c →'],
     'services.tiandituW.action': ['使用 img_w 打开球面演示 →', 'Open globe with img_w →'],
-    'services.origins.title': ['备案期间的访问地址', 'Origins during filing'],
-    'services.origins.body': ['备案完成前使用临时地址 http://49.233.185.96；域名解除拦截后使用 https://terra.tapirs.top。浏览器演示采用同源 URL，不会为临时 HTTP 访问降低 SDK 安全策略。', 'The temporary pre-filing origin is http://49.233.185.96. After the domain filing block is removed, use https://terra.tapirs.top. The browser demos use same-origin URLs, so no SDK security policy is weakened for temporary HTTP access.'],
+    'services.origins.title': ['同源访问', 'Same-origin access'],
+    'services.origins.body': ['本页路径相对于当前站点。演示通过同源代理请求地形与影像。自行部署时，请将这些路由指向自己的数据服务。', 'Paths are relative to this site. The demos load terrain and imagery through a same-origin proxy. For your own deployment, point these routes at your data services.'],
     'services.use.title': ['合理使用', 'Responsible use'],
     'services.use.body': ['请勿批量下载公开测试数据、将端点作为 CDN 使用或嵌入服务商凭据。生产环境应部署独立的地形服务和影像策略。自动化测试结束时必须停止轮询并关闭浏览器上下文。', 'Do not bulk-download the public test datasets, use the endpoints as a CDN, or embed provider credentials. For production, deploy your own terrain service and imagery policy. Automated tests must stop all polling and close their browser contexts when validation completes.'],
     'services.footer': ['用于 SDK 评估的参考基础设施。', 'Reference infrastructure for SDK evaluation.'],
 
     'downloads.title': ['下载 | Terra SDK', 'Downloads | Terra SDK'],
-    'downloads.heading': ['经过验证的 Release 软件包', 'Verified release packages'],
-    'downloads.intro': ['下载本页演示使用的轻量 SDK，并核对对应的 SHA-256。', 'Download the lightweight SDK used by this demo and verify its SHA-256 digest.'],
+    'downloads.heading': ['下载 Terra SDK', 'Download Terra SDK'],
+    'downloads.intro': ['本版适用于桌面浏览器。移动 Web、微信小程序和 Native 尚未发布。下载后请核对每个文件的 SHA-256。', 'This release targets desktop browsers. Mobile Web, WeChat Mini Program and Native editions have not been released. Verify the SHA-256 digest of each download.'],
     'downloads.npm.kind': ['npm 安装包', 'npm package'],
-    'downloads.npm.body': ['可直接安装的 .tgz，包含与浏览器独立包相同的文件。', 'Install this .tgz directly. It contains the same files as the browser archive.'],
+    'downloads.npm.body': ['下载 .tgz 后用 npm 从本地安装 @terra/sdk，使用 ES 模块和配套的类型声明。', 'Install @terra/sdk from the downloaded .tgz with npm to use ES modules and TypeScript declarations.'],
     'downloads.source.kind': ['轻量源码', 'Lightweight sources'],
     'downloads.source.body': ['包含独立构建所需的 C++、JavaScript、CMake 配置和文件清单。', 'Includes C++, JavaScript, CMake configuration and an inventory for standalone builds.'],
-    'downloads.mini.kind': ['轻量小程序', 'Lightweight Mini Program'],
-    'downloads.mini.body': ['适合微信小程序的运行时、Wasm 和类型声明。', 'Runtime, Wasm and type declarations for WeChat Mini Programs.'],
     'downloads.archive': ['下载归档', 'Download archive'],
     'downloads.web.kind': ['桌面 Web', 'Desktop Web'],
     'downloads.web.title': ['Wasm 与宿主运行时', 'Wasm and host runtime'],
     'downloads.web.body': ['Wasm 模块、浏览器和 Worker 运行时、类型声明、接入示例、清单和许可声明。', 'Wasm module, browser and Worker runtime, types, integration example, manifest, and license.'],
-    'downloads.metadata.title': ['Release 元数据', 'Release metadata'],
-    'downloads.metadata.body': ['Web 归档内的 manifest.json 列出版本、Wasm ABI、Worker 协议和逐文件 SHA-256。各发行包的校验和与 SPDX 清单随对应版本提供。', 'The Web manifest.json lists the version, Wasm ABI, Worker protocol and per-file SHA-256. Each release includes archive checksums and an SPDX inventory.'],
-    'downloads.release': ['打开 GitHub Release', 'Open GitHub Release'],
+    'downloads.metadata.title': ['校验与发行清单', 'Checksums and release metadata'],
+    'downloads.metadata.body': ['SHA256SUMS 列出三份归档的 SHA-256。发行清单记录版本与文件名，SPDX 清单记录各包的许可与校验值。', 'SHA256SUMS lists the digests for all three archives. The release manifest records versions and filenames. The SPDX inventory lists package licenses and checksums.'],
+    'downloads.docs.title': ['开发文档（中文 Markdown）', 'Documentation (Markdown in Chinese)'],
+    'downloads.docs.api': ['API 手册', 'API reference'],
+    'downloads.docs.data': ['地形与影像接入', 'Terrain and imagery'],
+    'downloads.docs.architecture': ['架构说明', 'Architecture'],
+    'downloads.docs.notes': ['发行说明', 'Release notes'],
     'downloads.guide': ['集成指南 →', 'Integration guide →'],
-    'downloads.footer': ['带校验和与清单的确定性软件包。', 'Deterministic packages with checksums and inventories.'],
+    'downloads.footer': ['本站提供桌面 Web SDK 发行包。', 'Desktop Web SDK packages are available on this site.'],
 
     'quickstart.title': ['快速开始 | Terra SDK', 'Quickstart | Terra SDK'],
     'quickstart.eyebrow': ['快速开始', 'Quickstart'],
-    'quickstart.heading': ['接入轻量 Web SDK', 'Get started with the Web SDK'],
-    'quickstart.intro': ['从同一版本的归档加载脚本、Worker 和 Wasm。选择 ES 模块或全局脚本入口。', 'Use the script, Worker and Wasm from one release. Choose the ES module or the global script entry point.'],
+    'quickstart.heading': ['接入桌面 Web SDK', 'Get started with the desktop Web SDK'],
+    'quickstart.intro': ['在桌面浏览器中使用 ES 模块或全局脚本。脚本、Worker 和 Wasm 必须来自同一版本。', 'Use ES modules or a global script in a desktop browser. Keep the script, Worker and Wasm on the same version.'],
     'quickstart.esm.intro': ['安装下载的 npm 归档，或从 Web 包直接导入 terra.mjs。', 'Install the downloaded npm archive or import terra.mjs directly from the Web package.'],
     'quickstart.esm.body': ['模块会自动加载对应 Worker 和 Wasm。应用也可以显式传入 workerUrl 和 wasmUrl。', 'The module locates the corresponding Worker and Wasm files automatically. Applications can override workerUrl and wasmUrl.'],
     'quickstart.web.title': ['桌面 Web', 'Desktop Web'],
@@ -128,22 +130,22 @@
     'quickstart.web.limits': ['桌面 Web 默认并发 8 个影像请求，maximumTextureRequests 上限为 48。maximumTileBytes 默认每片 512 KiB，超限响应会被拒绝。请按图源保证的最大响应体大小配置。', 'Desktop Web defaults to 8 concurrent imagery requests and supports up to 48 via maximumTextureRequests. maximumTileBytes defaults to 512 KiB per tile. Larger responses are rejected. Use a bound guaranteed by the source.'],
     'quickstart.web.body': ['使用 viewer.camera 控制相机。将 viewer.resize、pause、resume 接入宿主生命周期，卸载时调用并等待 closeMap()。', 'Control the camera with viewer.camera. Call viewer.resize, pause and resume with the host lifecycle, then await closeMap() when the host unmounts.'],
     'quickstart.verify.title': ['验证下载内容', 'Verify the download'],
-    'quickstart.verify.body': ['Web 包内的 manifest.json 可逐文件校验。下载全部发行归档后，可用 SHA256SUMS 一次性检查。', 'Verify individual Web files with manifest.json. Use SHA256SUMS to verify a complete set of downloaded archives.'],
-    'quickstart.download': ['下载 v0.1.0', 'Download v0.1.0'],
+    'quickstart.verify.body': ['从下载页获取 SHA256SUMS，与三份归档放在同一目录后执行以下命令。单独下载时，也可将文件的 SHA-256 与下载页中的值比对。', 'Save SHA256SUMS from Downloads alongside all three archives, then run the command below. For one file, compare its SHA-256 digest with the value on the download page.'],
+    'quickstart.download': ['下载桌面 Web SDK', 'Download the desktop Web SDK'],
     'quickstart.footer': ['以软件包为起点，通过可观测运行时状态完成集成。', 'Package-first integration with observable runtime state.'],
 
     'license.title': ['许可协议 | Terra SDK', 'Licensing | Terra SDK'],
     'license.eyebrow': ['许可协议', 'Licensing'],
     'license.heading': ['轻量 SDK 采用 MIT 许可', 'The lightweight SDK uses the MIT license'],
-    'license.intro': ['轻量源码、Web、npm 和轻量小程序包分别在根目录附带一份 LICENSE。请随分发副本保留其中的版权和许可声明。', 'Each lightweight source, Web, npm and Mini Program archive has a single LICENSE at its root. Keep its copyright and license notice with redistributed copies.'],
-    'license.files.title': ['仓库与历史归档', 'Repository and earlier archives'],
-    'license.files.body': ['仓库、历史原生包及旧小程序归档保留各自的许可文件。请核对对应版本中的 LICENSE、NOTICE、spacelib/COPYING 和 ratman/LICENSE。', 'The repository, earlier native packages and legacy Mini Program archives retain their own terms. Check LICENSE, NOTICE, spacelib/COPYING and ratman/LICENSE in the applicable version.'],
-    'license.evidence.title': ['Release 证据', 'Release evidence'],
+    'license.intro': ['浏览器独立包、npm 安装包和轻量源码包均附带 LICENSE。请在分发时保留其中的版权和许可声明。', 'The browser bundle, npm package and lightweight source archive each include a LICENSE file. Keep its copyright and license notices with redistributed copies.'],
+    'license.files.title': ['许可范围', 'License scope'],
+    'license.files.body': ['本页说明适用于本站发布的桌面 Web SDK。仓库中的其他组件与历史归档各有许可，请以对应版本的许可文件为准。', 'This page covers the desktop Web SDK distributed on this site. For other repository components and older archives, consult the license files for that version.'],
+    'license.evidence.title': ['发行清单', 'Release inventory'],
     'license.evidence.body': ['release_manifest.json 和 SHA256SUMS 列出本次发行的归档及其摘要。SPDX 2.3 清单记录每个归档的许可和校验值。', 'See release_manifest.json and SHA256SUMS for the archives shipped in each release. The SPDX 2.3 inventory records the license and checksum of each package.'],
     'license.data.title': ['托管数据与影像', 'Hosted data and imagery'],
-    'license.data.body': ['地形数据集和托管影像属于评估基础设施，不包含在 SDK 归档中。NASA Blue Marble 与天地图各自有来源和版权要求；使用天地图的应用必须显示 © 天地图，并遵守服务商当前条款。', 'Terrain datasets and hosted imagery are evaluation infrastructure and are not part of the SDK archives. NASA Blue Marble and Tianditu have their own source and attribution requirements. Applications using Tianditu must display © 天地图 and follow the provider\'s current terms.'],
-    'license.warranty.title': ['无服务保证', 'No service warranty'],
-    'license.warranty.body': ['公开端点与开发者预览软件包仅供工程评估，不承诺生产服务等级。安全、可用性、数据权利和服务商凭据由应用所有者负责。', 'The public endpoints and Developer Preview packages are supplied for engineering evaluation without a production service-level commitment. Security, availability, data rights, and provider credentials remain application-owner responsibilities.'],
+    'license.data.body': ['SDK 归档不含地形数据或托管影像。使用 NASA Blue Marble、天地图、Bing 或 Esri 等影像时，请核对提供方的访问条件与署名要求。', 'Terrain data and hosted imagery are separate from the SDK archives. Check access and attribution requirements with each imagery provider, including NASA Blue Marble, Tianditu, Bing and Esri.'],
+    'license.warranty.title': ['评估服务', 'Evaluation services'],
+    'license.warranty.body': ['本站的演示数据端点仅供评估，不承诺生产服务等级。请为自己的应用配置服务、数据授权与访问凭据。', 'The demo data endpoints are for evaluation and have no production service-level commitment. Configure services, data permissions and credentials for your application.'],
     'license.footer': ['请检查每个归档中随附的许可声明。', 'Review the notices included in each archive.'],
 
     'demo.title.globe': ['Terra 球面演示', 'Terra globe Demo'],
@@ -446,42 +448,6 @@
     }
   }
 
-  function assignRelease(release) {
-    document.querySelectorAll('[data-runtime-version]').forEach(element => {
-      element.textContent = 'WebAssembly ABI ' + release.runtime.abi + ' · Worker ' + release.runtime.workerProtocol
-    })
-    document.querySelectorAll('[data-release-version]').forEach((element) => {
-      element.textContent = release.version
-    })
-    document.querySelectorAll('[data-release-url]').forEach((element) => {
-      element.href = release.releaseUrl
-    })
-    document.querySelectorAll('[data-release-asset]').forEach((element) => {
-      const kind = element.dataset.releaseAsset
-      if (release[kind]) element.href = release[kind]
-    })
-    document.querySelectorAll('[data-checksum]').forEach((element) => {
-      const checksum = release[element.dataset.checksum + 'Sha256']
-      element.textContent = checksum || t('common.checksumPending')
-    })
-  }
-
-  function loadRelease() {
-    if (!document.querySelector(
-      '[data-release-version], [data-release-url], [data-release-asset], [data-runtime-version]')) return
-    fetch('/assets/release.json', { cache: 'no-store' })
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error(`Release metadata HTTP ${response.status}`)
-        }
-        return response.json()
-      })
-      .then(assignRelease)
-      .catch(() => {
-        document.documentElement.dataset.releaseStatus = 'unavailable'
-      })
-  }
-
   window.TerraSiteI18n = {
     get language() { return language },
     setLanguage,
@@ -490,7 +456,6 @@
 
   installSwitcher()
   applyTranslations(document)
-  loadRelease()
   window.addEventListener('storage', (event) => {
     if (event.key === storageKey) setLanguage(event.newValue, false)
   })

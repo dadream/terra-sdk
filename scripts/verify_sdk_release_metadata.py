@@ -109,6 +109,12 @@ def main():
                 if sources.get("version") != version or sources.get("files") != files:
                     raise SystemExit("Source archive differs from its input file list")
                 inputs = {name for group in sources["groups"].values() for name in group}
+                if ("mini" in targets) != ("mini" in sources["groups"]) or "native" in sources["groups"]:
+                    raise SystemExit("Source targets differ from the lightweight distribution")
+                if any(name.startswith("sdk/lightweight/") or
+                       ("mini" not in targets and name.startswith("adapters/miniprogram/"))
+                       for name in inputs):
+                    raise SystemExit("Undeclared platform source in the public archive")
                 if inputs | {"CMakeLists.txt", "README.md", "LICENSE"} != set(files):
                     raise SystemExit("Unexpected source archive inputs")
                 if any(checksum(root / name) != files[name] for name in inputs):
@@ -147,7 +153,10 @@ def main():
     licenses = {name: "MIT" if kind in LIGHTWEIGHT else "NOASSERTION" for kind, name, _ in archives}
     for package in sbom.get("packages", []):
         location = package.get("downloadLocation", "")
-        filename = location.rsplit("/", 1)[-1]
+        filename = package.get("packageFileName")
+        if (package.get("versionInfo") != version or filename in spdx_checksums or
+                (location != "NOASSERTION" and location.rsplit("/", 1)[-1] != filename)):
+            raise SystemExit("Unexpected SPDX package metadata")
         if filename not in licenses or any(package.get(field) != licenses[filename]
                                             for field in ("licenseDeclared", "licenseConcluded")):
             raise SystemExit(f"Unexpected SPDX license for {filename}")

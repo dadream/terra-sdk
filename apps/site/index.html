@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" data-i18n-content="home.description" content="Terra SDK 是面向原生、Web 和微信小程序的轻量级 C++14 与 WebAssembly 地形可视化运行时。">
+  <meta name="description" data-i18n-content="home.description" content="Terra SDK 为桌面浏览器提供三维地球与平面地形、渐进式影像和交互工具，支持 JavaScript 与 TypeScript。">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
-  <title data-i18n="home.title">Terra SDK | 轻量级地形可视化</title>
+  <title data-i18n="home.title">Terra SDK | 桌面 Web 三维地形</title>
   <link rel="stylesheet" href="/styles.css?rev=__TERRA_ASSET_REVISION__">
 </head>
 <body>
@@ -16,8 +16,7 @@
       <a data-i18n="nav.features" href="#capabilities">功能</a>
       <a data-i18n="nav.quickstart" href="/docs/quickstart/">快速开始</a>
       <a data-i18n="nav.services" href="/services/">服务</a>
-      <a data-i18n="nav.downloads" href="/downloads/">下载</a>
-      <a class="nav-command" href="https://github.com/dadream/terra-sdk">GitHub</a>
+      <a class="nav-command" data-i18n="nav.downloads" href="/downloads/">下载</a>
     </nav>
   </header>
 
@@ -26,34 +25,34 @@
       <iframe src="/demo/globe/?embed=1" data-i18n-title="home.hero.frameTitle" title="Terra SDK 交互式地球" loading="eager"></iframe>
       <div class="hero-shade" aria-hidden="true"></div>
       <div class="hero-copy">
-        <p class="eyebrow">C++14 · C ABI · WebAssembly · WebGL</p>
+        <p class="eyebrow">WebAssembly · WebGL · TypeScript</p>
         <h1 id="hero-title">Terra SDK</h1>
-        <p class="hero-summary" data-i18n="home.hero.summary">紧凑的地形运行时，让同一套 CBDAM 核心从原生应用运行到 Web 与微信小程序。</p>
+        <p class="hero-summary" data-i18n="home.hero.summary">在桌面浏览器中浏览三维地球与平面地形，按视野加载地形和卫星影像。</p>
         <div class="hero-actions">
           <a class="primary-command" data-i18n="home.hero.globe" href="/demo/globe/">体验球面地形</a>
           <a class="secondary-command" data-i18n="home.hero.planar" href="/demo/planar/">打开平面演示</a>
         </div>
-        <p class="release-line"><span data-i18n="common.developerPreview">开发者预览版</span> <strong data-release-version>0.1.0</strong></p>
+        <p class="release-line"><span data-i18n="common.desktop">桌面 Web</span> <strong data-release-version>v__TERRA_VERSION__</strong><!-- release-only --> · <span data-i18n="common.release">正式版</span><!-- /release-only --></p>
       </div>
     </section>
 
     <section id="capabilities" class="band capabilities" aria-labelledby="capabilities-title">
       <div class="section-heading">
-        <p class="eyebrow" data-i18n="home.cap.eyebrow">一套运行时，三类终端</p>
+        <p class="eyebrow" data-i18n="home.cap.eyebrow">桌面 Web 功能</p>
         <h2 id="capabilities-title" data-i18n="home.cap.title">只在视口需要的位置呈现地形细节</h2>
-        <p data-i18n="home.cap.body">CBDAM 细化、层级影像和确定性相机状态保持平台无关；应用只需提供渲染、传输和交互适配器。</p>
+        <p data-i18n="home.cap.body">缩放或移动相机时，SDK 根据屏幕上的地形误差选择细节层级，逐步加载可见区域的影像。</p>
       </div>
       <div class="feature-grid">
-        <article><span>01</span><h3 data-i18n="home.cap.planar.title">平面与球面</h3><p data-i18n="home.cap.planar.body">使用同一套公开 Viewer 门面加载本地地形仓库与全球大地坐标数据集。</p></article>
+        <article><span>01</span><h3 data-i18n="home.cap.planar.title">平面与球面</h3><p data-i18n="home.cap.planar.body">同一套 Viewer API 支持局部平面地形和全球地形。</p></article>
         <article><span>02</span><h3 data-i18n="home.cap.imagery.title">渐进式影像</h3><p data-i18n="home.cap.imagery.body">根节点优先覆盖和有界细化，让更清晰的瓦片到达前地表始终可见。</p></article>
-        <article><span>03</span><h3 data-i18n="home.cap.core.title">可移植核心</h3><p data-i18n="home.cap.core.body">C++14 库与版本化 C ABI 不依赖 Qt、OpenGL、网络和操作系统。</p></article>
+        <article><span>03</span><h3 data-i18n="home.cap.core.title">WebAssembly 核心</h3><p data-i18n="home.cap.core.body">Worker 在后台解码地形。宿主应用也可以在主线程运行同一份 Wasm。</p></article>
         <article><span>04</span><h3 data-i18n="home.cap.observe.title">可观测行为</h3><p data-i18n="home.cap.observe.body">结构化相机、地形、纹理、缓存和帧状态，让集成问题可诊断。</p></article>
       </div>
     </section>
 
     <section class="band packages" aria-labelledby="packages-title">
       <div class="section-heading compact">
-        <p class="eyebrow" data-i18n="home.packages.eyebrow">Release 产物</p>
+        <p class="eyebrow" data-i18n="home.packages.eyebrow">桌面 Web 发行包</p>
         <h2 id="packages-title" data-i18n="home.packages.title">选择 Web 接入方式</h2>
       </div>
       <div class="package-grid">
@@ -67,7 +66,7 @@
           <p class="package-kind" data-i18n="home.packages.web.kind">脚本标签</p>
           <h3 data-i18n="home.packages.web.title">浏览器独立包</h3>
           <p data-i18n="home.packages.web.body">加载浏览器脚本，使用 TerraWebSdk 全局入口。下载包内含最小 HTML 示例。</p>
-          <a data-release-asset="web" data-i18n="home.packages.web.action" href="/downloads/">下载 Web 包</a>
+          <a data-i18n="home.packages.web.action" href="/downloads/terra-sdk-__TERRA_VERSION__-web.tar.gz">下载 Web 包</a>
         </article>
       </div>
     </section>
@@ -76,9 +75,9 @@
       <div class="section-heading compact"><p class="eyebrow" data-i18n="home.workflow.eyebrow">集成路径</p><h2 id="workflow-title" data-i18n="home.workflow.title">从软件包到第一帧</h2></div>
       <ol class="steps">
         <li><strong data-i18n="home.workflow.load">加载</strong><span data-i18n="home.workflow.load.body">选择数据集清单和影像配置。</span></li>
-        <li><strong data-i18n="home.workflow.create">创建</strong><span data-i18n="home.workflow.create.body">实例化 ABI，并传入宿主 Canvas 与请求适配器。</span></li>
+        <li><strong data-i18n="home.workflow.create">创建</strong><span data-i18n="home.workflow.create.body">传入画布与服务地址，创建 TerraViewer。</span></li>
         <li><strong data-i18n="home.workflow.control">控制</strong><span data-i18n="home.workflow.control.body">使用相机、交互、POI、路线和生命周期 API。</span></li>
-        <li><strong data-i18n="home.workflow.observe">观测</strong><span data-i18n="home.workflow.observe.body">通过结构化状态判断就绪，而不是猜测等待时间。</span></li>
+        <li><strong data-i18n="home.workflow.observe">观测</strong><span data-i18n="home.workflow.observe.body">通过场景状态判断画面和地形精度是否就绪。</span></li>
       </ol>
       <a class="text-command" data-i18n="home.workflow.action" href="/docs/quickstart/">阅读快速开始 →</a>
     </section>
@@ -98,17 +97,17 @@
     </section>
 
     <section class="band open-source" aria-labelledby="open-title">
-      <p class="eyebrow" data-i18n="home.open.eyebrow">开源方向</p>
-      <h2 id="open-title" data-i18n="home.open.title">采用之前，先检查软件包边界。</h2>
-      <p data-i18n="home.open.body">Terra SDK 是多协议代码库。每个 Release 都包含上游声明、包清单、校验和与 SPDX 2.3 发布记录。</p>
+      <p class="eyebrow" data-i18n="home.open.eyebrow">发行与许可</p>
+      <h2 id="open-title" data-i18n="home.open.title">桌面 Web SDK 采用 MIT 许可</h2>
+      <p data-i18n="home.open.body">本站提供浏览器独立包、可用 npm 安装的 .tgz 和轻量源码。移动 Web、微信小程序和 Native 尚未发布。</p>
       <div class="inline-actions">
-        <a class="primary-command" data-release-url data-i18n="home.open.get" href="/downloads/">获取 v0.1.0</a>
+        <a class="primary-command" data-i18n="home.open.get" href="/downloads/">进入下载页</a>
         <a class="text-command" data-i18n="home.open.license" href="/license/">查看许可协议 →</a>
       </div>
     </section>
   </main>
 
-  <footer><a class="brand" href="/">Terra SDK</a><p data-i18n="common.footer">面向原生、Web 和微信小程序的轻量级地形可视化。</p><div><a href="https://github.com/dadream/terra-sdk">GitHub</a><a data-i18n="nav.license" href="/license/">协议</a></div></footer>
+  <footer><a class="brand" href="/">Terra SDK</a><p data-i18n="common.footer">面向桌面浏览器的轻量三维地形可视化。</p><div><a data-i18n="nav.license" href="/license/">协议</a></div></footer>
   <script src="/site.js?rev=__TERRA_ASSET_REVISION__"></script>
 </body>
 </html>

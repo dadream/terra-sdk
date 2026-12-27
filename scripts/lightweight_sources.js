@@ -37,7 +37,7 @@ function wasmSources() {
   return [...sources, list, wasm + '/CMakeLists.txt', 'adapters/wasm/clock.js'].sort()
 }
 
-function stageSources(destination, version) {
+function stageSources(destination, version, {withMini = true, withNative = true} = {}) {
   const groups = {
     wasm: wasmSources(),
     native: ['sdk/lightweight/CMakeLists.txt', 'sdk/lightweight/context.hpp', 'sdk/lightweight/exports.txt', 'sdk/lightweight/README.md',
@@ -48,7 +48,8 @@ function stageSources(destination, version) {
       'docs/public/DATA_AND_IMAGERY.md', 'docs/public/RELEASE_NOTES.md',
       'sdk/js/api/terra_viewer.d.ts', 'examples/browser/example.html', 'examples/browser/README.md']
   }
-  for (const [name, entries] of Object.entries({browser, worker, mini}))
+  if (!withNative) delete groups.native
+  for (const [name, entries] of Object.entries(withMini ? {browser, worker, mini} : {browser, worker}))
     groups[name] = [...moduleGraph(root, entries).keys()].sort()
 
   const files = {}
@@ -66,7 +67,8 @@ function stageSources(destination, version) {
     'project(TerraSdk VERSION ' + version + ' LANGUAGES C CXX)',
     'set(TERRA_BUILD_BATCH_CONTRACT OFF CACHE BOOL "Repository-only tests")',
     'if(EMSCRIPTEN)', '    add_subdirectory(adapters/wasm/lightweight)',
-    'else()', '    add_subdirectory(sdk/lightweight)', 'endif()', ''
+    'else()', withNative ? '    add_subdirectory(sdk/lightweight)' :
+      '    message(FATAL_ERROR "Use emcmake for this Web source distribution")', 'endif()', ''
   ].join('\n'))
   write('README.md', [
     '# Terra SDK ' + version + ' lightweight sources', '',
@@ -78,14 +80,15 @@ function stageSources(destination, version) {
     '    node scripts/stage_lightweight_sdk.js build/adapters/wasm/lightweight/terra_batch.wasm dist',
     '    cd dist/current/web',
     '    npm pack --offline --ignore-scripts', '',
-    'Build the optional native preview with a C++14 compiler.', '',
+    ...(withNative ? ['Build the optional native preview with a C++14 compiler.', '',
     '    cmake -S . -B native -DCMAKE_BUILD_TYPE=Release',
     '    cmake --build native',
     '    cmake --install native --prefix "$PWD/install" --component TerraLightweight', '',
+    'See sdk/lightweight/README.md for native usage.'] : []),
     'Start with [the integration guide](docs/public/QUICKSTART.md).',
-    'See sdk/lightweight/README.md for native usage.',
-    'See examples/browser/README.md for the Web API. The Mini Program runtime is',
-    'staged beside the Web SDK. See sources.json for build inputs and SHA-256 hashes.', ''
+    'See examples/browser/README.md for the Web API.',
+    ...(withMini ? ['The Mini Program runtime is staged beside the Web SDK.'] : []),
+    'See sources.json for build inputs and SHA-256 hashes.', ''
   ].join('\n'))
   write('sources.json', JSON.stringify({version, groups, files}, null, 2) + '\n')
   return Object.keys(files)

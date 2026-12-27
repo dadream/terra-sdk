@@ -1,6 +1,6 @@
 # Terra SDK Release Guide
 
-The package version is 0.1.0. Desktop Web builds from this source use Wasm ABI 55
+The desktop Web release is [v0.2.0](releases/v0.2.0.md). It uses Wasm ABI 55
 and numeric Worker protocol 9. The optional lightweight native component uses
 ABI 55. The original native C ABI is 49. Each archive records the
 versions of the components it ships. Desktop Web acceptance is specified in
@@ -24,7 +24,11 @@ Use [the public quickstart](public/QUICKSTART.md) to test either browser format.
 | `terra-sdk-<version>-source.tar.gz` | Isolated source tree including a build recipe and input hashes |
 | `terra-sdk-<version>-mini.tar.gz` | Optional lightweight Mini Program package with `--with-mini`. Device acceptance is separate |
 
-The site exposes only targets that match the candidate. The optional
+The v0.2.0 site distributes only Web, npm tarball and Web source packages.
+It includes the matching SHA-256 file, release manifest and SPDX inventory.
+Use the archive filenames in the inventory to locate them on a mirror.
+Keep the source revision and its tag aligned when regenerating the inventory.
+The optional
 `Terra::lightweight` native static library and consumer examples have a
 [separate build and installation check](../scripts/verify_lightweight_native.sh).
 The historical full Native and Mini Program bundles stay in
@@ -128,7 +132,8 @@ runtime files under`viewer_verify_output/workstation_web/`. Its start rebuilds
 the site from the active worktree; C++ changes require rebuilding Wasm first.
 Update once at the delivery milestone and verify the deployed assets with bounded
 requests. Preserve the background service across session/SSH disconnects.
-Server49 remains the existing data upstream; do not deploy there in this phase.
+For v0.2.0, use the [gateway rollout procedure](../deploy/lighthouse/gateway/README.md)
+for the authorized desktop Web release on 49. Retain the previous gateway for rollback.
 
 Every automated live check must close its pages, contexts, browser/runtime handles,
 workers, temporary servers and connections on success, failure or interruption.
@@ -138,7 +143,10 @@ is a failed check, even if the rendered result looked correct.
 
 ## Git and CI
 
-Ordinary Git uses author`dadream <285083020@qq.com>`. A reviewed squash commit
+The v0.2.0 release tag is local. Distribution is through the two sites, with
+an offline npm archive. Do not push the tag or run registry publication for this batch.
+
+Ordinary Git uses author `dadream <285083020@qq.com>`. A reviewed squash commit
 can enter main by fast-forward while retaining the original development branch
 as history. The desktop oracle's baseline must remain an ancestor. Verify the
 remote main has not advanced before pushing; never overwrite concurrent work.
