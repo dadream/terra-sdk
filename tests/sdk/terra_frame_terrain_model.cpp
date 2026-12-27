@@ -176,6 +176,8 @@ int main(int argc, char** argv) {
         "surface input capture allocated a mesh/cut copy or lost coverage");
     for (std::size_t i = 0U; i < written; ++i) {
       const auto& row = rows[i]; const auto key = terra_benchmark::identity(row.patch);
+      require(!model.evict_inactive_node({key.first, key.second}),
+          "cache pressure evicted an active surface from the current cut");
       const auto match = expected.find(key);
       require(match != expected.end() && match->second.corners == row.patch.corners &&
           match->second.fragment_mask == row.patch.fragment_mask && match->second.visible == row.patch.visible,

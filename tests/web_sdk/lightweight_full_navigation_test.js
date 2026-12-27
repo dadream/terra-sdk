@@ -36,6 +36,31 @@ void (async () => {
         const draws=capture.draws, keys=draws.map(d=>[d.level,...d.id,d.fragment].join('/')).sort().join('\n')
         cuts.push({count:draws.length,visible:draws.filter(d=>d.visible).length,keys})
       }})
+    // A timed checkpoint can become the predecessor of a frozen cut. Inspect
+    // the actual union before rejection releases the candidate's resources.
+    const pipeline=scene.pipeline, rejectPlan=pipeline._fsp
+    pipeline._fsp=function(plan,error) {
+      if(plan.admission?.overflow && !report.handoff) {
+        try {
+          const seen=new Set(), use={geometry:0,texture:0}
+          const describe=cut=>{
+            if(!cut)return null
+            for(const {descriptor:d} of cut.rows)if(!seen.has(d.identity)){
+              seen.add(d.identity)
+              use[d.kind==='texture'?'texture':'geometry']+=d.bytes
+            }
+            return {revision:cut.spec.revision,draws:cut.spec.draws.length,error:cut.spec.achievedError}
+          }
+          report.handoff={threshold:reference.cuts[cases.length]?.threshold,
+            root:describe(this.rootCut),displayed:describe(this.displayedCut),candidate:describe(plan),
+            union:{...use,entries:seen.size,total:use.geometry+use.texture},
+            limits:{geometry:this.maximumGeometryBytes,texture:this.maximumTextureBytes,
+              entries:this.maximumSurfaceEntries,total:this.maximumSurfaceGpuBytes},
+            presented:cuts.map(({count,visible})=>({count,visible})),navigation:{...scene.navigation.metrics}}
+        } catch(diagnostic) { report.diagnosticError=String(diagnostic) }
+      }
+      return rejectPlan.call(this,plan,error)
+    }
     // This is a membership comparison with capture_batch_surface's original
     // full CBDAM traversal. Match that traversal including its horizon policy.
     for(const expected of reference.cuts) {

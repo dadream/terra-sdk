@@ -422,7 +422,7 @@ uint32_t terra_evict(terra_context* context, const terra_eviction* entries, uint
   for (uint32_t i = 0U; i < count; ++i) {
     const auto& row = entries[i]; const lod_detail_key key{row.level, {{row.i, row.j, row.k}}};
     const bool valid = row.node <= 1U && (row.node ? row.kind == 0U : row.kind == 1U || row.kind == 2U);
-    statuses[i] = valid && (row.node ? context->model.erase_node(key)
+    statuses[i] = valid && (row.node ? context->model.evict_inactive_node(key)
         : context->model.erase_record(static_cast<lod_record_kind>(row.kind), key)) ? TERRA_OK : TERRA_INVALID;
   }
   return TERRA_OK;

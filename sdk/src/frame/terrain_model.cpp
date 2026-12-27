@@ -316,6 +316,14 @@ bool terrain_model::erase_record(lod_record_kind kind, const lod_detail_key& key
   return implementation_->storage.erase_record(kind, key);
 }
 
+bool terrain_model::evict_inactive_node(const lod_detail_key& key) {
+  // The request frontier can omit resident ancestors and offscreen leaves.
+  // A complete cut still needs their heights, even after a camera change.
+  const auto& state = *implementation_;
+  if (state.config.radius && state.lod.contains_node(key)) return false;
+  return erase_node(key);
+}
+
 bool terrain_model::erase_node(const lod_detail_key& key) {
   auto& state = *implementation_;
   if (!state.storage.erase_node(key)) return false;

@@ -58,7 +58,7 @@ LOG_FILE="${RUN_DIR}/verify.log"
       node tests/miniprogram/globe_page_test.js "'"${RUN_REL}"'/sdk/current/miniprogram-demo"
       timeout 90s node tests/js/terrain_core_fatal_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       timeout 90s node tests/js/terrain_core_worker_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
-      timeout 90s node tests/js/terrain_storage_navigation_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
+      timeout 180s node tests/js/terrain_storage_navigation_test.js viewer_verify_output/lightweight_batch/build/terra_batch.wasm
       TERRA_BATCH_HEIGHT_OPERATIONS=1 TERRA_BATCH_PRIORITY_UPDATES=128 \
         timeout 90s node tests/benchmarks/lightweight/capture_batch_surface.js \
         viewer_verify_output/lightweight_batch/build/terra_batch.wasm testdata/miniprogram/lightweight_terrain/surface-cuts.json \

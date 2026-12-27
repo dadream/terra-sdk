@@ -72,6 +72,9 @@ class terrain_model {
   terrain_storage_status read_surfaces(std::uint64_t revision, std::size_t first,
       terrain_surface* output, std::size_t capacity, std::size_t& written) const;
   bool erase_record(lod_record_kind kind, const lod_detail_key& key);
+  // Cache pressure may only evict nodes outside the current globe topology.
+  // Explicit erase_node still allows callers to invalidate required inputs.
+  bool evict_inactive_node(const lod_detail_key& key);
   bool erase_node(const lod_detail_key& key);
   terrain_storage_stats stats() const;
 
