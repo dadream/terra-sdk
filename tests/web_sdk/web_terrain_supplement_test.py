@@ -53,6 +53,30 @@ class TerrainSupplementTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'overwrite'):
             terrain.supplement_terrain(self.manifest, extended)
 
+    def test_l20_is_separate_and_strict(self):
+        extended = terrain.supplement_terrain(self.manifest, self.frozen)
+        merged = terrain.append_l20(extended)
+        self.assertEqual(len(extended), 9462)
+        self.assertEqual(len(merged), terrain.l20_descriptor()['records'])
+        self.assertEqual(repository_id(merged), terrain.l20_descriptor()['terrain200Id'])
+        self.assertEqual(merged.keys() - extended.keys(), terrain.L20_KEYS)
+        self.assertEqual({k: merged[k] for k in extended}, extended)
+        self.assertEqual(sorted((merged[k][0], len(merged[k][1])) for k in terrain.L20_KEYS),
+                         [(200, 107), (200, 682)])
+        self.assertIsNone(merged.get((2,-134217728,109182976,-54394879)))
+        for wrong in (self.frozen, merged):
+            with self.assertRaisesRegex(ValueError, 'extended replay'):
+                terrain.append_l20(wrong)
+        with patch.object(Path, 'read_bytes', return_value=b'bad'):
+            with self.assertRaisesRegex(ValueError, 'L20 catalog'):
+                terrain.append_l20(extended)
+        original = Path.read_bytes
+        for altered in (b'', b'extra', bytes(789)):
+            def read(path):
+                return altered if path == terrain.L20_CATALOG.with_suffix('.bin') else original(path)
+            with patch.object(Path, 'read_bytes', read), self.assertRaisesRegex(ValueError, 'L20 record'):
+                terrain.append_l20(extended)
+
     def test_previous_supplement_is_preserved(self):
         current = json.loads(self.document)
         parent = current['parent']

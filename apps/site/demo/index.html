@@ -24,8 +24,10 @@
         <label class="imagery-control" for="imagery-profile">
           <span data-i18n="demo.imagery">影像</span>
           <select id="imagery-profile" disabled>
-            <option value="blue-marble">Blue Marble</option>
-            <option data-i18n="demo.tianditu" value="tianditu-img-c">天地图</option>
+            <option value="blue-marble">Blue Marble · EPSG:4326</option>
+            <option data-i18n="demo.tianditu" value="tianditu-img-c">天地图 img_c · EPSG:4490</option>
+            <option data-i18n="demo.tiandituW" value="tianditu-img-w">天地图 img_w · EPSG:3857</option>
+            <option data-i18n="demo.terrainOnly" value="none">无（仅地形）</option>
           </select>
         </label>
         <button id="environment-toggle" data-i18n="demo.environment" data-i18n-title="demo.toggleEnvironment" type="button" aria-expanded="false" aria-controls="environment-panel" title="大气与雾">环境</button>

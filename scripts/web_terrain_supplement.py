@@ -20,6 +20,45 @@ _EXPECTED = {(2, -134217728, 108003328, -48758784): 200,
              (2, -134217728, 96468992, -8388608): 200}
 _ABSENT = b'{"error":{"code":"patch_not_found"}}'
 SUPPLEMENT_KEYS = frozenset(_EXPECTED)
+L20_ID = 'taian-interaction-20261226'
+L20_CATALOG = _BENCHMARKS / L20_ID / 'records.json'
+L20_SHA256 = 'f7cbdaff2ce9e4dd9ede39849467488650c07eb7e827b6af2617851c821000c2'
+L20_KEYS = frozenset((2, -134217728, 109182976, k) for k in (-54394880, -52297728))
+EXTENDED_RECORDS_SHA256 = 'b32acd3f091f8fd9f3a66491e919896ebfb8bbdb32f9c683868ef6a8074ce2c0'
+
+
+def l20_descriptor():
+    return dict(name='extended-l20', parentSha256=EXTENDED_RECORDS_SHA256,
+                supplementId=L20_ID, supplementSha256=L20_SHA256, records=9464,
+                terrain200Id='9200aab1551e5220683ee801eae7b4d749a9bad24f64edb214297a73d5e31f3d')
+
+
+def append_l20(records):
+    """Append two independently captured successes. Never modify either comparison track."""
+    if _fingerprint(records) != EXTENDED_RECORDS_SHA256 or L20_KEYS.intersection(records):
+        raise ValueError('Expected unmodified extended replay')
+    document = L20_CATALOG.read_bytes()
+    if hashlib.sha256(document).hexdigest() != L20_SHA256:
+        raise ValueError('Unexpected L20 catalog')
+    capture = json.loads(document)
+    parent = json.loads(SUPPLEMENT_CATALOG.read_bytes())
+    if capture['manifestSha256'] != parent['source']['manifestSha256']:
+        raise ValueError('Different L20 source manifest')
+    body = L20_CATALOG.with_suffix('.bin').read_bytes()
+    merged = dict(records)
+    offset = 0
+    for row in capture['records']:
+        key, size = tuple(row['key']), row['bytes']
+        data = body[offset:offset+size]
+        if (key not in L20_KEYS or key in merged or row['status'] != 200 or len(data) != size
+                or int.from_bytes(data[:4], 'little') != size - 4
+                or hashlib.sha256(data).hexdigest() != row['sha256']):
+            raise ValueError('Invalid captured L20 record')
+        merged[key] = 200, data
+        offset += size
+    if offset != len(body) or merged.keys() - records.keys() != L20_KEYS:
+        raise ValueError('Incomplete L20 capture')
+    return merged
 
 
 def known_frozen_keys(mismatches):

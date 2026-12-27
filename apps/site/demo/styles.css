@@ -57,7 +57,7 @@ button:hover:not(:disabled), select:hover { border-color: rgba(151, 221, 205, .6
 .viewer-tools > button { min-height: 34px; padding: 0 11px; background: transparent; color: #c7d2d0; font-size: 12px; }
 button[aria-pressed="true"] { color: #d7fff3; border-color: rgba(120, 223, 197, .55); background: #245149; }
 .imagery-control { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
-.imagery-control select { min-height: 34px; max-width: 140px; padding: 0 24px 0 9px; font-size: 12px; }
+.imagery-control select { min-height: 34px; max-width: 240px; padding: 0 14px 0 9px; font-size: 12px; }
 .language-switcher { display: flex; margin-left: 2px; }
 .language-switcher button { min-width: 34px; min-height: 32px; padding: 0 7px; border-radius: 0; background: transparent; font-size: 11px; color: #a7b7b4; }
 .language-switcher button:first-child { border-radius: 5px 0 0 5px; }
@@ -158,7 +158,7 @@ body[data-embed="true"] .status-bar { right: 8px; left: auto; bottom: 8px; min-h
   .brand-copy small, .header-divider, .header-title, .imagery-control > span { display: none; }
   .viewer-tools { gap: 5px; }
   .viewer-tools > button { min-height: 32px; padding: 0 7px; }
-  .imagery-control select { width: 105px; padding-left: 6px; font-size: 11px; }
+  .imagery-control select { width: min(38vw, 218px); padding: 0 0 0 5px; font-size: 11px; }
   .language-switcher button { min-width: 30px; padding: 0 4px; }
   .workspace-panel { top: 64px; left: 10px; width: min(302px, calc(100% - 20px)); max-height: calc(100% - 176px); }
   .workspace-heading { min-height: 54px; padding: 8px 12px; }
@@ -179,5 +179,5 @@ body[data-embed="true"] .status-bar { right: 8px; left: auto; bottom: 8px; min-h
 @media (max-width: 430px) {
   .brand-copy, .runtime-badge, .language-switcher { display: none; }
   .viewer-tools { gap: 4px; }
-  .imagery-control select { width: 102px; }
+  .imagery-control select { width: min(47vw, 198px); }
 }

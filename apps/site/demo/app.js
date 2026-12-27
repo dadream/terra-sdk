@@ -189,7 +189,8 @@
     return task
   }
 
-  const localNames = new Map([['bing-aerial', 'Bing Aerial'], ['esri-world-imagery', 'Esri World Imagery']])
+  const localNames = new Map([['bing-aerial', 'Bing Aerial · EPSG:3857'],
+    ['esri-world-imagery', 'Esri World Imagery · EPSG:3857']])
   const providers = document.querySelector('meta[name="terra-local-imagery"]')
   const enabled = new Set(providers?.content.split(','))
   const aerialRoot = providers?.dataset.root === '/terra/v1/imagery/aerial/'
@@ -205,10 +206,8 @@
       if (!localProfiles.has(name)) throw Error(localNames.get(name) + ' unavailable')
       return localProfiles.get(name)
     }
-    const supported = name === 'tianditu-img-c'
-      ? 'tianditu-img-c' : 'blue-marble'
-    return sdk.imagery.resolveImageryProfile(
-      supported, '', supported, sdkOrigin)
+    if (name === 'none') return false
+    return sdk.imagery.resolveImageryProfile(name, '', name, sdkOrigin)
   }
 
   async function loadImagery(name) {
@@ -933,8 +932,8 @@
     if (isGlobe) for (const [name, label] of localNames)
       if (enabled.has(name)) elements.imagery.add(new Option(label, name))
     const requested = parameters.get('imagery')
-    const requestedImagery = requested === 'tianditu-img-c' || isGlobe && localNames.has(requested)
-      ? requested : 'blue-marble'
+    const requestedImagery = isGlobe && (['none', 'tianditu-img-c', 'tianditu-img-w'].includes(requested) ||
+      localNames.has(requested)) ? requested : 'blue-marble'
     elements.imagery.value = requestedImagery
     const cacheMode = new Map([['cold', 'reload'], ['revalidate', 'no-cache'],
       ['disabled', 'no-store']]).get(parameters.get('cache')) || 'default'

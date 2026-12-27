@@ -20,7 +20,8 @@ from workstation_web_state import browser_profile
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'viewer_verify_output'
 GLOBE = ('bing-aerial', 'esri-world-imagery')
-SWITCH = [GLOBE[0], GLOBE[1], 'tianditu-img-c', GLOBE[0], 'blue-marble', GLOBE[0]]
+SWITCH = [GLOBE[0], GLOBE[1], 'tianditu-img-c', 'tianditu-img-w', 'none',
+          'tianditu-img-c', 'blue-marble', GLOBE[0]]
 COUNTERS = ('discovery', 'tiles', 'images', 'bytes', 'missing', 'denied', 'rateLimited',
             'cancelled', 'errors', 'reused', 'timeouts', 'connectTimeouts', 'headerTimeouts', 'bodyTimeouts',
             'upstream5xx', 'invalid', 'reset', 'reusedResets', 'tunnelFailures')
@@ -142,7 +143,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--only', choices=GLOBE, help='Single-provider observation, never a dual-source pass')
     mode.add_argument('--first', choices=GLOBE, default=GLOBE[0])
-    mode.add_argument('--all-sources', action='store_true', help='Include both original geodetic sources in the handoff test')
+    mode.add_argument('--all-sources', action='store_true', help='Switch across all five sources and terrain-only mode')
     args = parser.parse_args()
     if args.tour and not args.only:
         parser.error('--tour requires --only so the actual source is unambiguous')

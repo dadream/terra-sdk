@@ -4,7 +4,7 @@
 // Export only counters, SDK state flags and allowlisted source ids.
 const fs = require('fs')
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
-const names = ['bing-aerial', 'esri-world-imagery', 'blue-marble', 'tianditu-img-c']
+const names = ['bing-aerial', 'esri-world-imagery', 'blue-marble', 'tianditu-img-c', 'tianditu-img-w', 'none']
 
 function guard(limit, duration, perView, originalSources) {
   const original = window.fetch.bind(window)
@@ -23,7 +23,7 @@ function guard(limit, duration, perView, originalSources) {
     // Count every tile in a stream, for all providers.
     const cost = batch ? options?.body?.byteLength / 12 : 1
     if (url.origin !== location.origin || originalTile && (!originalSources ||
-        !/^\/terra\/v1\/imagery\/(?:tianditu\/img-c|blue-marble)\/(?:\d+\/\d+\/\d+\.jpg|batch)$/.test(url.pathname)) ||
+        !/^\/terra\/v1\/imagery\/(?:tianditu\/img-[cw]|blue-marble)\/(?:\d+\/\d+\/\d+\.jpg|batch)$/.test(url.pathname)) ||
         ((image || terrain) && (!Number.isInteger(cost) || cost < 1 || performance.now() > until ||
           probe.total + cost > totalLimit || probe.total - start + cost > limit))) {
       probe.blocked = true
@@ -74,7 +74,7 @@ function readState() {
   const visible = rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth &&
     rect.bottom > 0 && rect.top < innerHeight && getComputedStyle(label).visibility === 'visible'
   const credit = status.imageryAttribution
-  const id = name => ['bing-aerial', 'esri-world-imagery', 'blue-marble', 'tianditu-img-c'].includes(name) ? name : 'other'
+  const id = name => ['bing-aerial', 'esri-world-imagery', 'blue-marble', 'tianditu-img-c', 'tianditu-img-w', 'none'].includes(name) ? name : 'other'
   const diagnostic = viewer.diagnostics.snapshot()
   const safeReasons = reason => ['image-failure', 'imagery-source-data', 'imagery-budget', 'imagery-coherence',
     'source-level', 'terrain-budget', 'geometry-anchor-limit', 'view', 'coverage', 'terrain-requests',
@@ -92,6 +92,8 @@ function readState() {
     current: scene.coverage.current, ready: scene.ready, draws: status.renderer.draws.submitted,
     attributionVisible: visible && !!credit && label.textContent === credit &&
       credit === status.imageryAttributions?.join(' · '), attributionCount: status.imageryAttributions?.length,
+    terrainOnly: status.imageryId === 'none' && !credit && !label.textContent.trim() &&
+      diagnostic.resources.gpuTextureBytes === 0 && diagnostic.resources.gpuGeometryBytes > 0,
     credit: {visible, width: rect.width, height: rect.height, domChars: label.textContent.length,
       statusChars: credit?.length, textMatch: label.textContent === credit,
       listMatch: credit === status.imageryAttributions?.join(' · ')},
@@ -224,12 +226,12 @@ module.exports = async ({call, evaluate, deadline, browserPid, navigate}) => {
           action = 'lost-coverage'; throw Error()
         }
         if (i && state.displayed === sequence[i - 1]) {
-          if (!state.attributionVisible) { action = 'lost-attribution'; throw Error() }
+          if (state.displayed !== 'none' && !state.attributionVisible) { action = 'lost-attribution'; throw Error() }
           ++oldFrames
           if (state.requested === name) ++pendingOldFrames
         }
-        const visible = state.displayed === name && state.requested === name && state.attributionVisible &&
-          state.covered && state.current && state.draws > 0 && state.resident > 0
+        const visible = state.displayed === name && state.requested === name && state.covered && state.current &&
+          state.draws > 0 && (name === 'none' ? state.terrainOnly : state.attributionVisible && state.resident > 0)
         if (visible && firstCoverageMs === undefined) firstCoverageMs = Date.now() - start
         const showing = visible && (!(synthetic || requireReady) || state.ready)
         consecutive = showing ? consecutive + 1 : 0

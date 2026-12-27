@@ -24,8 +24,8 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw, ImageChops, ImageStat
 from workstation_web_state import browser_profile, upstream_state
-from web_terrain_supplement import (SUPPLEMENT_KEYS, fixture_descriptor, known_frozen_gap,
-                                    supplement_terrain, verify_terrain_parent)
+from web_terrain_supplement import (SUPPLEMENT_KEYS, L20_KEYS, append_l20, fixture_descriptor,
+                                    known_frozen_gap, l20_descriptor, supplement_terrain, verify_terrain_parent)
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = (ROOT / 'viewer_verify_output').resolve()
@@ -194,7 +194,8 @@ def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False, he
     case.mkdir(parents=True,exist_ok=True)
     imagery_case = name.startswith(('wheel-', 'flight-'))
     sequence_case = name.startswith('interaction-')
-    driver = ('imagery_zoom_driver.js' if name.startswith('interaction-zoom-') else
+    driver = ('terrain_only_driver.js' if name.startswith('interaction-terrain-only-') else
+              'imagery_zoom_driver.js' if name.startswith('interaction-zoom-') else
               'orbit_tilt_continuity_driver.js' if name.startswith('interaction-orbit-tilt-') else
               'orbit_resident_imagery_driver.js' if name.startswith('interaction-orbit-resident-') else
               'imagery_coherence_driver.js' if name.startswith('interaction-coherent-') else
@@ -205,7 +206,8 @@ def exercise(out, name, url, browser, bootstrap, report, *, calibrated=False, he
               'basic_operations_driver.js' if name.startswith('operations-') else
               'pan_quality_driver.js' if name.startswith('pan-') else
               'imagery_wheel_driver.js' if imagery_case else 'product_release_driver.js')
-    width,height = ('1700','980') if name.startswith('interaction-coherent-') else ('1920','1080') if sequence_case else ('880','660')
+    width,height = (('1700','980') if name.startswith('interaction-coherent-') else
+                    ('1920','1080') if sequence_case and not name.startswith('interaction-terrain-only-') else ('880','660'))
     timeout = 235 if sequence_case else 230 if name.startswith('operations-') else 180
     with browser_profile(browser,case) as profile, (case/'runner.log').open('w') as stream:
         args_run=['node','scripts/run_chromium_evidence.js','--browser',browser,'--profile',profile,
@@ -293,11 +295,11 @@ def main():
         (shutil.which(name) for name in ('chromium','chromium-browser','google-chrome','google-chrome-stable')
          if shutil.which(name)), None))
     parser.add_argument('--deployed', action='store_true', help='Verify the workstation Web service on port 18766')
-    parser.add_argument('--terrain-fixture', choices=('frozen', 'extended'),
-                        help='Interaction terrain records (default extended, frozen for the original capture)')
+    parser.add_argument('--terrain-fixture', choices=('frozen', 'extended', 'extended-l20'),
+                        help='Use extended by default, the frozen original, or extended plus two L20 responses')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--case', action='append', help='Run selected offline cases (repeat to select more)')
-    selection.add_argument('--suite', choices=('basic','continuity','interrupt','visual','pressure','modes','zoom','all'),
+    selection.add_argument('--suite', choices=('basic','continuity','interrupt','visual','pressure','modes','zoom','terrain-only','all'),
                            help='Run a product interaction group; default all')
     parser.add_argument('--headed', action='store_true', help='Use a headed browser for offline workstation timing')
     args = parser.parse_args()
@@ -334,6 +336,12 @@ def main():
     extended = args.terrain_fixture != 'frozen'
     sequence_manifest, sequence_records, sequence_id = (
         interaction_records(globe,terrain,extended=extended) if has_sequence else (None,{},None))
+    l20 = args.terrain_fixture == 'extended-l20'
+    if l20:
+        if not has_sequence:
+            parser.error('extended-l20 requires an interaction case')
+        sequence_records = append_l20(sequence_records)
+    added_keys = SUPPLEMENT_KEYS | L20_KEYS if l20 else SUPPLEMENT_KEYS
     sequence_case = False
     interrupt_case = False
     cold_ground_case = False
@@ -367,7 +375,7 @@ def main():
     planar_responses = {}
     planar_imagery_levels = {}
     delayed_imagery_levels = []
-    mode_scripts = [] if args.suite in ('modes','zoom') else None
+    mode_scripts = [] if args.suite in ('modes','zoom','terrain-only') else None
     zoom_sources = {'bing-aerial': (1, 19), 'esri-world-imagery': (0, 23)}
     aerial = '/terra/v1/imagery/aerial/'
 
@@ -428,7 +436,7 @@ def main():
                         failures.append(('uncaptured interaction terrain',key))
                         return 503,'text/plain',b'Uncaptured interaction terrain',None
                     status,body = value
-                    if extended and key in SUPPLEMENT_KEYS:
+                    if extended and key in added_keys:
                         supplement_matches.append(dict(key=list(key), status=status))
                     if cold_ground_case and delay_enabled:
                         # Delay exact observed terrain payloads, not the
@@ -457,10 +465,16 @@ def main():
                 z,x,y = map(int,coords)
                 assert first <= z <= last and 0 <= x < 2**z and 0 <= y < 2**z
                 return 200,'image/png',zoom_tile(z),None
+            if args.suite in ('zoom','terrain-only'):
+                w = re.fullmatch(r'/terra/v1/imagery/tianditu/img-w/(\d+)/(\d+)/(\d+)\.jpg',route)
+                if w:
+                    z,x,y = map(int,w.groups())
+                    assert 1 <= z <= 18 and 0 <= x < 2**z and 0 <= y < 2**z
+                    return 200,'image/png',zoom_tile(z),None
             m = re.fullmatch(r'/terra/v1/imagery/(blue-marble|tianditu/img-c)/(\d+)/(\d+)/(\d+)\.jpg',route)
             if m:
                 z,x,y=map(int,m.groups()[1:])
-                if args.suite == 'zoom':
+                if args.suite in ('zoom','terrain-only'):
                     return 200,'image/png',zoom_tile(z+1),None
                 if interrupt_case and delay_enabled:
                     delayed_imagery_levels.append(z)
@@ -522,7 +536,7 @@ def main():
             'downloadManifestSha256':download_manifest}
     if has_sequence:
         report['interactionFixtureSha256'] = sequence_id
-        report['terrainFixture'] = fixture_descriptor(extended)
+        report['terrainFixture'] = l20_descriptor() if l20 else fixture_descriptor(extended)
     cases={'consumer':'consumer/example.html','globe-worker':'demo/globe/','planar':'demo/planar/','globe-direct':'demo/globe/?execution=direct',
            'globe-webgl1':'demo/globe/?webgl=1'}
     cases.update({'wheel-blue-marble':'demo/globe/','wheel-tianditu':'demo/globe/'})
@@ -569,7 +583,11 @@ def main():
         # Keep the historical 42 product cases and 12 mode cases comparable.
         cases = {f'interaction-zoom-{source}-{execution}':
                  f'demo/globe/?imagery={source}&profile=desktop&execution={execution}&terrainDataMaxLevel=21'
-                 for source in ('tianditu-img-c', *zoom_sources) for execution in ('direct','worker')}
+                 for source in ('tianditu-img-c', 'tianditu-img-w', *zoom_sources) for execution in ('direct','worker')}
+    elif args.suite == 'terrain-only':
+        cases = {f'interaction-terrain-only-webgl{gl}-{execution}':
+                 f'demo/globe/?imagery=none&profile=desktop&webgl={gl}&execution={execution}&terrainDataMaxLevel=21'
+                 for gl in (1,2) for execution in ('direct','worker')}
     elif args.suite and args.suite != 'all':
         cases={name:route for name,route in cases.items() if suite_for(name)==args.suite}
     report['suite'] = args.suite or ('selected' if args.case else 'all')
@@ -628,6 +646,23 @@ def main():
                 with conn.getresponse() as response:
                     assert response.status==200 and digest(response.read())==release['webSha256']
             report['downloadSha256']=release['webSha256']
+            if l20:
+                # A different frame cadence can skip these optional refinements.
+                # Exercise both real responses without counting them as browser traffic.
+                sequence_case = True
+                report['l20Probes'] = []
+                for key in sorted(L20_KEYS):
+                    path = '/terra/v1/datasets/globe/patches/%d/%d/%d' % key[1:]
+                    with contextlib.closing(http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)) as conn:
+                        conn.request('GET',path)
+                        with conn.getresponse() as response:
+                            data = response.read()
+                            assert response.status == 200 and data == sequence_records[key][1]
+                    report['l20Probes'].append(dict(key=list(key), bytes=len(data), sha256=digest(data)))
+                assert len(supplement_matches) == len(L20_KEYS)
+                supplement_matches.clear()
+                counts[200] -= len(L20_KEYS)
+                sequence_case = False
             for name, route in cases.items():
                 wheel_calibration = name.startswith('wheel-')
                 sequence_case = name.startswith('interaction-')
@@ -701,6 +736,14 @@ def check_sequence_trace(case):
 def check_pixels(case,name):
     def read(label):
         with Image.open(case/(label+'.png')) as im: return im.convert('RGB')
+    if name.startswith('interaction-terrain-only-'):
+        # Sample the unobscured central globe, away from all controls.
+        for label in ('bare','revisit'):
+            image = read(label)
+            w,h = image.size
+            center = image.crop((w//2-h//5, h*3//10, w//2+h//5, h*7//10))
+            assert max(ImageStat.Stat(center).stddev) > 6, 'Flat or empty terrain-only framebuffer'
+        return
     if name.startswith('interaction-zoom-'):
         # Independently verify that both measured levels reach the framebuffer.
         # Terrain lighting scales all three channels. Compare chromaticity.

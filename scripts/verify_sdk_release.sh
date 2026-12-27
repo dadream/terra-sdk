@@ -58,7 +58,17 @@ run_step "recover a missing aerial root on the staged product site" \
     "${TERRA_PRODUCT_SITE_OUTPUT:-${ROOT_DIR}/workspace_old/site}" --require-ready --recovery --only bing-aerial
 zoom_args=()
 if [ "${LIGHTWEIGHT_IMAGE_HEADED:-0}" = 1 ]; then zoom_args+=(--headed); fi
-run_step "measured zoom and mixed service levels on three imagery sources" \
+run_step "decode both captured L20 records and reject truncated payloads" \
+  node "${ROOT_DIR}/tests/js/taian_terrain_diagnostic_test.js" \
+    "${ROOT_DIR}/viewer_verify_output/lightweight_batch/verified-release/web/terra_sdk.wasm"
+run_step "separate L20 terrain replay on both execution paths" \
+  python3 -B "${ROOT_DIR}/scripts/verify_web_product.py" --terrain-fixture extended-l20 \
+    --case interaction-coherent-direct --case interaction-coherent-worker \
+    --site "${TERRA_PRODUCT_SITE_OUTPUT:-${ROOT_DIR}/workspace_old/site}"
+run_step "terrain-only startup and switching on both WebGL versions" \
+  python3 -B "${ROOT_DIR}/scripts/verify_web_product.py" --suite terrain-only "${zoom_args[@]}" \
+    --site "${TERRA_PRODUCT_SITE_OUTPUT:-${ROOT_DIR}/workspace_old/site}"
+run_step "measured zoom and mixed service levels" \
   python3 -B "${ROOT_DIR}/scripts/verify_web_product.py" --suite zoom "${zoom_args[@]}" \
     --site "${TERRA_PRODUCT_SITE_OUTPUT:-${ROOT_DIR}/workspace_old/site}"
 run_step "desktop Web product and standalone download" \

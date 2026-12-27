@@ -140,9 +140,9 @@ if (new Set(localizedRevisions).size !== 1) {
 }
 const services = fs.readFileSync(
   path.join(output, 'services/index.html'), 'utf8')
-if (!services.includes(
-  'href="/demo/globe/?imagery=tianditu-img-c"')) {
-  throw new Error('Services page is missing its Tianditu demo entry point')
+for (const id of ['tianditu-img-c', 'tianditu-img-w']) {
+  if (!services.includes('href="/demo/globe/?imagery=' + id + '"'))
+    throw new Error('Missing Tianditu demo entry point for ' + id)
 }
 const bundle = fs.readFileSync(
   path.join(output, 'assets/terra_browser_bundle.js'), 'utf8')

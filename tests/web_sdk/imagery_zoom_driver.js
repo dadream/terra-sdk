@@ -56,7 +56,7 @@ module.exports = async ({evaluate, call, deadline}) => {
       const urls = await evaluate("performance.getEntriesByType('resource').map(r=>new URL(r.name).pathname)")
       const counts = row.requests = {}
       for (const url of new Set(urls)) {
-        const m = /\/imagery\/(?:tianditu\/img-c|aerial\/[\w-]+)\/(\d+)\/\d+\/\d+(?:\.jpg)?$/.exec(url)
+        const m = /\/imagery\/(?:tianditu\/img-[cw]|aerial\/[\w-]+)\/(\d+)\/\d+\/\d+(?:\.jpg)?$/.exec(url)
         if (!m) continue
         const z = +m[1] + (source === 'tianditu-img-c' ? 1 : 0)
         counts[z] = (counts[z] || 0) + 1
