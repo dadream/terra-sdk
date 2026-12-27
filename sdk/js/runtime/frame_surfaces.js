@@ -216,6 +216,11 @@ const surfaceMethods={
       const snapBs=v=>_fr([snap(v[0]),snap(v[1]),snap(v[2]),snap(v[3])])
       for(const d of spec.draws){
         for(const n of BUFS)if(!d||!seen.has(d[n]))throw Error('Undeclared buffer')
+        if(spec.terrainOnly){
+          if(!d.shaded||d.bindings||d.previous||d.subtiles||d.mercator)throw Error('Invalid terrain-only draw')
+          plan.draws[drawCount++]={...d,terrainOnly:true,origin:snapV(d.origin||[])}
+          yield;continue
+        }
         const{bindings:vals,previous:prev}=d
         if(!_ia(vals)||vals.length!==4||(prev&&(!_ia(prev)||prev.length!==4)))throw Error('Four bindings required')
         // A previous projection's slices cannot outlive their residency.
@@ -333,7 +338,7 @@ const surfaceMethods={
       if(pl.version!==t._sv)t._asp(pl)
       else if(pl.admission){
         const ad=pl.admission
-        if(ad.overflow)t._fsp(pl,capErr('Cut handoff exceeds GPU'))
+        if(ad.overflow)t._fsp(pl,_oa(capErr('Cut handoff exceeds GPU'),{handoff:true}))
         else if(!ad.retiring&&t.gpuBytes+ad.missingBytes<=t.maximumGpuBytes&&
             t.gpuBytes-t.gpuFeedbackBytes+ad.missingBytes<=t.maximumSurfaceGpuBytes&&
             t.gpuTextureBytes+ad.missingTextures<=t.maximumTextureBytes&&
@@ -605,7 +610,7 @@ const surfaceMethods={
       const mkBs=(v,d)=>{const bs=[resB(v[0],d,0),resB(v[1],d,1),resB(v[2],d,2),resB(v[3],d,3)];return dyn?bs:_fr(bs)}
       for(const d of plan.draws){
         const pos=res(d.positions),bounds=plan.spec.fragmentBounds&&plan.spec.fragmentBounds(pos.metric,d.origin)
-        const bindings=mkBs(d.bindings,d),previous=dyn?null:(d.previous&&mkBs(d.previous,d))
+        const bindings=d.terrainOnly?null:mkBs(d.bindings,d),previous=dyn?null:(d.previous&&mkBs(d.previous,d))
         d.anchorOrigin=d.origin;d.origin=d.anchorOrigin.slice();d.bounds=bounds
         d.positionsKey=d.positions;d.positions=pos.handle
         d.uv=res(d.uv).handle;d.cell=res(d.cell).handle;d.indices=res(d.indices).handle

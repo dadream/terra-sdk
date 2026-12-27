@@ -263,6 +263,7 @@ async function localHandoffRetainsCoverage() {
     const next = t.cut('local-target', 3).start()
     await t.drain()
     assert.equal(next.result.error?.code, 'gpu_capacity')
+    assert.equal(next.result.error.handoff, true)
     assert.equal(t.p.stats().displayedCut, 'local-shown')
     assert.equal(t.p.stats().rootBridges, 0)
     t.draw(); assert.equal(t.submitted.at(-1), 2)

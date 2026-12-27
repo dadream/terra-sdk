@@ -30,6 +30,11 @@ const df=typeof TERRA_DESKTOP_WEB==='undefined'||TERRA_DESKTOP_WEB
 const SCAN=2,FADE=150,NAT_B=110376,ODD_B=220000
 const isOdd=p=>_ii(p)&&p>=4&&p<=7
 const layD=new WeakMap()
+// An empty pool participates in the usual cut handoff. It has no tile
+// roots, fetches or GPU handles, even while the previous source is visible.
+const imageGrid=descriptor=>descriptor?.kind==='none'
+  ?{source:descriptor,terrainOnly:true,maximumDepth:0,rootTiles:()=>[]}
+  :new ImageryGrid(descriptor)
 
 function prepPos(){
   const{cap,lays,pl,sh,gl,nat}=this._pi
@@ -81,9 +86,9 @@ const oddLay=(pl,src,sh,pat)=>pl.requestCpuAsset({source:src,key:'terrain/oddsub
 class TerrainScene{
   constructor({manifest:m,imagery:im,recordUrl:ru,tileUrl:tu,maximumTileBytes:mtb,targetPixelError:tpe=1.25,maximumTiles:mt=96,
     onState=()=>{},onFrame=()=>{},onImageryIdle,requestPresentation=null,mipmaps=false,shaded=false,preferVisible=false,maxHorizonFragments=0,imageTransport,referenceSphere=false,...o}){
-    const t=this;t.adapter=new ImageryGrid(im)
+    const t=this;t.adapter=imageGrid(im)
     if(!m||!_if(m.radius)||m.radius<0||typeof tu!=='function'||!_ii(mtb)||mtb<1||
-        !_ii(mt)||mt<im.level_zero_rows*im.level_zero_columns)throw Error('Invalid scene config')
+        !_ii(mt)||(t.adapter.terrainOnly?!m.radius:mt<im.level_zero_rows*im.level_zero_columns))throw Error('Invalid scene config')
     const ms=df?(preferVisible?6:4):MINI_MAX_SUBTILE_DEPTH,dm=m.patchDimension||64
     Object.assign(t,{manifest:m,resolveTile:tu,maximumTileBytes:mtb,targetPixelError:tpe,maximumTiles:mt,onFrame,onState,onImageryIdle,
       preferVisible,shaded,requestPresentation,mipmaps:mipmaps&&!!o.renderHAL.webgl2,maxSubGridDepth:ms,maxHorizonFragments,
@@ -132,7 +137,7 @@ class TerrainScene{
     p.finally(()=>{t._pret.delete(p);t._prb=_mx(0,t._prb-b)});return p
   }
   _mkP(st,iv,a){
-    const t=this,pl=t.pipeline,sz=a.source.tile_size
+    const t=this,pl=t.pipeline,sz=a.terrainOnly?1:a.source.tile_size
     return new ImageryResidencyPool({sourceToken:st,imageryVersion:iv,epoch:pl.surfaceEpoch,
       maximumTextureBytes:t.preferVisible?pl.maximumTextureBytes:_mn(pl.maximumTextureBytes,t.maximumTiles*_rb(sz,sz,t.mipmaps)),
       tileSize:sz,mipmaps:t.mipmaps,retireHandle:(h,s)=>t._ret(h,s.bytes),onCancelSlot:s=>t._cSlot(s),nowMs:()=>t.tasks.nowMs()})
@@ -218,6 +223,7 @@ class TerrainScene{
   _resB(p,f){
     const t=this;if(!p?.spec?.dynamicBindings)return{fading:false}
     if(t._sp&&p.spec.images===t._sp.sourceToken)t._prom()
+    if(p.spec.terrainOnly)return{fading:false}
     const rt=t.pipeline.rootForImages(p.spec.images)
     if(rt?.spec?.dynamicBindings&&!rt.spec._rs){t._sync(rt,null);rt.spec._rs=true}
     if(t._tc.size>1||(t._tc.size===1&&!t._cwr.has(p)))t._prune(p)
@@ -320,6 +326,7 @@ class TerrainScene{
     }
   }
   async _roots(p,a,w){
+    if(a.terrainOnly)return
     const t=this,rs=a.rootTiles(),s=t.settledImagery
     if(p.hasAllRoots(rs))return
     const roots=_P.all(rs.map(tl=>t._admit(p,tl,10000,w,{pinnedByRoot:true,isRoot:true})))
@@ -391,7 +398,7 @@ class TerrainScene{
     const t=this,gl=t.manifest.radius>0
     const tt=df&&t.flightActive&&t.preferVisible&&gl&&thr>0?_mx(thr,INTERMEDIATE_TERRAIN_THRESHOLD):thr
     const ib={maximumImageryAnchorDepth:_mx(0,t.adapter.maximumDepth-1),
-      imageryAnchorSpan:2*t.adapter.source.tile_size*t.targetPixelError*2*_tn((c.verticalFov||_PI/6)/2)/c.height*(tt>thr?tt/thr:1),
+      imageryAnchorSpan:t.adapter.terrainOnly?0:2*t.adapter.source.tile_size*t.targetPixelError*2*_tn((c.verticalFov||_PI/6)/2)/c.height*(tt>thr?tt/thr:1),
       ...(gl?{terminalCurvatureOnly:true,horizonBaseRing:!t.flightActive,...(t.maxHorizonFragments?{maxHorizonFragments:t.maxHorizonFragments}:null)}:null)}
     t.navigation.setView(c,tt,{...ib,...bud},{reuseDetailCut:rd,rememberView:!df||!t.flightActive})
   }
@@ -473,13 +480,13 @@ class TerrainScene{
         res.set(pk,bd);gB+=bd.bytes
       }
       if(m.uv===null){m.uv=buf('uv/'+k,m.lay.uv);m.cell=buf('cell/'+k,m.lay.cells);m.idx=buf('index/'+k,m.lay.indices,'index');gB+=m.lay.uv.byteLength+m.lay.cells.byteLength+m.lay.indices.byteLength}
-      const qcs=last&&last.anchor===d.anchor?last.quadrantCells:[null,null,null,null]
-      if(!qcs[0])for(let q=0;q<4;++q)qcs[q]=a.quadrantCell(d.anchor,q)
+      const qcs=a.terrainOnly?null:last&&last.anchor===d.anchor?last.quadrantCells:[null,null,null,null]
+      if(qcs&&!qcs[0])for(let q=0;q<4;++q)qcs[q]=a.quadrantCell(d.anchor,q)
       const rec={slot:d.slot,anchor:d.anchor,quadrantCells:qcs,positionsKey:pk,positions:pk,uv:m.uv,cell:m.cell,indices:m.idx,
         count:m.lay.indices.length,vertexCount:m.lay.uv.length/2,cellType:'uint8',shaded:t.shaded,worldOrigin:d.origin,origin:d.origin,
-        bindings:new Array(4),visible:Boolean(d.visible),baseRing:Boolean(d.baseRing),imageryMask:d.visible?15:0,viewVersion:rt?-1:ver}
+        bindings:a.terrainOnly?null:new Array(4),visible:Boolean(d.visible),baseRing:Boolean(d.baseRing),imageryMask:d.visible?15:0,viewVersion:rt?-1:ver}
       if(patch)rec.mercator=patch
-      if(isN||isO){
+      if(!a.terrainOnly&&(isN||isO)){
         // The first projected draw selects its own slices from current
         // residency. Until then the four quadrant bindings cover the patch.
         rec.uvPattern=d.uvPattern
@@ -499,7 +506,7 @@ class TerrainScene{
       }
     }
     if(pc)pc._pi=pi
-    const previewTarget=df&&!rt&&gl&&!a.mercator&&t.preferVisible&&!t.flightActive?previewLevel(pool,proj.camera):undefined
+    const previewTarget=df&&!rt&&gl&&!a.terrainOnly&&!a.mercator&&t.preferVisible&&!t.flightActive?previewLevel(pool,proj.camera):undefined
     // Geometry work can span several imagery changes. Choose each binding
     // once, against the live pool at resolution, before the first frame.
     const bind=(d,q)=>{
@@ -507,9 +514,10 @@ class TerrainScene{
       if(!ch?.handle)throw _ae()
       ts.add(ch.key);return residentBinding(c,ch)
     }
-    return{id:String(++t.serial),[resolveQuadrant]:bind,dynamicBindings:true,hasBaseRing:br&&ds.some(d=>d.baseRing),previewTarget,fragmentBounds:df?retainedFragmentBounds:fragmentBounds,
+    return{id:String(++t.serial),[resolveQuadrant]:a.terrainOnly?null:bind,dynamicBindings:true,terrainOnly:a.terrainOnly,hasBaseRing:br&&ds.some(d=>d.baseRing),previewTarget,fragmentBounds:df?retainedFragmentBounds:fragmentBounds,
       camera:proj.camera,revision:cap.revision,tiles:ts,images:im,fade:false,viewRestricted:vr,viewVersion:rt?-1:ver,
-      imageryError:null,tileLimited:false,sourceLimited:false,anchorLimited:false,imageryMissing:false,mixedImageLevels:false,
+      imageryError:a.terrainOnly?0:null,imageryCoherence:a.terrainOnly?{coherent:true,measured:false}:undefined,
+      tileLimited:false,sourceLimited:false,anchorLimited:false,imageryMissing:false,mixedImageLevels:false,
       composedImagery:false,source:t.source,resources:[...res.values()],cpuAssets:[...ls.values()],groundIndex:gI,draws:ds}
   }
   async publish(cut,rt,w,ver,aErr){
@@ -918,7 +926,7 @@ class TerrainScene{
   groundCapture(){return this.pipeline.displayedCut?.spec.groundCapture||this.pipeline.rootCut?.spec.groundCapture}
   queryGround(lon,lat,o){return this.groundGrid.query(lon,lat,o)}
   setImagerySource(desc,url){
-    const t=this,a=new ImageryGrid(desc),pl=t.pipeline
+    const t=this,a=imageGrid(desc),pl=t.pipeline
     if(typeof url!=='function'||t.closed)throw Error('Invalid imagery source')
     t._cancelWarm();t._warmKey=null
     if(t._sp){t._cSlots(t._sp);t._sp.destroy();t._sp=null}

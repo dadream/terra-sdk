@@ -5,6 +5,7 @@ const {
   clamp,
   finiteNumber,
   invariant,
+  noImagery,
   redactSensitiveText,
   validateImageryTexture
 } = require('../core/viewer_common')
@@ -525,7 +526,13 @@ class TerraViewer {
   applyImagerySource(source) {
     invariant(!this.destroyed, 'Viewer is destroyed')
     const terrain = this.runtime.manifest
-    const {textures} = manifestForImagerySource({textures: [terrain.texture]}, source,
+    if (source === false) {
+      invariant(this.mode === 'globe' && this.runtime.switchImagerySource, 'imagery: false requires globe mode')
+      if (terrain.texture !== noImagery) this.runtime.switchImagerySource(noImagery, false)
+      this.imagerySource = null
+      return
+    }
+    const {textures} = manifestForImagerySource({textures: terrain.texture === noImagery ? terrain.previousTextures : [terrain.texture]}, source,
       this.mode === 'globe' ? globeImageryKinds : planarImageryKinds)
     const nextTexture = validateImageryTexture(textures[0], terrain)
     invariant(this.mode === 'globe' || JSON.stringify(nextTexture.bounds) ===

@@ -1,5 +1,72 @@
 'use strict'
 
+// Capture the actual union before an admission failure cancels the plan.
+// A post-failure peak cannot include a surface that was never admitted.
+function traceHandoffs(scene, report, reference, cuts) {
+  const p = scene.pipeline, nav = scene.navigation
+  const handoffs = report.handoffs = []
+  const describe = plan => plan && ({revision:plan.spec.revision, draws:plan.spec.draws.length,
+    error:plan.spec.achievedError, bytes:plan.bytes})
+  function record(plan, rejected) {
+    const seen = new Map()
+    let geometry = 0, textures = 0
+    const add = part => {
+      for (const {descriptor:d} of part?.rows || []) {
+        if (seen.has(d.identity)) continue
+        seen.set(d.identity,d.bytes)
+        if (d.kind === 'texture') textures += d.bytes
+        else geometry += d.bytes
+      }
+    }
+    add(p.rootCut)
+    add(plan)
+    const targetGeometry = geometry
+    add(p.displayedCut)
+    handoffs.push({displayed:describe(p.displayedCut), proposed:describe(plan), rejected,
+      targetGeometry, geometry, textures, total:geometry+textures, entries:seen.size,
+      checkpoints:nav.metrics.checkpointsPublished})
+    if (rejected && !report.handoff) {
+      const keys = part => part?.rows.map(r=>r.descriptor.identity)
+      report.handoff = {threshold:reference.cuts[report.cases.length]?.threshold,
+        root:describe(p.rootCut),displayed:describe(p.displayedCut),candidate:describe(plan),
+        union:{geometry,texture:textures,entries:seen.size,total:geometry+textures},
+        resources:{bytes:[...seen],held:[...p.gpuEntries.keys()],root:keys(p.rootCut),
+          displayed:keys(p.displayedCut),proposed:keys(plan)},
+        presented:cuts.map(({count,visible})=>({count,visible})),navigation:{...nav.metrics},
+        resident:p.stats(), limits:{geometry:p.maximumGeometryBytes, texture:p.maximumTextureBytes,
+          total:p.maximumSurfaceGpuBytes, entries:p.maximumSurfaceEntries}}
+    }
+  }
+  const admit = p._adp, fail = p._fsp
+  p._adp = function (plan) {record(plan,false);return admit.call(this,plan)}
+  p._fsp = function (plan,err) {
+    if (plan.admission?.overflow) {
+      try {record(plan,true)} catch (diagnostic) {report.diagnosticError=String(diagnostic)}
+    }
+    return fail.call(this,plan,err)
+  }
+}
+
+// Model a delayed core reply one quarter of the way from the middle
+// cut to the finest cut. Cross the high-pitch checkpoint interval without
+// changing any terrain data, selection limits or GPU accounting.
+function delayRefinement(scene, report, previous, target) {
+  const nav = scene.navigation, exchange = nav.exchange
+  const threshold = previous.patches + (target.patches - previous.patches) / 4
+  const held = scene.pipeline.displayedCut
+  nav.exchange = async function (...args) {
+    const result = await exchange.apply(this,args)
+    const {patchCount,revision,snapshotReady} = result.state
+    if (!report.pause && snapshotReady && patchCount >= threshold && patchCount < target.patches) {
+      const start = performance.now()
+      await new Promise(resolve=>setTimeout(resolve,900))
+      report.pause = {revision,patchCount,elapsedMs:performance.now()-start,
+        retained:scene.pipeline.displayedCut===held}
+    }
+    return result
+  }
+}
+
 void (async () => {
   const api = window.TerraWebSdk, cases = [], report = {status: 'running', cases, cleanup: false}
   const assert = (condition, message) => { if (!condition) throw Error(message) }
@@ -36,39 +103,24 @@ void (async () => {
         const draws=capture.draws, keys=draws.map(d=>[d.level,...d.id,d.fragment].join('/')).sort().join('\n')
         cuts.push({count:draws.length,visible:draws.filter(d=>d.visible).length,keys})
       }})
-    // A timed checkpoint can become the predecessor of a frozen cut. Inspect
-    // the actual union before rejection releases the candidate's resources.
-    const pipeline=scene.pipeline, rejectPlan=pipeline._fsp
-    pipeline._fsp=function(plan,error) {
-      if(plan.admission?.overflow && !report.handoff) {
-        try {
-          const seen=new Set(), use={geometry:0,texture:0}
-          const describe=cut=>{
-            if(!cut)return null
-            for(const {descriptor:d} of cut.rows)if(!seen.has(d.identity)){
-              seen.add(d.identity)
-              use[d.kind==='texture'?'texture':'geometry']+=d.bytes
-            }
-            return {revision:cut.spec.revision,draws:cut.spec.draws.length,error:cut.spec.achievedError}
-          }
-          report.handoff={threshold:reference.cuts[cases.length]?.threshold,
-            root:describe(this.rootCut),displayed:describe(this.displayedCut),candidate:describe(plan),
-            union:{...use,entries:seen.size,total:use.geometry+use.texture},
-            limits:{geometry:this.maximumGeometryBytes,texture:this.maximumTextureBytes,
-              entries:this.maximumSurfaceEntries,total:this.maximumSurfaceGpuBytes},
-            presented:cuts.map(({count,visible})=>({count,visible})),navigation:{...scene.navigation.metrics}}
-        } catch(diagnostic) { report.diagnosticError=String(diagnostic) }
-      }
-      return rejectPlan.call(this,plan,error)
-    }
+    traceHandoffs(scene,report,reference,cuts)
+    const delayed = new URLSearchParams(location.search).get('handoff') === 'delayed'
     // This is a membership comparison with capture_batch_surface's original
     // full CBDAM traversal. Match that traversal including its horizon policy.
     for(const expected of reference.cuts) {
+      const stress = delayed && expected===reference.cuts[2]
+      const before = report.handoffs.length
+      if (stress) delayRefinement(scene,report,reference.cuts[1],expected)
       // The visible renderer may go straight to the requested precision.
       // Request every frozen precision explicitly and verify its exact cut.
       scene.setView(camera,expected.threshold,{meshBytes:16*1048576,heightOperations:1,priorityUpdates:128,
         horizonBaseRing:false,terminalCurvatureOnly:false})
       assert(await scene.whenIdle()==='settled','Full navigation failed: '+JSON.stringify(errors))
+      if (stress) {
+        assert(report.pause?.retained && report.pause.elapsedMs >= 850,'Prior surface did not cover the delayed reply')
+        assert(report.handoffs.length===before+1 && !report.handoffs[before].rejected,
+          'Precision-only refinement staged an intermediate mesh')
+      }
       const row=cuts.find(c=>c.count===expected.closedSurfaceCount)
       assert(row && row.visible===expected.visibleSurfaces,'Missing presented cut '+expected.closedSurfaceCount+' among '+cuts.map(c=>c.count))
       const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(row.keys))

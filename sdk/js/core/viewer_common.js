@@ -337,7 +337,9 @@ function selectPlanarTextureDescriptor(manifest, textureId) {
   return texture
 }
 
-function validateManifest(manifest, textureId) {
+const noImagery = Object.freeze({id: 'none', kind: 'none', maximum_level: 0})
+
+function validateManifest(manifest, textureId, terrainOnly = false) {
   const result = validateManifestBase(manifest)
   const transform = manifest.transform
   invariant(transform && transform.kind === 'cylindrical',
@@ -346,7 +348,7 @@ function validateManifest(manifest, textureId) {
   invariant(transform.radius > 0, 'Manifest terrain radius must be positive')
   result.transform = 'cylindrical'
   result.radius = transform.radius
-  result.texture = validateImageryTexture(selectTextureDescriptor(manifest, textureId), result)
+  result.texture = terrainOnly ? noImagery : validateImageryTexture(selectTextureDescriptor(manifest, textureId), result)
   return result
 }
 
@@ -469,6 +471,7 @@ module.exports = {
   isAllowedResourceUrl,
   isAllowedServiceOrigin,
   joinServiceUrl,
+  noImagery,
   patchKeyString,
   relativeProjectionView,
   redactSensitiveText,

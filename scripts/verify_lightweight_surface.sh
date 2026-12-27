@@ -197,6 +197,9 @@ if [ "${CASE_NAME}" = surface ] && [ "${LIGHTWEIGHT_SURFACE_HEADED:-0}" = 1 ]; t
   DRIVER_ARGS=(--headed 1 --gpu-info-output "${OUTPUT_DIR}/gpu.json")
 fi
 TARGET_URL="http://127.0.0.1:${PORT}/"
+if [ "${CASE_NAME}" = full_navigation ] && [ "${LIGHTWEIGHT_FULL_NAVIGATION_STALL:-0}" = 1 ]; then
+  TARGET_URL+="?handoff=delayed"
+fi
 if [ "${CASE_NAME}" = mercator ] && [ "${LIGHTWEIGHT_MERCATOR_DISTANCE:-0}" = 1 ]; then TARGET_URL+="?distance=1"; fi
 TRACE_B2=0
 if [ "${CASE_NAME}" = viewer ]; then

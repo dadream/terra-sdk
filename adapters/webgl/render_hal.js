@@ -326,6 +326,7 @@ class WebGLRenderHAL {
         p.bytes < d.vertexCount * (d.shaded ? 16 : 12) || u.bytes < d.vertexCount * 8) throw Error('extents')
     fin(d.origin, 3, 'origin')
     if (d.mix !== undefined && (!Number.isFinite(d.mix) || d.mix < 0 || d.mix > 1)) throw Error('fade')
+    if (d.terrainOnly && (!d.shaded || d.bindings || d.previous || d.subtiles || d.mercator)) throw Error('Invalid terrain-only draw')
     if (Array.isArray(d.subtiles)) {
       const dm = d.subtileDimension || DEFAULT_DIMENSION, mx = dm * dm * 3
       for (const s of d.subtiles) {
@@ -342,14 +343,15 @@ class WebGLRenderHAL {
     const c = this.resource(d.cell, 'buffer'), i = this.resource(d.indices, 'buffer'), ct = d.cellType
     if (ct !== undefined && ct !== 'uint8' && ct !== 'float32' || c.target !== 'vertex' || i.target !== 'index' ||
         !Number.isInteger(d.count) || d.count < 1 || d.count % 3 || d.count * 2 > i.bytes || c.bytes < d.vertexCount * (ct === 'uint8' ? 2 : 8)) throw Error('extents')
+    if (d.terrainOnly) return
     if (!Array.isArray(d.bindings) || d.bindings.length !== 4 || d.previous && (!Array.isArray(d.previous) || d.previous.length !== 4)) throw Error('bindings')
     this.validateBindings(d.bindings); if (d.previous) this.validateBindings(d.previous)
   }
   validateBindings(bs) { for (let i = 0; i < 4; ++i) { this.resource(bs[i].texture, 'texture'); fin(bs[i].rect, 4, 'rect') } }
-  surfaceProgram(sh, lg, hc = sh, sub = false, mercator = false) {
-    const k = (lg ? 1 : 0) + (sh ? 2 : 0) + (hc ? 4 : 0) + (sub ? 8 : 0) + (mercator ? 16 : 0)
+  surfaceProgram(sh, lg, hc = sh, sub = false, mercator = false, terrainOnly = false) {
+    const k = (lg ? 1 : 0) + (sh ? 2 : 0) + (hc ? 4 : 0) + (sub ? 8 : 0) + (mercator ? 16 : 0) + (terrainOnly ? 32 : 0)
     let p = this.programs.get(k)
-    if (!p) this.programs.set(k, p = createSurfaceProgram(this.gl, {quadrantAttribute: !sub, subtile: sub, mercator, logDepth: lg, shaded: sh, heightColor: hc, locations: this.vertexArrays ? locations : undefined}))
+    if (!p) this.programs.set(k, p = createSurfaceProgram(this.gl, {quadrantAttribute: !sub, subtile: sub, mercator, terrainOnly, logDepth: lg, shaded: sh, heightColor: hc, locations: this.vertexArrays ? locations : undefined}))
     return p
   }
   prewarmGlobePrograms() {
@@ -366,7 +368,8 @@ class WebGLRenderHAL {
     if (!Array.isArray(draws) || draws.length > 65536 || !Number.isFinite(logDepth) || logDepth < 0 || !['none', 'cw', 'ccw'].includes(cull)) throw Error('batch')
     for (let i = 0; i < draws.length; ++i) if (!this.preparedDraws.has(draws[i])) this.validateDraw(draws[i])
     const g = this.gl, sh = Boolean(draws.length && draws[0].shaded), hm = sh && frame.debug && frame.debug.mode === 'height'
-    const hc = sh && (!desktopWeb || !this.webgl2 || Boolean(hm))
+    const terrain = !!draws[0]?.terrainOnly
+    const hc = sh && (terrain || !desktopWeb || !this.webgl2 || Boolean(hm))
     g.bindFramebuffer(g.FRAMEBUFFER, null); g.disable(g.BLEND)
     if (cull === 'none') g.disable(g.CULL_FACE); else { g.enable(g.CULL_FACE); g.cullFace(g.BACK); g.frontFace(cull === 'cw' ? g.CW : g.CCW) }
     g.enable(g.DEPTH_TEST); g.depthFunc(g.LEQUAL); g.depthMask(true)
@@ -381,7 +384,7 @@ class WebGLRenderHAL {
     const act = (sub, mercator) => {
       const next = mercator ? 2 : sub
       if (mode === next) return actP
-      const p = actP = this.surfaceProgram(sh, logDepth > 0, hc, sub, mercator)
+      const p = actP = this.surfaceProgram(sh, logDepth > 0, hc, sub, mercator, terrain)
       mode = next; lastD = lastEl = txV = oxV = null; lastM = undefined
       g.useProgram(p.program); g.uniformMatrix4fv(p.uniforms.projection, false, projection)
       if (hc) { g.uniform1f(p.uniforms.radius, frame.radius || 0); g.uniform1f(p.uniforms.mode, hm ? 1 : 0) }
@@ -390,7 +393,7 @@ class WebGLRenderHAL {
         g.uniform3fv(p.uniforms.sun, sunV); g.uniform1f(p.uniforms.fog, e && e.enabled && e.fogEnabled ? .00002 * e.fogDensityMultiplier : 0)
       }
       if (logDepth > 0) g.uniform1f(p.uniforms.log_depth, logDepth)
-      if (!desktopWeb || !p.samplersAssigned) {
+      if (!terrain && (!desktopWeb || !p.samplersAssigned)) {
         for (let i = 0, n = sub ? 1 : 4; i < n; ++i) { g.uniform1i(p.uniforms['texture' + i], i); g.uniform1i(p.uniforms['old' + i], i + n) }
         if (desktopWeb) p.samplersAssigned = true
       }
@@ -418,15 +421,19 @@ class WebGLRenderHAL {
           if (bArr) { g.bindVertexArray(null); lastD = null; bArr = null; lastEl = null }
           attribute(p.attributes.position, d.positions, 3, g.FLOAT, sh ? 16 : 0)
           if (sh) { if (!lastD) g.enableVertexAttribArray(p.attributes.normal); g.vertexAttribPointer(p.attributes.normal, 4, g.BYTE, true, 16, 12) }
-          if (!lastD || d.uv !== lastD.uv) attribute(p.attributes.uv, d.uv, 2)
-          if (!sub && (!lastD || d.cell !== lastD.cell || d.cellType !== lastD.cellType))
+          if (!terrain && (!lastD || d.uv !== lastD.uv)) attribute(p.attributes.uv, d.uv, 2)
+          if (!terrain && !sub && (!lastD || d.cell !== lastD.cell || d.cellType !== lastD.cellType))
             attribute(p.attributes.cell, d.cell, 2, d.cellType === 'uint8' ? g.UNSIGNED_BYTE : g.FLOAT)
           if (!sub && (!lastD || d.indices !== lastD.indices)) g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, resN(d.indices, 'buffer'))
         }
-        if (desktopWeb ? hm : sh) g.uniform3fv(p.uniforms.world, d.worldOrigin)
+        if (terrain || (desktopWeb ? hm : sh)) g.uniform3fv(p.uniforms.world, d.worldOrigin)
         const o = d.origin, pv = desktopWeb && lastD && lastD.origin, mx = d.mix ?? 1
         if (!pv || !Object.is(o[0], pv[0]) || !Object.is(o[1], pv[1]) || !Object.is(o[2], pv[2])) {
           this._orgU.set(o); g.uniform3fv(p.uniforms.origin, this._orgU)
+        }
+        if (terrain) {
+          g.drawElements(g.TRIANGLES, d.count, g.UNSIGNED_SHORT, 0); ++this.metrics.drawCalls; lastD = d
+          continue
         }
         if (sub) {
           if (d.mercator) g.uniform4fv(p.uniforms.mercator, d.mercator.uniforms)

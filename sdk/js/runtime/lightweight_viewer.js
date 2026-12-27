@@ -17,7 +17,7 @@ const {pickDisplayedGround} = require('../terrain/pick_ground')
 const {manifestForImagerySource, globeImageryKinds, planarImageryKinds} = require('../imagery/manifest_source')
 const {createXyzImagerySource} = require('../imagery/terra_imagery_adapter')
 const {registerImageryCredits, displayedImageryCredits} = require('../imagery/imagery_credits')
-const {clamp, invariant, finiteNumber, validateManifest, validatePlanarManifest, deriveFrameBudget,
+const {clamp, invariant, finiteNumber, validateManifest, validatePlanarManifest, deriveFrameBudget, noImagery,
   joinServiceUrl, replaceTemplate, isAllowedImageryUrl, redactSensitiveText, sanitizeDiagnosticDetail} = require('../core/viewer_common')
 
 const radians = Math.PI / 180
@@ -30,10 +30,12 @@ const resolvedImage = (scene, spec) => spec && Number.isFinite(spec.imageryError
   (!desktopFlight || !spec.imageryCoherence || spec.imageryCoherence.coherent === true)
 function modelManifest(raw, options) {
   const globe = options.mode === 'globe', custom = options.imagery
+  invariant(globe || custom !== false, 'imagery: false requires globe mode')
   invariant(options.mercatorParentOptimization === undefined || typeof options.mercatorParentOptimization === 'boolean',
     'mercatorParentOptimization must be a boolean')
   const data = custom ? manifestForImagerySource(raw, options.imagery, globe ? globeImageryKinds : planarImageryKinds) : raw
-  const manifest = (globe ? validateManifest : validatePlanarManifest)(data, custom ? options.imagery.id : options.textureId)
+  const manifest = (globe ? validateManifest : validatePlanarManifest)(data, custom ? options.imagery.id : options.textureId, custom === false)
+  if (custom === false) manifest.previousTextures = raw.textures
   manifest.contentRevision = raw.content_revision
   manifest.heightSafety = raw.height_safety
   // DETAIL at level N refines the height surface to N+1. Only an explicit
@@ -105,14 +107,14 @@ class LightweightViewerRuntime extends ViewCamera {
     this.updateViewport(options.viewport || {width: 1, height: 1})
     this.camera = this.createInitialCamera()
     if (options.initialView) this.assignView(this.normalizeView(options.initialView))
-    if (desktopFlight && profile.name === 'desktop' && manifest.radius && this.hal.webgl2)
+    if (desktopFlight && profile.name === 'desktop' && manifest.radius && this.hal.webgl2 && manifest.texture !== noImagery)
       this.hal.prewarmGlobePrograms?.()
     this.core = await platform.createCore({...profile.core, radius: manifest.radius, dimension: manifest.patchDimension,
       heightScale: manifest.heightScale, maximumDataLevel: manifest.declaredMaximumDataLevel,
       // Planar CBDAM has fixed level 0/1/2 cuts. Default to a cut that
       // can address the source's finest quadrant (level 2 needs depth 1).
       planarLevel: options.planarLevel ?? (manifest.texture.maximum_level > 1 ? 2 : 1), bounds: [manifest.minimumU, manifest.minimumV, manifest.maximumU, manifest.maximumV]}, this.tasks)
-    this.decoder = platform.createDecoder()
+    this.decoder = manifest.texture === noImagery ? null : platform.createDecoder()
     this.scene = new TerrainScene({...profile.pipeline, shaded: true, manifest, tasks: this.tasks, core: this.core, renderHAL: this.hal,
       createRecordReader: profile.name === 'desktop' && platform.createRecordReader,
       referenceSphere: options.terrain === false,
@@ -169,13 +171,19 @@ class LightweightViewerRuntime extends ViewCamera {
   beginOrbitGesture(gesture) { this.editCamera('orbit',gesture) }
 
   switchImagerySource(descriptor, source) {
-    const resolver = source.resolveTile
+    if (source && this.decoder === null) {
+      const decoder = this.platform.createDecoder()
+      try { this.scene.pipeline.attachImageDecoder(decoder) } catch (error) { decoder.destroy(); throw error }
+      this.decoder = decoder
+    }
+    const resolver = source && source.resolveTile
     this.scene.setImagerySource(descriptor, tile => {
       const url = resolver(tile)
       invariant(isAllowedImageryUrl(url), 'Invalid imagery URL')
       return url
     })
     registerImageryCredits(this.scene.images, source)
+    this.manifest.previousTextures = source ? undefined : [this.manifest.texture]
     if (this.tasks.noteImagerySwitch) this.tasks.noteImagerySwitch()
     this.manifest.texture = descriptor; this.textureUrlResolver = resolver; this.refresh()
   }
@@ -693,7 +701,8 @@ class LightweightViewerRuntime extends ViewCamera {
         reason: reason && redactSensitiveText(reason), requestedLodThreshold: this.budget.lodThreshold,
         achievedLodError: spec && spec.achievedError, pendingPriorityUpdateCount: nav.latest && nav.latest.pendingPriorities},
       frame: {patchCount: nav.latest && nav.latest.patchCount, requestCount: nav.metrics.requests}, imageryId: spec?.images?.identity || this.manifest.texture.id, requestedImageryId: this.manifest.texture.id,
-      renderer: {mode: this.debugOptions.mode, contextLost: pool.surfaceLost, draws: {submitted: scene.submitted || 0}, quality: {
+      renderer: {mode: spec?.terrainOnly && this.debugOptions.mode === 'texture' ? 'terrain' : this.debugOptions.mode,
+        contextLost: pool.surfaceLost, draws: {submitted: scene.submitted || 0}, quality: {
         cameraCurrent: current, terrainSelectionCurrent: current, covered: !!spec, missingCount: spec ? 0 : null,
         settled: stable && geometryTargetComplete && !this.interactionActive, geometryTargetComplete,
         quiescent: stable, planningComplete: stable, interactionActive: !!this.interactionActive,
@@ -708,7 +717,7 @@ class LightweightViewerRuntime extends ViewCamera {
         targetMet: stable && current && !nav.latest.capacityPending && Number.isFinite(spec.imageryError) && spec.imageryError <= scene.targetPixelError},
       textures: {active: Math.max(0, active - warm),
         queued: Math.max(0, queued - Math.max(0, warm - active)),
-        pendingResources: stage?.spec.viewVersion === nav.version ? stage.pending : 0}, transition: {
+        pendingResources: stage?.spec.viewVersion === nav.version && !stage.spec.terrainOnly ? stage.pending : 0}, transition: {
         gpuSubmission: {pending: pool.surfacePendingUploads}, handoff: {phase: spec ? 'presented' : 'pending'}}},
       performance: {frameCoordinator: this.frameClock.pendingState()}, cameraGround: this.getTerrainState()}
   }

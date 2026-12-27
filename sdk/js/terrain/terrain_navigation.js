@@ -147,7 +147,15 @@ class TerrainNavigation {
     if (b.maxHorizonFragments===undefined&&this.maxHorizonFragments>0) b.maxHorizonFragments=this.maxHorizonFragments
     const p=this.view?.camera,ok=p&&camera.model===p.model&&Math.abs(camera.longitude-p.longitude)<=2&&
       Math.abs(camera.latitude-p.latitude)<=2&&Math.max(camera.range/p.range,p.range/camera.range)<=4
-    this.view={camera:{...camera},threshold,budget:b,reuseDetailCut,coveredPreview,rememberView}
+    // A settled cut already covers a fixed pose. Inserting another
+    // checkpoint can pin a disjoint mesh just before the final handoff.
+    // A moving or interrupted pose still needs its own first preview.
+    const stationary=!continuous&&rememberView&&!this.pipeline.interactionActive
+    const precisionOnly=stationary&&this.view?.stationary&&!this.restore&&this.phase==='settled'&&
+      this.displayVersion===this.version&&threshold<this.view.threshold&&this.displayError>Math.fround(threshold)&&
+      this.displayCamera&&sameCamera(camera,this.displayCamera)
+    this.view={camera:{...camera},threshold,budget:b,reuseDetailCut,coveredPreview,rememberView,stationary,
+      holdRevision:precisionOnly?this.display?.revision:undefined}
     ++this.version
     if (continuous&&ok&&this._ac&&this.work&&!this.work.cancelled&&this.phase==='refining'&&!this.paused&&!this.lost&&!this.restore) {
       this._tu=true;this._ap?.changeView()
@@ -343,6 +351,9 @@ class TerrainNavigation {
       catch (e){
         work.check()
         if (e.name==='AbortError'&&(opt||this._tu||ver!==this.version)) return {status:opt?'skipped':'retry'}
+        // The displayed cut stays pinned on a rejected handoff. A later
+        // cut can share more of it. Always surface a final refusal.
+        if (opt&&e.code==='gpu_capacity'&&e.handoff) return {status:'skipped'}
         throw e
       }
       work.check()
@@ -384,6 +395,8 @@ class TerrainNavigation {
     const emitCp=async(waitingForData=false)=>{
       if (checkpoint) return
       if (pool?.error) throw pool.error
+      if (view.holdRevision!==undefined&&!this._ct&&!this.pipeline.interactionActive&&
+          this.pipeline.displayedCut?.spec?.groundCapture?.revision===view.holdRevision) return
       // An existing cut can cover a short burst of local refinement. Let
       // ready inputs advance before rebuilding an intermediate GPU surface.
       // Publish immediately before waiting on a slow terrain request.

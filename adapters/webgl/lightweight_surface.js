@@ -19,10 +19,11 @@ function childBindings(anchor, ancestors) {
 
 function createSurfaceProgram(gl, options = {}) {
   const w2 = typeof gl.texStorage2D === 'function', sub = Boolean(options.subtile)
-  const qa = !sub && Boolean(options.quadrantAttribute), hc = options.shaded && options.heightColor !== false
+  const terrain = !!options.terrainOnly
+  const qa = !terrain && !sub && Boolean(options.quadrantAttribute), hc = options.shaded && (terrain || options.heightColor !== false)
   const prec = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)
   if (!prec || prec.precision < 23) throw Error('Lightweight surface requires fragment highp precision')
-  if (gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) < (sub ? 2 : 8))
+  if (!terrain && gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) < (sub ? 2 : 8))
     throw Error(sub ? 'Lightweight subtile surface requires two texture units' : 'Lightweight surface requires eight texture units')
   if (options.logDepth && !w2 && !gl.getExtension('EXT_frag_depth')) throw Error('Logarithmic depth is unavailable')
   const hdr = w2 ? '#version 300 es\n' : '', attr = w2 ? 'in' : 'attribute', vo = w2 ? 'out' : 'varying'
@@ -41,7 +42,14 @@ void main(){
   v_uv=a_uv;${qa ? 'v_cell=a_cell;' : ''}v_footprint=a_uv;v_eye_depth=gl_Position.w;
 }`
   let body, samps, rects
-  if (sub) {
+  if (terrain) {
+    if (!hc || sub || options.mercator) throw Error('Invalid terrain-only program')
+    samps = rects = ''
+    // A continuous ramp near sea level avoids seams from globe float rounding.
+    body = `vec3 land=mix(vec3(.31,.48,.29),vec3(.71,.59,.44),smoothstep(100.,2900.,v_height));
+  land=mix(land,vec3(.94,.95,.93),smoothstep(3000.,5400.,v_height));
+  vec4 color=vec4(mix(vec3(.16,.35,.48),land,smoothstep(0.,45.,v_height)),1.);`
+  } else if (sub) {
     samps = 'uniform sampler2D u_texture0, u_old0;'
     rects = 'uniform vec4 u_tile_xform, u_old_xform;'
     // Local log(tan) differences avoid losing subtexel offsets to float
@@ -94,7 +102,7 @@ void main(){
   const names = ['projection', 'origin', 'mix', 'log_depth', 'sun', 'fog', 'light',
     ...(options.mercator ? ['mercator', 'clip'] : []),
     ...(hc ? ['world', 'radius', 'mode'] : []),
-    ...(sub ? ['tile_xform', 'old_xform', 'texture0', 'old0'] : ['rect[0]', 'old_rect[0]', 'texture0', 'texture1', 'texture2', 'texture3', 'old0', 'old1', 'old2', 'old3'])]
+    ...(terrain ? [] : sub ? ['tile_xform', 'old_xform', 'texture0', 'old0'] : ['rect[0]', 'old_rect[0]', 'texture0', 'texture1', 'texture2', 'texture3', 'old0', 'old1', 'old2', 'old3'])]
   return linkProgram(gl, vs, fs, names, {webgl2:w2, subtile:sub, locations:options.locations})
 }
 

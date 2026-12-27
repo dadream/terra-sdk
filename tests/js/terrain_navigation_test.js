@@ -306,6 +306,54 @@ async function verifyArrivalLiveness() {
   }
 }
 
+// One settled coarse revision, a delayed input and a final fine revision.
+// A superseding gesture or a lost display must still get the first preview.
+async function verifyPrecisionHandoffs() {
+  const camera={longitude:116,latitude:40,range:9500,yaw:0,tilt:-1.3,width:1280,height:720}
+  const listen=()=>()=>{}
+  for (const mode of ['refine','move','continuous','active','release','flight','lost','optional','final','single']) {
+    const attempted=[]
+    let clock=0, revision=1, leases=0
+    const pipeline={core:{onCaptureRelease:listen},onSurfaceChange:listen,tasks:{nowMs:()=>clock},
+      fetchTerrainRecord:row=>({promise:Promise.resolve({row,data:new Uint8Array(4),release(){}}),cancel(){}})}
+    const nav=new TerrainNavigation({source:{},pipeline,recordUrl:()=>'/fixture',prioritizeInitialPrecision:true,
+      publish(cap) {
+        attempted.push(cap.revision)
+        if (cap.revision===2 && (mode==='optional'||mode==='single') || cap.revision===3 && mode==='final')
+          throw Object.assign(Error('capacity'),{code:'gpu_capacity',retryable:true,handoff:mode!=='single'})
+        pipeline.displayedCut={spec:{groundCapture:cap}}
+      }})
+    nav.root={release(){}}
+    nav.exchange=async (work,request,rows=[])=>{
+      const fine=request.threshold===.001
+      if (rows.length) {revision=2;clock+=900}
+      else if (fine&&!request.capture&&!request.camera) revision=3
+      const state={valid:true,snapshotReady:true,revision,feasibleThreshold:request.threshold,
+        topologyChanges:rows.length?16:0,workPending:fine&&revision<3}
+      if (request.capture) {
+        ++leases
+        const capture={revision,draws:[{}],retain(){++leases;return this},release(){--leases}}
+        return {state,capture}
+      }
+      const requests=fine&&revision===1?[{kind:2,level:1,id:[0,0,0],status:0,priority:1}]:[]
+      return {state,requests,requestsFinished:true,statuses:rows.map(()=>0),requestBatch:{converged:!state.workPending}}
+    }
+    try {
+      nav.setView(camera,.006,{continuous:mode==='release'},{rememberView:mode!=='flight'})
+      assert.equal(await nav.whenIdle(),'settled')
+      pipeline.interactionActive=mode==='active'
+      const moved=['move','optional','single'].includes(mode)
+      nav.setView(moved?{...camera,yaw:.1}:camera,.001,{continuous:mode==='continuous'})
+      if (mode==='lost') pipeline.displayedCut=null
+      const phase=await nav.whenIdle()
+      assert.equal(phase,mode==='final'||mode==='single'?'limited':'settled',mode)
+      assert.deepEqual(attempted,mode==='single'?[1,2]:mode==='refine'||mode==='final'?[1,3]:[1,2,3],mode)
+      assert.equal(nav.display.revision,phase==='limited'?1:3,mode)
+    } finally {await nav.destroy()}
+    assert.equal(leases,0,mode)
+  }
+}
+
 async function verifyCapacityLiveness() {
   const onChange = () => () => {}
   const nav = new TerrainNavigation({pipeline: {core: {onCaptureRelease: onChange}, onSurfaceChange: onChange},
@@ -602,7 +650,7 @@ async function verifyStreamingHandoff() {
 }
 
 const deadline=setTimeout(()=>{throw Error('Navigation did not drain')},170000)
-verifyStreamingHandoff().then(verifyArrivalLiveness).then(verifyCapacityLiveness).then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit)
+verifyStreamingHandoff().then(verifyArrivalLiveness).then(verifyCapacityLiveness).then(verifyPrecisionHandoffs).then(verifyReciprocalZoomReturn).then(verifyCoveredWheelPreview).then(verifyCoveredFlightTransit)
   .then(async () => {
     await verifyOutOfOrderStreamingAndCheckpoints('', true)
     for (const hold of ['', 'success', 'failure', 'earlyFailure', 'expensive', 'local', 'changedView', 'cancelledView', 'afterDraw', 'endGesture', 'stagedView', 'cancel'])

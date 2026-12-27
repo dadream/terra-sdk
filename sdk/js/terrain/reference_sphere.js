@@ -8,8 +8,8 @@ const {abortError} = require('../transport/hal_response')
 // context recovery and residency. Level zero is terminal for real heights.
 function referenceManifest(options) {
   invariant(options.mode === 'globe', 'terrain: false requires globe mode')
-  invariant(options.imagery?.texture && typeof options.imagery.resolveTile === 'function',
-    'terrain: false requires an imagery source with a texture descriptor')
+  invariant(options.imagery === false || options.imagery?.texture && typeof options.imagery.resolveTile === 'function',
+    'terrain: false requires imagery: false or an imagery source with a texture descriptor')
   invariant(['manifest', 'dataset', 'manifestPath', 'terrainDataMaxLevel'].every(name => options[name] === undefined),
     'terrain: false cannot be combined with terrain data options')
   return {schema: 'terra.dataset-manifest', schema_version: 1, dataset_id: 'reference-sphere',

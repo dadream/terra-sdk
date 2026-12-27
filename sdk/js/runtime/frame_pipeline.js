@@ -67,13 +67,8 @@ class FramePipeline {
     this.maximumSources = positive(maximumSources, 256, 'source limit')
     this.maximumConcurrentDecodes = positive(maximumConcurrentDecodes, 32, 'image concurrency')
     this.maximumImageEntries = positive(maximumImageEntries, 4096, 'image entry limit')
-    if (imageDecoder) {
-      for (const method of ['quote', 'maximumQuote', 'canDecode', 'decode', 'dispose', 'destroy'])
-        if (typeof imageDecoder[method] !== 'function') throw Error('Invalid ImageDecodeHAL ' + method)
-      if (!Number.isSafeInteger(imageDecoder.baseBytes) || imageDecoder.baseBytes < 0 || imageDecoder.baseBytes >= this.maximumInputBytes)
-        throw capacityError('Image decoder pool exceeds the input budget')
-    }
-    this.imageDecoder = imageDecoder; this.decoderBaseBytes = imageDecoder ? imageDecoder.baseBytes : 0
+    this.imageDecoder = null; this.decoderBaseBytes = 0
+    if (imageDecoder) this.attachImageDecoder(imageDecoder)
     this.imageEntries = new Set(); this.imageQueue = new RequestQueue(); this.decodeQueue = new RequestQueue()
     this.imageLogicalDemand = 0; this.internalInputDemand = 0; this.internalImageDemand = 0; this.inspectingImages = 0
     this.physicalDecodes = 0; this.imageRetirements = 0
@@ -94,6 +89,16 @@ class FramePipeline {
     this.initializeCpuAssets(options)
     this.initializeSurfaces(options)
     this.observeBytes()
+  }
+  attachImageDecoder(decoder) {
+    if (this.destroyed || this.imageDecoder) throw Error('Image decoder already attached or pipeline destroyed')
+    for (const method of ['quote', 'maximumQuote', 'canDecode', 'decode', 'dispose', 'destroy'])
+      if (typeof decoder[method] !== 'function') throw Error('Invalid ImageDecodeHAL ' + method)
+    if (!Number.isSafeInteger(decoder.baseBytes) || decoder.baseBytes < 0 || decoder.baseBytes >= this.maximumInputBytes ||
+        this.metrics && this.inputBytes() + decoder.baseBytes > this.inputCapacity())
+      throw capacityError('Image decoder pool exceeds the input budget')
+    this.imageDecoder = decoder; this.decoderBaseBytes = decoder.baseBytes; this.decoderDestroyed = false
+    if (this.metrics) this.observeBytes()
   }
   nextSerial() {
     if (this.serial === Number.MAX_SAFE_INTEGER) throw Error('Pipeline identity space exhausted')

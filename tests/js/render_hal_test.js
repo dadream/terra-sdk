@@ -627,7 +627,7 @@ async function dynamicBindingValidationInDrawBatch() {
       activeTexture(unit) { activeUnit = unit - 100 },
       bindTexture(_, tex) { bound.set(activeUnit, tex) }
     })
-    const pos = {kind: 'buffer', target: 'vertex', bytes: 36, data: new Float32Array(9)}
+    const pos = {kind: 'buffer', target: 'vertex', bytes: 48, data: new Float32Array(12)}
     const uv = {kind: 'buffer', target: 'vertex', bytes: 24, data: new Float32Array(6)}
     const cell = {kind: 'buffer', target: 'vertex', bytes: 24, data: new Float32Array(6)}
     const idx = {kind: 'buffer', target: 'index', bytes: 6, data: new Uint16Array([0, 1, 2])}
@@ -656,6 +656,20 @@ async function dynamicBindingValidationInDrawBatch() {
     const projection = new Float32Array(16)
     assert(hal.drawBatch({projection, draws: [draw]}))
     assert.strictEqual(gl.queries, queriesBefore, 'drawBatch must never call gl.getError()')
+
+    // A terrain-only shader must not sample even a temporary white texture.
+    const terrain = {...draw, shaded:true, terrainOnly:true, bindings:null, worldOrigin:[0,0,6378000]}
+    const shaders = []
+    gl.shaderSource = (_, text) => shaders.push(text)
+    gl.uniform1i = () => assert.fail('Unexpected terrain sampler')
+    bound.clear()
+    assert(hal.drawBatch({projection, radius:6378000, draws:[terrain]}))
+    assert.equal(bound.size,0)
+    assert.equal(shaders.length,2)
+    assert(!shaders.some(text => /sampler2D|textureGrad|texture2D/.test(text)))
+    assert(shaders.some(text => text.includes('smoothstep') && text.includes('normalize(v_normal)')))
+    assert.throws(() => hal.drawBatch({projection,draws:[{...terrain,bindings:draw.bindings}]}),/terrain-only/)
+    gl.uniform1i = () => {}
 
     // Swap bindings in-place to newly resident pool texture B + cross-fade from A -> succeeds with zero gl.getError().
     draw.previous = bind(texA.handles[0])

@@ -223,7 +223,13 @@ WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_PUBLIC_MERCATOR=1 LIGHTWEIGHT_T
   bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
 
 WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_FULL_REPLAY="${OUTPUT_DIR}/lightweight_frame_replay.json" LIGHTWEIGHT_TEST_TIMEOUT=480 \
+  LIGHTWEIGHT_FULL_NAVIGATION_STALL=0 \
   LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_full_navigation" \
+  bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
+
+WEB_SDK_BROWSER_BIN="${BROWSER_BIN}" LIGHTWEIGHT_FULL_REPLAY="${OUTPUT_DIR}/lightweight_frame_replay.json" LIGHTWEIGHT_TEST_TIMEOUT=480 \
+  LIGHTWEIGHT_FULL_NAVIGATION_STALL=1 \
+  LIGHTWEIGHT_OUTPUT_DIR="${OUTPUT_DIR}/lightweight_full_navigation_delayed" \
   bash "${ROOT_DIR}/scripts/verify_lightweight_surface.sh"
 
 python3 -B - "${OUTPUT_DIR}" <<'PYTHON'
@@ -232,11 +238,13 @@ folder = pathlib.Path(sys.argv[1])
 summary = folder / 'summary.json'
 data = json.loads(summary.read_text())
 cases = {}
-for name in ['lightweight_images','lightweight_surface','lightweight_frame_pipeline','lightweight_live_core','lightweight_navigation','lightweight_viewer','lightweight_mercator','lightweight_full_navigation']:
+for name in ['lightweight_images','lightweight_surface','lightweight_frame_pipeline','lightweight_live_core','lightweight_navigation','lightweight_viewer','lightweight_mercator','lightweight_full_navigation','lightweight_full_navigation_delayed']:
     report = json.loads((folder / name / 'report.json').read_text())
     if report['status'] != 'passed' or not report['cleanup'] or not report['processCleanup']['browserStopped']:
         raise ValueError('Incomplete browser evidence in ' + name)
     cases[name] = {'cases': len(report['cases']), 'release': report.get('release')}
+    if name == 'lightweight_full_navigation_delayed' and not report.get('pause', {}).get('retained'):
+        raise ValueError('Missing delayed navigation evidence')
 if not cases['lightweight_viewer']['release'] or cases['lightweight_viewer']['release'] != cases['lightweight_mercator']['release']:
     raise ValueError('Viewer and Mercator evidence must use the same candidate')
 data['lightweight'] = cases
