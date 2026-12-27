@@ -80,6 +80,20 @@ function readTile(url, agent, outstanding, signal, timeout = idleMs) {
   })
 }
 
+// This upstream only receives fixed WMTS requests with a server-owned key.
+// It sets these two edge cookies even on cacheable public imagery. Discard
+// both, never replay them. Keep the generic cache veto for any other cookie,
+// private/no-store policies, Vary and responses lacking explicit freshness.
+function tiandituTile(reply) {
+  const headers = {...reply.headers}
+  const cookies = headers['set-cookie']
+  if (Array.isArray(cookies) && cookies.length === 2 &&
+      cookies.some(value => value.startsWith('HWWAFSESID=')) &&
+      cookies.some(value => value.startsWith('HWWAFSESTIME='))) delete headers['set-cookie']
+  if (/^image\/jpg(?:\s*;|$)/i.test(headers['content-type'])) headers['content-type'] = 'image/jpeg'
+  return responseTile({...reply,headers})
+}
+
 function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}, onRequest, tiandituClient} = {}) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 64)
     throw Error('Invalid imagery concurrency')
@@ -130,9 +144,7 @@ function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}
         const load = async signal => {
           try {
             const reply = await wmts.request(target,tileLimit,signal,route.id,route.counts)
-            if (/^image\/jpg(?:\s*;|$)/i.test(reply.headers['content-type']))
-              return responseTile({...reply, headers:{...reply.headers,'content-type':'image/jpeg'}})
-            return responseTile(reply)
+            return tiandituTile(reply)
           } catch (error) { return {status:error?.code === 'ETIMEDOUT' ? 504 : 502} }
         }
         return {run(signal,bypass) {

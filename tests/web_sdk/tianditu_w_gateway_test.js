@@ -46,8 +46,11 @@ async function test() {
       throw Error('Cancelled')
     }
     await wait(10)
+    const cookies = ['HWWAFSESID=' + secret, 'HWWAFSESTIME=1234']
+    if (zxy === '3/7/4') cookies.push('session=' + secret)
     return {status:200,data:image,headers:{'content-type':'image/jpg; charset=binary',
-      'cache-control':zxy === '3/6/4' ? 'no-store' : 'public, max-age=3600'}}
+      'set-cookie':cookies,
+      'cache-control':zxy === '3/6/4' ? 'no-store' : zxy === '3/7/3' ? 'private, max-age=3600' : 'max-age=432000'}}
   }}
   async function host(upstream, opts) {
     const gateway = imageryGateway(upstream,outstanding,24,opts)
@@ -97,6 +100,7 @@ async function test() {
       assert.equal(res.headers.get('x-terra-imagery-stream'),'2')
       assert.match(res.headers.get('cache-control'),/^public, max-age=/)
       assert.equal(res.headers.get('content-type'),'image/jpeg')
+      assert.equal(res.headers.get('set-cookie'),null)
       assert(!JSON.stringify([...res.headers]).includes(secret))
       assert.deepEqual(Buffer.from(await res.arrayBuffer()),image)
     }
@@ -123,8 +127,16 @@ async function test() {
     const files = await fs.readdir(path.join(dir,'TIANDITU_W'))
     assert.equal(files.length,2)
     assert(files.every(name => !name.includes(secret)))
-    for (let i=0; i<2; ++i) assert.equal((await fetch(base + '3/6/4.jpg')).status,200)
-    assert.equal(calls.filter(key => key === '3/6/4').length,2)
+    for (const key of ['3/6/4','3/7/4','3/7/3']) {
+      for (let i=0; i<2; ++i) {
+        const response = await fetch(base + key + '.jpg')
+        assert.equal(response.status,200)
+        assert.equal(response.headers.get('cache-control'),'no-store')
+        assert.equal(response.headers.get('set-cookie'),null)
+        await response.arrayBuffer()
+      }
+      assert.equal(calls.filter(value => value === key).length,2)
+    }
     const last = batch(['3/5/4']), error = assert.rejects(last.promise)
     for (let i=0; i<200 && !calls.includes('3/5/4'); ++i) await wait(10)
     last.abort()

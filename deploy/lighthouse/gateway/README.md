@@ -40,6 +40,8 @@
 
 运行 `scripts/with_public_output.sh node tests/web_sdk/tianditu_w_gateway_test.js` 可在回环环境离线验证两层网关。该脚本使用模拟 WMTS，无需天地图密钥。
 
+天地图 W 的服务端固定请求不带浏览器 Cookie。实测上游根片返回 `max-age=432000` 及两个边缘会话标识。仅当设置项恰好为 `HWWAFSESID` 和 `HWWAFSESTIME` 这一对，网关丢弃它们，按剩余有效期与本地上限的较小值缓存有效图块。服务端不保存或回传 Cookie。存在其他 Cookie、禁止共享、未声明有效期或不支持的 Vary 时拒绝写入缓存。
+
 ### 工作站配置
 
 工作站保留 `terra-sdk-web-local.service` 及既有 `public-sdk.conf`。将本目录 `18766-cache.conf` 安装到用户服务同名的 `.service.d/`，执行 `systemctl --user daemon-reload` 和 `systemctl --user restart terra-sdk-web-local.service`。服务在私有挂载中构建站点。回退前保留旧站点及对应的已验证 SDK 快照。
