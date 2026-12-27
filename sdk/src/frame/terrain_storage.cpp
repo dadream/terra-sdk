@@ -406,6 +406,19 @@ bool terrain_storage::erase_node(const lod_detail_key& key) {
   return true;
 }
 
+bool terrain_storage::next_height_node(lod_detail_key& cursor, core::grid_diamond& diamond) const {
+  // Store a key across calls so removal of the current entry cannot invalidate
+  // the next lookup. A skipped root or empty entry still consumes one probe.
+  const auto& nodes = implementation_->nodes;
+  auto it = nodes.upper_bound(key_of(cursor));
+  if (it == nodes.end()) it = nodes.begin();
+  if (it == nodes.end()) return false;
+  cursor = {it->first.first, it->first.second};
+  if (!cursor.level || !it->second.samples) return false;
+  diamond = it->second.diamond;
+  return true;
+}
+
 terrain_storage_stats terrain_storage::stats() const {
   const auto& state = *implementation_;
   return {state.nodes.size(), state.records.resident_bytes(), state.heights.resident_bytes(),

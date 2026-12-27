@@ -447,7 +447,10 @@ export interface PerformanceSnapshot {
   }
   imagery?: {resident: number; loading: number; evictions: number; cacheHits: number; targetTiles: number}
   navigation: {requests: number; exchanges: number; captures: number; capacityStops: number; evictions: number;
-    checkpointsPublished?: number; terrainHttp200?: number; terrainHttp404?: number}
+    checkpointsPublished?: number; terrainHttp200?: number; terrainHttp404?: number
+    /** Native terrain storage in the last core snapshot. Independent of the HTTP queues and active LOD cut. */
+    storage?: {nodes: number; maximumNodes: number; recordBytes: number; maximumRecordBytes: number;
+      heightBytes: number; maximumHeightBytes: number; pendingHeights: number}}
   resources: {
     cpuBytes: number
     gpuBytes: number

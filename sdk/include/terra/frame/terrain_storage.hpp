@@ -84,6 +84,8 @@ class terrain_storage {
   terrain_storage_stats stats() const;
 
  private:
+  friend class terrain_model;
+  bool next_height_node(lod_detail_key& cursor, core::grid_diamond& diamond) const;
   struct implementation;
   std::unique_ptr<implementation> implementation_;
 };

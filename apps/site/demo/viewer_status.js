@@ -266,6 +266,7 @@
   function streamingLines(snapshot, text) {
     const {resources, tasks, imagery, renderer} = snapshot
     const http = resources.terrainCache
+    const storage = snapshot.navigation?.storage
     const streams = imagery?.streams
     const mib = bytes => Number.isFinite(bytes) ? (bytes / 1048576).toFixed(1) : '—'
     const hits = imagery?.targetTiles > 0 && Number.isFinite(imagery.cacheHits)
@@ -274,6 +275,12 @@
       text('demo.debug.atomic') + ' ' + tasks.maximumAtomicMs.toFixed(1) + ' ms' +
         (tasks.maximumAtomicOperation ? ' · ' + tasks.maximumAtomicOperation : ''),
       ...(http ? [text('demo.debug.terrain') + ' HTTP 200/404 ' + http.http200 + '/' + http.http404] : []),
+      ...(storage ? [
+        text('demo.debug.terrainNodes') + ' ' + storage.nodes + '/' + storage.maximumNodes +
+          ' · ' + text('demo.debug.pendingHeights') + ' ' + storage.pendingHeights,
+        text('demo.debug.terrainRecords') + ' ' + mib(storage.recordBytes) + '/' + mib(storage.maximumRecordBytes) +
+          ' MiB · ' + text('demo.debug.terrainHeights') + ' ' + mib(storage.heightBytes) + '/' + mib(storage.maximumHeightBytes) + ' MiB'
+      ] : []),
       ...(streams ? [
         text('demo.debug.streamActive') + ' ' + streams.active + '/' + streams.pending +
           ' · ' + mib(streams.bytes) + ' MiB',

@@ -6,6 +6,7 @@
 #include <array>
 #include <fstream>
 #include <iterator>
+#include <set>
 
 namespace {
 using namespace terra::frame;
@@ -94,6 +95,44 @@ terrain_progress solve(terrain_model& model, const camera_snapshot& camera, floa
   }
   throw std::runtime_error("incremental terrain model did not settle");
 }
+
+void exercise_height_reclamation(const fixture& input) {
+  // A root-only DEM still needs geometric refinement. None of the synthetic
+  // details appears in the host's download list, even across many views.
+  terrain_model_config config;
+  config.radius = 6378000.0;
+  config.height_scale = 0.015625;
+  config.maximum_level = 8U;
+  config.maximum_data_level = 0U;
+  config.storage.maximum_nodes = 512U;
+  terrain_model model(config);
+  globe_camera view(float(config.radius), 640, 360, float(std::acos(-1.0) / 6.0));
+  view.set_distance(45000.0);
+  std::set<key_type> visited, first;
+  terrain_height_view lease;
+  bool waiting = false, pending = false;
+  for (std::size_t pass = 0U; pass <= 24U; ++pass) {
+    const double longitude = -165.0 + 15.0 * (pass % 24U);
+    require(view.set_target_degrees(longitude, pass % 2U ? 25.0 : -25.0), "invalid moving view");
+    const auto result = solve(model, view.snapshot(), 0.002F, input, waiting, pending);
+    std::set<key_type> cut;
+    for (std::size_t i = 0U; i < result.lod.patch_count; ++i) {
+      terrain_surface surface;
+      std::size_t written = 0U;
+      require(model.read_surfaces(result.lod.snapshot_revision, i, &surface, 1U, written) == status::ok &&
+          written == 1U, "height reclamation removed an active surface");
+      const auto key = terra_benchmark::identity(surface.patch);
+      visited.insert(key);
+      cut.insert(key);
+      if (!pass && surface.patch.level == config.maximum_level) lease = surface.height;
+    }
+    if (!pass) first = cut;
+    if (pass == 24U) require(cut == first, "revisiting an evicted region changed the final cut");
+    require(model.stats().nodes <= config.storage.maximum_nodes, "height reclamation exceeded the node budget");
+  }
+  require(visited.size() > config.storage.maximum_nodes, "fixture never exceeded the resident node count");
+  require(lease.samples && lease.samples->value().fragment_mask, "historical surface lease was lost");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -177,5 +216,6 @@ int main(int argc, char** argv) {
       "failed detail refined a root using invented residuals");
   progress = solve(blocked, camera, threshold, input, waiting, pending);
   require(progress.lod.patch_count == reference.patches.size(), "valid late detail did not recover blocked refinement");
+  exercise_height_reclamation(input);
   return 0;
 }

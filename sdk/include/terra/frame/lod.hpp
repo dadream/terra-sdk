@@ -211,6 +211,7 @@ class cylindrical_lod_controller {
 
  private:
   friend class terrain_model;
+  bool contains_node(const lod_detail_key& key) const;
   lod_progress advance(float threshold, const camera_snapshot& camera,
                        const lod_update_budget& budget, const class step_clock& clock);
   struct implementation;

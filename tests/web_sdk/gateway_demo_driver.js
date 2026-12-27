@@ -73,7 +73,8 @@ function instrument(config) {
       wait:scene.waitingReasons, limitations:scene.limitationReasons,
       source:status.imageryId === config.source && status.requestedImageryId === config.source,
       viewport:status.viewport, rangeMeters, tiltDegrees, longitude:target?.longitudeDegrees, latitude:target?.latitudeDegrees,
-      terrain:{...scene.terrain, targetPixels:status.budget.terrainPixelError},
+      terrain:{...scene.terrain, targetPixels:status.budget.terrainPixelError, storage:diagnostics.navigation.storage,
+        capacityStops:diagnostics.navigation.capacityStops},
       imagery:{targetMet:scene.imagery.targetMet, errorPixels:scene.imagery.errorPixels,
         targetPixels:scene.imagery.targetPixels, resident:diagnostics.imagery.resident,
         cacheHits:diagnostics.imagery.cacheHits, targetTiles:diagnostics.imagery.targetTiles},
@@ -139,6 +140,8 @@ module.exports = async ({call, evaluate, deadline, browserPid}) => {
       .some(n => n !== 0)) throw Error()
   }
 
+  const overview = {target:{longitudeDegrees:100+57/60+.5/3600, latitudeDegrees:35+21/60+42.9/3600, heightMeters:0},
+    rangeMeters:10700089.7, tiltDegrees:0, headingDegrees:0}
   // Match the existing UX inputs. Keep the first tilt after a fresh startup
   // with --scenario tilt; --scenario all intentionally reuses zoom resources.
   async function move(name) {
@@ -147,6 +150,11 @@ module.exports = async ({call, evaluate, deadline, browserPid}) => {
       const r = document.getElementById('terra-canvas').getBoundingClientRect()
       return {x:r.left + r.width/2, y:r.top + r.height/2, drag:r.top + r.height*.72}
     })()`)
+    if (name === 'overview' || name === 'return') {
+      const pose = {schema:'terra.view-state.v2',mode:'globe',...overview}
+      await evaluate(`window.__terraProductDemo.viewer.camera.setView(${JSON.stringify(pose)}); true`)
+      return
+    }
     if (name === 'top45' || name === 'top6') {
       await evaluate(`window.__terraProductDemo.viewer.camera.setView({schema:'terra.view-state.v2',mode:'globe',
         target:{longitudeDegrees:117.09897222222222,latitudeDegrees:36.20588888888889,heightMeters:0},
@@ -172,6 +180,10 @@ module.exports = async ({call, evaluate, deadline, browserPid}) => {
 
   function arrived(name, s) {
     if (name === 'initial' || name === 'repeat') return true
+    if (name === 'overview' || name === 'return')
+      return Math.abs(s.longitude-overview.target.longitudeDegrees) < .0001 &&
+        Math.abs(s.latitude-overview.target.latitudeDegrees) < .0001 &&
+        Math.abs(s.rangeMeters-overview.rangeMeters) < 1 && Math.abs(s.tiltDegrees) < .01
     if (Math.abs(s.longitude-117.099) > .1 || Math.abs(s.latitude-36.206) > .1) return false
     const distance = {top45:45000,zoom1:7400,zoom2:2500,top6:6000,firstTilt:6000}[name]
     return Math.abs(s.rangeMeters/distance-1) < (name.startsWith('zoom') ? .15 : .03) &&
@@ -233,6 +245,11 @@ module.exports = async ({call, evaluate, deadline, browserPid}) => {
       if (step.inputMs != null) step.readyAfterInputMs = step.readyMs - step.inputMs
       action = 'execution'
       if (step.state.workers !== (config.execution === 'worker' ? 1 : 0)) throw Error()
+      action = 'terrain-storage'
+      const {storage, capacityStops} = step.state.terrain
+      if (!storage || capacityStops !== 0 || storage.pendingHeights !== 0 ||
+          !(storage.nodes > 0 && storage.nodes <= storage.maximumNodes &&
+            storage.recordBytes <= storage.maximumRecordBytes && storage.heightBytes <= storage.maximumHeightBytes)) throw Error()
       action = 'bootstrap'
       if (step.state.bootstrap === 'fallback' || config.bootstrap === 'required' && step.state.bootstrap !== 'loaded' ||
           config.bootstrap === 'off' && (step.state.bootstrap !== 'off' || step.network.terrain.bootstrap)) throw Error()

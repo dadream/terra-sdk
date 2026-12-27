@@ -85,7 +85,7 @@ def main():
     parser.add_argument('--expect-release', help='Require this runtime SHA-256 before loading the demo')
     parser.add_argument('--source', choices=(*GLOBE, 'blue-marble', 'tianditu-img-c'), required=True)
     parser.add_argument('--execution', choices=('direct', 'worker'), default='worker')
-    parser.add_argument('--scenario', choices=('initial', 'repeat', 'zoom', 'tilt', 'all'), default='initial')
+    parser.add_argument('--scenario', choices=('initial', 'repeat', 'zoom', 'tilt', 'revisit', 'all'), default='initial')
     parser.add_argument('--transport', choices=('auto', 'batch', 'get'), default='auto',
                         help='batch requires actual v1 (geodetic) or v2 (aerial) POSTs')
     parser.add_argument('--bootstrap', choices=('auto', 'required', 'off'), default='auto')
@@ -105,6 +105,8 @@ def main():
     print(directory, flush=True)
     port = 18766 if args.live_18766 else args.fixture_port
     steps = ['initial']
+    if args.scenario == 'revisit':
+        steps.extend(('overview', 'top45', 'top6', 'return'))
     if args.scenario in ('repeat', 'all'):
         steps.append('repeat')
     if args.scenario in ('zoom', 'all'):

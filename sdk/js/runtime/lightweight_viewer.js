@@ -639,12 +639,16 @@ class LightweightViewerRuntime extends ViewCamera {
     const pool = scene.imageryPool?.stats()
     const streams = scene.pipeline.sources?.get(scene.images)?.streams
     const plan = target?.version === scene.navigation.version && target.images === scene.images ? target.settled : null
+    const resources = scene.pipeline.stats(), core = resources.core?.lastCoreStats, limits = this.profile.core
     return {frameCoordinator: this.frameClock.snapshot(true), tasks: this.tasks.stats(),
-      navigation: {...scene.navigation.metrics},
+      navigation: {...scene.navigation.metrics, storage: core && {
+        nodes: core.nodes, maximumNodes: limits.maximumNodes, recordBytes: core.recordBytes,
+        maximumRecordBytes: limits.recordBytes, heightBytes: core.heightBytes, maximumHeightBytes: limits.heightBytes,
+        pendingHeights: scene.navigation.latest?.pendingHeights ?? 0}},
       imagery: {resident: pool?.residentCount || 0, loading: pool?.inFlightCount || 0, evictions: pool?.evictions || 0,
         ...(streams ? {streams:{...streams}} : {}),
         cacheHits: plan?.residentAtPlan || 0, targetTiles: plan?.targetTiles.length || 0},
-      resources: scene.pipeline.stats(), renderer: this.hal.stats()}
+      resources, renderer: this.hal.stats()}
   }
   resetDiagnostics() {
     this.frameClock.resetMetrics()

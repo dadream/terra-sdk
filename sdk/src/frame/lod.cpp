@@ -2674,6 +2674,11 @@ bool cylindrical_lod_controller::set_node_data_level(const lod_detail_key& key,
   return implementation_->set_node_data_level(key, data_level, terminal, present);
 }
 
+bool cylindrical_lod_controller::contains_node(const lod_detail_key& key) const {
+  const auto& levels = implementation_->levels;
+  return key.level < levels.size() && levels[key.level].count(key.id);
+}
+
 bool cylindrical_lod_controller::read_active_patches(
     std::uint64_t revision, std::size_t first, lod_patch* output,
     std::size_t capacity, std::size_t& written) const {

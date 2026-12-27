@@ -27,6 +27,7 @@ struct terrain_model::implementation {
   // Failure state is admitted only for observed requests, so arbitrary input
   // cannot grow a detached error/retry table beyond the node capacity.
   std::set<node_key> observed;
+  lod_detail_key reclaim_cursor;
   std::size_t effective_maximum_data_level = 40U;
   bool valid = false;
 
@@ -96,6 +97,31 @@ struct terrain_model::implementation {
     if (waiting.erase(work(lod_record_kind::detail, change.key))) enqueue(lod_record_kind::detail, change.key);
   }
 
+  void reclaim_heights() {
+    if (!config.radius) return;
+    const auto usage = storage.stats();
+    if (usage.nodes <= config.storage.maximum_nodes / 2U &&
+        usage.height_bytes <= config.storage.maximum_height_bytes / 2U) return;
+    // Each refinement can create four height nodes whose detail records the
+    // host never requests. Revisit a bounded slice, including entries that
+    // were still in the active topology when their original view retired.
+    constexpr std::size_t probes_per_refinement = 12U;
+    for (std::size_t i = 0U; i < probes_per_refinement; ++i) {
+      core::grid_diamond diamond;
+      if (!storage.next_height_node(reclaim_cursor, diamond)) continue;
+      const auto& key = reclaim_cursor;
+      if (observed.count({key.level, key.id}) || lod.contains_node(key)) continue;
+      const auto item = work(lod_record_kind::detail, key);
+      if (pending.count(item) || waiting.count(item)) continue;
+      // A shared child can supply either parent during the next split.
+      if (lod.contains_node({key.level - 1U, diamond.parent_id(0U)}) ||
+          lod.contains_node({key.level - 1U, diamond.parent_id(1U)})) continue;
+      // This also invalidates both producers through the bounded change queue.
+      // Captured cuts retain their own immutable, fully charged height leases.
+      storage.erase_node(key);
+    }
+  }
+
   std::size_t pending_changes() const { return storage.pending_change_count() + record_changes.size(); }
 };
 
@@ -141,6 +167,7 @@ terrain_progress terrain_model::advance(float threshold, const camera_snapshot& 
     const auto result = state.storage.reconstruct(std::get<1U>(key), key_of(key), built);
     ++progress.height_operations;
     progress.heights_built += std::size_t(built);
+    if (built) state.reclaim_heights();
     if (result == terrain_storage_status::capacity) {
       state.pending.insert(key);
       progress.capacity_pending = true;
@@ -203,7 +230,6 @@ lod_record_batch terrain_model::read_requests(std::uint64_t revision, terrain_re
       row.observation = state.storage.observe(request.patch);
       const lod_detail_key key{request.patch.level, request.patch.id};
       if (row.observation == terrain_storage_status::ok) {
-        state.observed.emplace(key.level, key.id);
         auto input = state.storage.input_state(request.kind, key);
         if (request.kind == lod_record_kind::detail && key.level >= state.effective_maximum_data_level &&
             input == terrain_input_state::missing) {
@@ -212,6 +238,9 @@ lod_record_batch terrain_model::read_requests(std::uint64_t revision, terrain_re
         }
         row.ready = input == terrain_input_state::ready;
         row.input_present = input != terrain_input_state::missing;
+        // Only an input requested from the host may have a late response.
+        // Internally inherited absence and the DEM ceiling need no such pin.
+        if (!row.input_present) state.observed.emplace(key.level, key.id);
         row.failed = state.failed.count(work(request.kind, key)) != 0U;
         if (input == terrain_input_state::present) state.enqueue_pending(request.kind, key);
       }

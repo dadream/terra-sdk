@@ -6,7 +6,11 @@ void (async () => {
   const assert=(condition,message)=>{if(!condition)throw Error(message)}
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
   function checkPick(viewer, point, mode, source) {
-    const requests=viewer.diagnostics.snapshot().navigation.requests
+    const snapshot=viewer.diagnostics.snapshot()
+    const {requests,storage}=snapshot.navigation
+    assert(storage && storage.nodes===snapshot.resources.core.lastCoreStats.nodes && storage.nodes>0 &&
+      storage.nodes<=storage.maximumNodes && storage.heightBytes<=storage.maximumHeightBytes &&
+      storage.recordBytes<=storage.maximumRecordBytes && storage.pendingHeights>=0,'Invalid terrain storage counters')
     const hit=viewer.pickGround(point)
     assert(hit && hit.mode===mode && hit.source===source && Number.isFinite(hit.heightMeters) &&
       hit.revision===viewer.getStatus().terrainSelection.presentedModelRevision,

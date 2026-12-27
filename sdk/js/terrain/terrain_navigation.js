@@ -104,9 +104,11 @@ class KnownTerrainRecords {
     return null
   }
   track(row,ver,max) {
-    const k=this.find(row);if (k){k.row=row;k.version=ver;return}
-    if (this.size>=max) return
-    const h=rhash(row.level,row.id),e={row,version:ver},b=this.buckets.get(h)
+    const k=this.find(row);if (k){k.version=ver;return}
+    // Observing a missing DETAIL reserves a native node even if the GET is
+    // cancelled. Keep only its identity. Worker request pages reuse row.id.
+    if (row.inputPresent||row.status||this.size>=max) return
+    const h=rhash(row.level,row.id),e={row:{level:row.level,id:row.id.slice()},version:ver},b=this.buckets.get(h)
     if (b) b.push(e); else this.buckets.set(h,[e])
     this.ordered.add(e)
   }
@@ -118,7 +120,7 @@ class KnownTerrainRecords {
 }
 
 class TerrainNavigation {
-  constructor({pipeline,source,recordUrl,publish,onState=()=>{},maximumRequests=1024,maximumTracked=4096,rootFragments=16,prioritizeInitialPrecision=false,horizonBaseRing=false,maxHorizonFragments=0}) {
+  constructor({pipeline,source,recordUrl,publish,onState=()=>{},maximumRequests=1024,maximumTracked=8192,rootFragments=16,prioritizeInitialPrecision=false,horizonBaseRing=false,maxHorizonFragments=0}) {
     if (!pipeline||!source||typeof recordUrl!=='function'||typeof publish!=='function'||
         !Number.isInteger(maximumRequests)||maximumRequests<2||maximumRequests>8192||
         !Number.isInteger(maximumTracked)||maximumTracked<maximumRequests||maximumTracked>65536)
@@ -247,12 +249,34 @@ class TerrainNavigation {
   inputJob(req,rows,defer=false) {
     return this.pipeline.exchangeCore(req,rows.map(r=>r.prefetched?r:({...r,source:this.source,url:this.recordUrl(r)})),rows.length?rows[0].priority||0:0,defer)
   }
+  rememberSkipped(work) {
+    // A continuous camera update may supersede a numeric snapshot before
+    // discover consumes it. Its missing inputs still own observation slots.
+    const rows=work.unread
+    if (!rows) return
+    work.unread=null
+    const remember=r=>{if (r.kind===2&&!r.inputPresent&&!r.status) this.known.track(r,work.readVersion,this.maximumTracked)}
+    if (rows.visitBorrowedRows) rows.visitBorrowedRows(remember)
+    else for (const r of rows) remember(r)
+  }
   async exchange(work,req,rows=[],prep=null,onRetry=null) {
     work.check();++this.metrics.exchanges
     for (let a=0;;++a) {
       try {
+        const ver=this.version
         const j=prep||this.inputJob(req,rows);if (prep){prep.advance();prep=null}
-        const r=await work.wait(j);this.latest=r.state;return r
+        // Drain a bounded, purely numeric exchange: otherwise cancellation
+        // can discard a Worker reply after native observation. The fetch
+        // pool and presentation own their independent cancellation handles.
+        const receipt=!req.capture&&req.discover!==false&&this.pipeline.fetchTerrainRecord&&rows.every(r=>r.prefetched)
+        const r=await (receipt?j.promise:work.wait(j))
+        if (receipt) {
+          this.rememberSkipped(work)
+          work.unread=r.requests;work.readVersion=ver
+        }
+        if (req.evictions) r.evicted.forEach((st,i)=>{if (!st){this.known.delete(req.evictions[i]);++this.metrics.evictions}})
+        if (receipt) work.check()
+        this.latest=r.state;return r
       } catch (err) {
         work.check()
         if (a>=2||!(err.status>=500||err.name==='TimeoutError')) throw err
@@ -263,8 +287,8 @@ class TerrainNavigation {
   async discover(work,req,cur,root,ver) {
     const miss=new Map(),q=new RequestQueue(),roots=new Set();let ser=0,cap=false,bor=false
     const see=r=>{
+      if (r.kind===2) this.known.track(r,ver,this.maximumTracked)
       if (root&&r.kind!==1) return
-      const k=r.kind===2&&this.known.find(r);if (k) k.version=ver
       if (r.status===2){cap=true;return}
       if (r.status!==0||r.failed) throw Error('Invalid terrain dependency '+identity(r))
       if (root&&r.ready) roots.add(identity(r))
@@ -276,6 +300,7 @@ class TerrainNavigation {
     while (cur.state.snapshotReady) {
       const rs=cur.requests;bor=typeof rs.visitBorrowedRows==='function'
       if (bor) rs.visitBorrowedRows(see); else for (const r of rs) see(r)
+      if (work.unread===rs) work.unread=null
       if (cur.requestsFinished||miss.size===this.maximumRequests) break
       cur=await this.exchange(work,{...req,advance:false})
     }
@@ -450,6 +475,12 @@ class TerrainNavigation {
           !s.pendingPriorities&&!s.heightOperations&&!s.heightsBuilt&&!s.inputChanges&&!s.pendingHeights&&!s.pendingInputs
         const exh=blk&&capStall;capStall=blk
         if (lim||s.capacityPending&&s.pendingHeights&&!s.heightsBuilt||exh) {
+          // A continuous move keeps requests from the previous pose alive
+          // until their responses have been consumed by the numeric core.
+          if (pool) {
+            const protect=it=>{if (it.row.kind===2) this.known.track(it.row,ver,this.maximumTracked)}
+            pool.inFlight.forEach(protect);pool.arrived.forEach(protect)
+          }
           const ev=[]
           for (const it of this.known.values()) {
             if (it.version===ver||!it.row.level) continue
@@ -457,7 +488,6 @@ class TerrainNavigation {
           }
           if (ev.length) {
             capStall=false;cur=await this.exchange(work,{...req,evictions:ev});topo+=cur.state.topologyChanges||0
-            cur.evicted.forEach((st,i)=>{if (!st){this.known.delete(ev[i]);++this.metrics.evictions}})
             continue
           }
           if (checkpoint) await checkpoint
@@ -485,6 +515,7 @@ class TerrainNavigation {
         if (!sub){cur=await this.exchange(work,req);topo+=cur.state.topologyChanges||0}
       }
     } finally {
+      this.rememberSkipped(work)
       if (!root&&!resOnly){this._ac=this._ct=false;this._ap=null}
       if (pool) pool.cancel()
       if (checkpoint) {work.cancel();await checkpoint}

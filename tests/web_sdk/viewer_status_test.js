@@ -12,6 +12,11 @@ const lines = status.streamingLines(stats, key => key.split('.').pop())
 assert.deepStrictEqual(lines, ['atomic 2.0 ms · core-step', 'terrain HTTP 200/404 12/2',
   'residency 11/3 · tileHits 80.0%', 'subtiles 21 · evictions 2',
   'workspace 1.5 MiB · LRU 1.0 MiB', 'staticIndex 0.5 MiB'])
+const storage = {nodes: 8192, maximumNodes: 8192, recordBytes: 4919328, maximumRecordBytes: 20 << 20,
+  heightBytes: 58773000, maximumHeightBytes: 80 << 20, pendingHeights: 22}
+assert.deepStrictEqual(status.streamingLines({...stats, navigation:{storage}},
+  key => key.split('.').pop()).slice(2, 4), ['terrainNodes 8192/8192 · pendingHeights 22',
+    'terrainRecords 4.7/20.0 MiB · terrainHeights 56.1/80.0 MiB'])
 stats.imagery.targetTiles = 0
 assert(status.streamingLines(stats, key => key)[2].endsWith('—'))
 assert(status.streamingLines({...stats, imagery: {...stats.imagery, targetTiles: 5, cacheHits: undefined}},
