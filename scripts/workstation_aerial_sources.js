@@ -54,6 +54,14 @@ async function metadata(env, discover, prefix) {
     include: 'ImageryProviders', culture: 'zh-Hans', output: 'json'}).toString()
   const data = await discover(request)
   const source = await createBingMapsImagerySource({id: bing, metadata: data, culture: 'zh-Hans'})
+  function resolve(z, x, y) {
+    return bingUrl(source.resolveTile({level: z - 1, matrix: z, column: x, row: y}))
+  }
+  resolve(1, 0, 0)
+  return {description: bingDescription(data, prefix), resolve}
+}
+
+function bingDescription(data, prefix) {
   const resource = data.resourceSets.flatMap(set => set.resources || []).find(item => item?.imageUrl)
   const {imageWidth, imageHeight, zoomMin, zoomMax, imageryProviders} = resource
   if (zoomMin !== 1) invalid()
@@ -66,11 +74,32 @@ async function metadata(env, discover, prefix) {
     }))}
   const options = {id: bing, metadata: {copyright: credit(data.copyright),
     resourceSets: [{resources: [safeResource]}]}}
-  function resolve(z, x, y) {
-    return bingUrl(source.resolveTile({level: z - 1, matrix: z, column: x, row: y}))
-  }
-  resolve(1, 0, 0)
-  return {description: {kind: 'metadata', options}, resolve}
+  return {kind: 'metadata', options}
+}
+
+// Reconstruct the public descriptor from allowed fields. A gateway cannot
+// instruct the browser or the relay to contact an arbitrary URL.
+function relaySources(origin, prefix) {
+  return new Map([bing, esri].map(id => [id, async discover => {
+    const {kind, options} = await discover(new URL(prefix + id, origin))
+    if (options?.id !== id) invalid()
+    let description, source
+    if (kind === 'xyz') {
+      const {minimumLevel, maximumLevel, tileSize, attribution} = options
+      const safe = publicXyz(id, minimumLevel, maximumLevel, tileSize, attribution, prefix)
+      if (options.projection !== safe.projection || options.url !== safe.url ||
+          ![0, 1].includes(minimumLevel) || !Number.isInteger(maximumLevel) || !tileSize) invalid()
+      description = {kind, options: safe}
+      source = createXyzImagerySource(safe)
+    } else if (id === bing && kind === 'metadata') {
+      if (options.metadata?.resourceSets?.[0]?.resources?.[0]?.imageUrl !== prefix + id + '/{quadkey}') invalid()
+      description = bingDescription(options.metadata, prefix)
+      source = await createBingMapsImagerySource(description.options)
+    } else invalid()
+    return {description, resolve(z, x, y) {
+      return new URL(source.resolveTile({level:z - source.matrixLevelOffset, matrix:z, column:x, row:y}), origin)
+    }}
+  }]))
 }
 
 async function worldImagery(env, discover, prefix) {
@@ -118,4 +147,4 @@ function aerialSources(env, read, prefix = root) {
   return sources
 }
 
-module.exports = {root, aerialSources}
+module.exports = {root, aerialSources, relaySources}

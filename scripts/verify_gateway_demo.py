@@ -131,6 +131,8 @@ def main():
             if not re.fullmatch('[0-9a-f]{64}', identity) or args.expect_release and args.expect_release != identity:
                 raise ValueError('Unexpected release')
             report['releaseId'] = identity
+            if args.source in GLOBE:
+                report['aerialMode'] = before['modes'][args.source]
             if args.live_18766:
                 pre = report['serviceBefore'] = upstream_state()
                 if not pre['serviceActive'] or pre['upstreamSockets']:

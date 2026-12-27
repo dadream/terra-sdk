@@ -25,7 +25,11 @@
 2. 49 的测试方式为单独指定 `TERRA_BING_AERIAL_GENERATION`，取与本机无标注 Aerial 一致的正整数版本号（1 到 9 位）。仅网关拼接 HTTPS 四分片 QuadKey 请求，范围为 1 到 19 级。此方式不需要额外令牌，版本过期时需重查并重新发布。它使用固定署名，不提供官方元数据的动态提供商列表。
 3. 两项均省略时隐藏 Bing。启用时可打开 `/demo/globe/?imagery=bing-aerial`。浏览器只访问同源描述、单片和 v2 批流。候选和切换后均验证配置、菜单、描述、首片 JPEG 与批流一致性。切换版本后建议用新浏览器配置核验，避免已有浏览器私有缓存干扰结果。
 
-工作站保留 `terra-sdk-web-local.service` 及既有 `public-sdk.conf`。将本目录 `18766-cache.conf` 安装到用户服务同名的 `.service.d/`，执行 `systemctl --user daemon-reload` 和 `systemctl --user restart terra-sdk-web-local.service`。服务在私有挂载中构建站点。保留原本机专用 Bing 适配器与 Esri 网络策略。回退前保留旧站点及对应的已验证 SDK 快照。查看 `/__local/imagery/status` 仅能使用本机回环地址。
+工作站保留 `terra-sdk-web-local.service` 及既有 `public-sdk.conf`。将本目录 `18766-cache.conf` 安装到用户服务同名的 `.service.d/`，执行 `systemctl --user daemon-reload` 和 `systemctl --user restart terra-sdk-web-local.service`。服务在私有挂载中构建站点。回退前保留旧站点及对应的已验证 SDK 快照。
+
+**默认回源**　浏览器打开 `http://127.0.0.1:18766/`，同源访问全球地形和四套影像。工作站的固定上游为 49。未设置 `TERRA_AERIAL_MODE` 或设为 `gateway` 时，Bing 和 Esri 使用 `/terra/v1/imagery/aerial/` 下的描述、单片与 v2 批流。现有本机 PowerMap、CONNECT 和 Esri 设置不生效。49 重启丢失图源状态时，仅在整次请求返回 HTTP 409 后重新发现。描述相同才允许重试一次。若描述变化，需重新选择图源。不会静默改用本机上游。
+
+**显式对照**　仅需调试两套航拍的本机出口时，在工作站用户服务的独立 drop-in 中设置 `[Service]` 下的 `Environment=TERRA_AERIAL_MODE=local`，重新加载并重启服务。本机需已有合法图源配置。恢复 `gateway` 后重启并重新载入页面。两种模式均限制航拍和 `/__local/imagery/status` 为本机回环访问，状态中的 `modes` 应随模式改变。全球地形、天地图和 Blue Marble 的上游不随开关改变。
 
 | 项 | 49 | 18766 |
 |---|---:|---:|
@@ -37,6 +41,8 @@
 | 地形回源并发 | 12 | 12 |
 
 `TERRA_IMAGERY_MEMORY_MIB`、`TERRA_IMAGERY_DISK_MIB`、`TERRA_IMAGERY_TTL_SECONDS` 可加后缀 `_BLUE_MARBLE`、`_TIANDITU`、`_BING`、`_ESRI`。默认 TTL 上限一天，取上游剩余有效期与上限的较小值。未声明有效期、private、no-store、no-cache、错误、尺寸不符和占位图均不入缓存。批量传输保留单片状态，HTTP 批响应自身不缓存。
+
+默认模式下航拍批次由 49 调度。18766 按帧校验并流式转发，单片保留私有缓存有效期与 ETag，不将 49 的私有响应写入工作站共享缓存。表中工作站的单航拍源并发和缓存上限适用于本机独立回源。
 
 ## 本机验收
 

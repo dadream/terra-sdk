@@ -16,9 +16,9 @@ function guard(limit, duration, perView, originalSources) {
   const until = performance.now() + duration
   window.fetch = function (resource, options) {
     const url = new URL(typeof resource === 'string' ? resource : resource.url || resource, location.href)
-    const image = url.pathname.startsWith('/__local/imagery/')
-    const terrain = url.pathname.startsWith('/terra/v1/')
-    const originalTile = url.pathname.startsWith('/terra/v1/imagery/')
+    const image = /^\/(?:__local\/imagery|terra\/v1\/imagery\/aerial)\//.test(url.pathname)
+    const terrain = !image && url.pathname.startsWith('/terra/v1/')
+    const originalTile = !image && url.pathname.startsWith('/terra/v1/imagery/')
     const batch = (image || originalTile) && url.pathname.endsWith('/batch')
     // Count every tile in a stream, for all providers.
     const cost = batch ? options?.body?.byteLength / 12 : 1
@@ -46,7 +46,7 @@ function guard(limit, duration, perView, originalSources) {
           seen.add(key)
         }
       }
-      const tile = /^\/__local\/imagery\/[a-z-]+\/(?:(\d+)\/\d+\/\d+|([0-3]+))$/.exec(url.pathname)
+      const tile = /^\/(?:__local\/imagery|terra\/v1\/imagery\/aerial)\/[a-z-]+\/(?:(\d+)\/\d+\/\d+|([0-3]+))$/.exec(url.pathname)
       if (tile) {
         probe.maximumZ = Math.max(probe.maximumZ, tile[2] ? tile[2].length : Number(tile[1]))
         if (seen.has(url.pathname)) ++probe.repeated

@@ -226,12 +226,23 @@ function imageryGateway(origin, outstanding, concurrency = 32, {aerial, env = {}
     req.on('data', chunk => chunks.push(chunk))
     req.on('end', () => {
       if (!sessions.has(b)) return
-      const coords = decode(Buffer.concat(chunks))
+      const body = Buffer.concat(chunks)
+      const coords = decode(body)
       if (!coords) return reject(400)
       const jobs = coords.map(tile => prepare(route,tile))
       const invalid = jobs.find(t => t.status)
       if (invalid) return reject(invalid.status)
       ++route.counts.batches
+      if (route.provider && aerial.batch) {
+        // Keep v2 batching across the WAN. The public gateway owns the
+        // adaptive provider window, cache and per-record timing.
+        route.counts.tiles += coords.length
+        const controller = new AbortController()
+        b.active.add(controller)
+        aerial.batch(route.id,body,route.type,res,controller.signal)
+          .catch(() => res.destroy()).finally(b.close)
+        return
+      }
       b.start = performance.now()
       res.writeHead(200, {'Content-Type':route.type, 'Cache-Control':'no-store',
         'X-Terra-Batch-Start-Ms': String(performance.timeOrigin + b.start),

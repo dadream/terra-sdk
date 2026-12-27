@@ -16,6 +16,13 @@ const siteRoot = path.resolve(process.env.SITE_ROOT || 'viewer_verify_output/wor
 const publicOrigin = fixture ? undefined : process.env.TERRA_IMAGERY_PUBLIC_ORIGIN
 const upstreamOrigin = fixture ? 'http://127.0.0.1:' + fixture :
   publicOrigin ? 'http://imagery:8080' : 'http://49.233.185.96'
+// Only an explicit workstation opt-in may use local provider credentials.
+// A fixture never inherits those credentials or leaves its loopback origin.
+const aerialMode = publicOrigin ? 'public' : fixture ?
+  (process.env.TERRA_AERIAL_MODE === 'gateway' ? 'gateway' : 'disabled') :
+  process.env.TERRA_AERIAL_MODE ?? 'gateway'
+if (!fixture && !publicOrigin && !['gateway','local'].includes(aerialMode)) throw Error('Invalid TERRA_AERIAL_MODE')
+const relayOrigin = aerialMode === 'gateway' ? upstreamOrigin : undefined
 const upstreamRequests = new Set()
 const concurrency = Number(process.env.TERRA_IMAGERY_CONCURRENCY || 32)
 let dataRequests = 0
@@ -27,7 +34,8 @@ const terrain = terrainGateway(publicOrigin ? env.TERRA_TERRAIN_ORIGIN : upstrea
   assets, onRequest, concurrency: Number(env.TERRA_TERRAIN_CONCURRENCY || 12),
   maxBytes: Number(env.TERRA_TERRAIN_MEMORY_MIB || 16) * 1024 * 1024
 })
-const aerial = workstationAerial(env, upstreamRequests, {dataRequests: () => dataRequests, publicOrigin,
+const aerial = workstationAerial(relayOrigin ? {} : env, upstreamRequests, {relayOrigin,
+  dataRequests: () => dataRequests, publicOrigin,
   imageryStats: () => gateway.stats, terrainStats: () => terrain.stats()})
 const gateway = imageryGateway(upstreamOrigin, upstreamRequests, concurrency, {aerial, env, onRequest})
 // Reuse TCP connections only while there is overlapping GET/HEAD work.
@@ -134,20 +142,21 @@ const server = http.createServer((req, res) => {
     res.writeHead(400); res.end(); return
   }
   if (gateway.accepts(req)) return gateway.handle(req, res)
-  if (!publicOrigin && url.pathname.startsWith('/terra/v1/imagery/aerial/')) {
+  if (!publicOrigin && !relayOrigin && url.pathname.startsWith('/terra/v1/imagery/aerial/')) {
     res.writeHead(404); res.end(); return
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405); res.end(); return
   }
   if (terrain.handle(req, res)) return
-  if (req.url.startsWith(aerial.root) || url.pathname.startsWith(aerial.root)) {
+  if (req.url.startsWith(aerial.root) || url.pathname.startsWith(aerial.root) ||
+      relayOrigin && req.url === '/__local/imagery/status') {
     if (req.url !== url.pathname) { res.writeHead(400); res.end(); return }
     return aerial.handle(req, res)
   } else if (url.pathname === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     res.end(JSON.stringify({ service: 'terra-sdk-web-local', status: 'ok',
-      ...(publicOrigin ? {revision: assets.id} : {upstream: upstreamOrigin}),
+      ...(publicOrigin ? {revision: assets.id} : {upstream: upstreamOrigin, aerialMode}),
       activeUpstreamRequests: upstreamRequests.size, terrain: terrain.stats(), imagery: gateway.stats, dataRequests }) + '\n')
   } else if (url.pathname === '/favicon.ico') {
     res.writeHead(204); res.end()

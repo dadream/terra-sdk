@@ -2,7 +2,7 @@
 
 const https = require('https')
 const {imageType, tileLimit} = require('./imagery_tile_cache')
-const {aerialSources, root: localRoot} = require('./workstation_aerial_sources')
+const {aerialSources, relaySources, root: localRoot} = require('./workstation_aerial_sources')
 
 const addresses = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const empty = Buffer.alloc(0)
@@ -190,7 +190,8 @@ function sendTile(req, res, tile, version) {
 
 function workstationAerial(env, upstream, tools = {}) {
   const origin = tools.publicOrigin || env.TERRA_IMAGERY_PUBLIC_ORIGIN
-  const root = origin ? '/terra/v1/imagery/aerial/' : localRoot
+  const relay = !origin && tools.relayOrigin
+  const root = origin || relay ? '/terra/v1/imagery/aerial/' : localRoot
   if (origin) {
     const url = new URL(origin)
     if (url.origin !== origin || !['https:','http:'].includes(url.protocol)) throw Error('Invalid public origin')
@@ -202,13 +203,14 @@ function workstationAerial(env, upstream, tools = {}) {
       TERRA_BING_AERIAL_GENERATION:env.BING_MAPS_KEY ? undefined : env.TERRA_BING_AERIAL_GENERATION,
       TERRA_ESRI_MAPSERVER:env.TERRA_ESRI_MAPSERVER, TERRA_ESRI_TOKEN:env.TERRA_ESRI_TOKEN}
   }
-  const sources = aerialSources(env, tools.read, root)
+  const sources = relay ? relaySources(relay, root) : aerialSources(env, tools.read, root)
   const active = new Set(), sockets = new Set(), ready = new Map(), pending = new Map()
-  const client = tools.client || httpsClient(upstream, sockets, env)
+  const client = relay ? require('./workstation_aerial_relay')(relay, root, upstream, sockets, describe) :
+    tools.client || httpsClient(upstream, sockets, env)
   const enabled = Array.from(sources.keys())
   const bingMode = env.TERRA_LOCAL_BING === 'powermap' ? 'local-template' :
     origin && env.TERRA_BING_AERIAL_GENERATION ? 'fixed-aerial' : 'metadata'
-  const modes = Object.fromEntries(enabled.map(id => [id, id === 'bing-aerial' ? bingMode : 'xyz']))
+  const modes = Object.fromEntries(enabled.map(id => [id, relay ? 'gateway' : id === 'bing-aerial' ? bingMode : 'xyz']))
   const started = Date.now()
   const perSource = Object.fromEntries(enabled.map(id => [id, {discovery: 0, tiles: 0,
     images: 0, bytes: 0, missing: 0, denied: 0, rateLimited: 0, cancelled: 0, errors: 0,
@@ -228,17 +230,26 @@ function workstationAerial(env, upstream, tools = {}) {
 
   // A discovery is shared only while in progress. Each page gets a current
   // provider list and only the last cancelling observer can end a shared GET.
-  async function describe(id, signal) {
+  async function describe(id, signal, previous) {
     const counts = perSource[id]
-    ++counts.discovery
+    if (!previous) ++counts.discovery
+    // A concurrent request may already have refreshed this descriptor.
+    // Never retry old coordinates under a different grid or attribution.
+    const conflict = () => Object.assign(Error('Gateway descriptor changed'), {status:409})
+    if (previous && previous !== ready.get(id)) {
+      if (JSON.stringify(previous.description) !== JSON.stringify(ready.get(id)?.description)) throw conflict()
+      return
+    }
     let flight = pending.get(id)
     if (!flight) {
+      if (previous) counts.refreshes = (counts.refreshes || 0) + 1
       const controller = new AbortController()
       flight = {controller, refs:0}
       pending.set(id, flight)
       const discover = async url => {
         const result = await client.request(url, 1024 * 1024, controller.signal, id, counts)
-        if (result.status !== 200) throw Object.assign(Error('Discovery failed'), {status: result.status})
+        if (result.status !== 200) throw Object.assign(Error('Discovery failed'), {
+          status:result.status, retry:relay ? responseTile(result).retry : undefined})
         return JSON.parse(result.data.toString('utf8'))
       }
       flight.promise = Promise.resolve().then(() => sources.get(id)(discover)).then(provider => {
@@ -246,8 +257,7 @@ function workstationAerial(env, upstream, tools = {}) {
         const description = JSON.stringify(provider.description)
         if ([env.BING_MAPS_KEY,env.TERRA_ESRI_TOKEN].some(key => key?.length >= 8 && description.includes(key)))
           throw Error('Invalid attribution')
-        ready.set(id, provider)
-        return description
+        return {provider, description}
       }).finally(() => {
         if (pending.get(id) === flight) pending.delete(id)
       })
@@ -260,7 +270,16 @@ function workstationAerial(env, upstream, tools = {}) {
       }
     }
     signal.addEventListener('abort', cancel, {once:true})
-    try { return await flight.promise }
+    try {
+      const {provider, description} = await flight.promise
+      if (closed || signal.aborted) throw Error('Discovery cancelled')
+      if (previous && JSON.stringify(previous.description) !== description) {
+        if (ready.get(id) === previous) ready.delete(id)
+        throw conflict()
+      }
+      ready.set(id, provider)
+      return description
+    }
     finally { signal.removeEventListener('abort', cancel) }
   }
 
@@ -280,12 +299,16 @@ function workstationAerial(env, upstream, tools = {}) {
     const options = provider.description.options
     const size = options.tileSize || options.metadata.resourceSets[0].resources[0].imageWidth
     const identity = [modes[id], id === 'bing-aerial' ? env.BING_MAPS_KEY : undefined,target.href]
-    async function load(signal) {
+    async function load(signal, bypass) {
       try {
-        const result = await client.request(target, tileLimit, signal, id, counts)
+        const result = await client.request(target, tileLimit, signal, id, counts, bypass, provider)
+        if (relay && result.status === 409) return {status:409}
         counts.bytes += result.data.length
-        return responseTile(result)
+        const tile = responseTile(result)
+        if (tile.status === 200 && result.privateCache) Object.assign(tile, result.privateCache)
+        return tile
       } catch (error) {
+        if (relay && error?.refreshStatus) return {status:error.refreshStatus, retry:error.retry}
         if (error?.code === 'ECONNRESET') ++counts.reset
         if (error?.code === 'ERR_PROXY_TUNNEL') ++counts.tunnelFailures
         return {status:error?.code === 'ETIMEDOUT' ? 504 : 502}
@@ -293,7 +316,7 @@ function workstationAerial(env, upstream, tools = {}) {
     }
     return {id, async run(signal, cache, bypass) {
       ++counts.tiles
-      const reply = cache ? await cache.read(id,identity,load,signal,bypass,size) : await load(signal)
+      const reply = cache ? await cache.read(id,identity,s => load(s,bypass),signal,bypass,size) : await load(signal,bypass)
       const status = reply.status
       if (signal.aborted) ++counts.cancelled
       else if (status === 200) ++counts.images
@@ -311,12 +334,12 @@ function workstationAerial(env, upstream, tools = {}) {
   async function handle(req, res) {
     if (!allowed(req)) return send(res, 403)
     if (req.method !== 'GET') return send(res, 405)
-    if (!req.url.startsWith(root)) return send(res,404)
-    if (!origin && req.url === root + 'status') return send(res, 200, JSON.stringify({
+    if (!origin && req.url === localRoot + 'status') return send(res, 200, JSON.stringify({
       enabled, modes, started, activeRequests: active.size + (tools.imageryStats?.()?.pending || 0), openSockets: sockets.size,
       activeUpstreamRequests: upstream.size, dataRequests: tools.dataRequests?.() || 0,
       imagery:tools.imageryStats?.(), terrain:tools.terrainStats?.(), perSource
     }), json)
+    if (!req.url.startsWith(root)) return send(res,404)
     const match = /^([a-z-]+)(?:\/([0-9/]+))?$/.exec(req.url.slice(root.length))
     if (!match || !sources.has(match[1])) return send(res, 404)
     if (active.size >= 64) return send(res, 429, empty, {'Retry-After': '1'})
@@ -354,7 +377,9 @@ function workstationAerial(env, upstream, tools = {}) {
     client.close()
     ready.clear(); pending.clear()
   }
-  return {root, options, handle, close, allowed, prepare, origin}
+  const batch = relay ? (id, body, type, res, signal) =>
+    client.batch(id, body, type, res, signal, perSource[id], ready.get(id)) : undefined
+  return {root, options, handle, close, allowed, prepare, origin, batch}
 }
 
 module.exports = {workstationAerial, createAgent, httpsClient, coordinates, responseTile, sendTile}
